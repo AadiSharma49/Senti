@@ -112,6 +112,18 @@ Accounts, device pairing, the cloud AI endpoints, and the web dashboard:
   `remotePinRead`, `remoteAuth`, `frameWrite`, `frameRead`, `reject`) so
   high-rate streams or vision checks never starve signaling or voice chat, and
   PIN/session-auth operations have tight brute-force/scrypt budgets.
+- **Pairing-token management (`/api/device/link`)** is a dashboard exception:
+  it uses Clerk and caps writes at 10/minute and reads at 30/minute, per IP
+  and per account. **PIN settings (`/api/device/remote/pin`)** cap writes at
+  5/minute and reads at 20/minute, per IP and per device token. These HTTP
+  limits are in-memory per server instance, not a substitute for the
+  database-backed remote verification lockout.
+
+Run `npm run test:rate-limits` in `dashboard` against a fresh local dashboard
+started with `npm run dev -- -H 127.0.0.1` and no Clerk or database credentials.
+Use the same `PORT` in both terminals if not using the default (`3000`). The
+smoke test checks that link write #11 and PIN write #6 return HTTP `429` with
+`Retry-After`, and that reads remain independent of the write limits.
 
 ## Remote control
 
