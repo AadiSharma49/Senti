@@ -18,7 +18,7 @@ import { rateLimit, clientIp, type RateLimit } from './ratelimit'
  *  - Everything is rate limited, so a guessed or stolen token can't be hammered.
  */
 
-/** Per-route budgets. Chat is the expensive one (LLM + TTS), so it's tightest. */
+/** Per-route budgets. Vision and chat hit paid external LLM/TTS APIs, so they are tight. */
 export const LIMITS = {
   chat: { limit: 20, windowMs: 60_000 },
   greeting: { limit: 20, windowMs: 60_000 },
@@ -44,8 +44,8 @@ export const LIMITS = {
   remoteAuth: { limit: 10, windowMs: 60_000 },
   frameWrite: { limit: 300, windowMs: 60_000 }, // fastest upload cadence is 200ms
   frameRead: { limit: 300, windowMs: 60_000 },
-  /** Screen vision (on-demand look_at_screen + opt-in 3s background context). */
-  vision: { limit: 30, windowMs: 60_000 },
+  /** Screen vision: paid multimodal LLM (Groq/Gemini) + optional TTS. */
+  vision: { limit: 15, windowMs: 60_000 },
   /** Unauthenticated attempts (bad/absent token) — brute-force defence. */
   reject: { limit: 30, windowMs: 60_000 },
 } satisfies Record<string, RateLimit>

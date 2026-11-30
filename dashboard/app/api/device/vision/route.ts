@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
-import { describeImage, describeScreenContext, type ScreenContextResult } from '@/lib/vision'
+import { rateLimit, type RateLimit } from '@/lib/ratelimit'
+import { describeImage, describeScreenContext } from '@/lib/vision'
 import { generateSpeech } from '@/lib/tts'
 
 /**
@@ -18,6 +19,25 @@ export const runtime = 'nodejs'
 /** A downscaled screenshot is ~200-600KB as base64; this leaves headroom. */
 const MAX_IMAGE_CHARS = 4_000_000
 
+/**
+ * Interactive "look at my screen" runs a 1200-token vision call + paid TTS,
+ * so cap it tighter than the overall 15/min vision bucket in deviceAuth.ts.
+ */
+const VISION_ASK_LIMIT: RateLimit = { limit: 6, windowMs: 60_000 }
+
+/**
+ * Sustained per-device cap across both modes so a stuck background watcher
+ * or compromised device cannot burn external vision/LLM spend all day.
+ */
+const VISION_HOURLY_LIMIT: RateLimit = { limit: 120, windowMs: 60 * 60_000 }
+
+function tooMany(retryAfter: number) {
+  return NextResponse.json(
+    { error: 'Too many requests' },
+    { status: 429, headers: { ...NO_STORE, 'Retry-After': String(retryAfter) } }
+  )
+}
+
 export async function POST(req: Request) {
   const auth = await authenticateDevice(req, 'vision')
   if (!auth.ok) return auth.response
@@ -30,6 +50,15 @@ export async function POST(req: Request) {
 
   if (!image.startsWith('data:image') || image.length > MAX_IMAGE_CHARS)
     return NextResponse.json({ error: 'Bad image' }, { status: 400, headers: NO_STORE })
+
+  // Check interactive burst before hourly so a rejected ask doesn't burn hourly budget.
+  if (!isContext) {
+    const askRl = rateLimit(`vision:ask:${auth.device.id}`, VISION_ASK_LIMIT)
+    if (!askRl.ok) return tooMany(askRl.retryAfter)
+  }
+
+  const hourRl = rateLimit(`vision:hour:${auth.device.id}`, VISION_HOURLY_LIMIT)
+  if (!hourRl.ok) return tooMany(hourRl.retryAfter)
 
   // Background watcher: return structured context, no TTS.
   if (isContext) {

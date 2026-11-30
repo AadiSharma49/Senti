@@ -49,6 +49,25 @@ describe('rateLimit', () => {
     assert.equal(fresh.ok, true)
     assert.equal(fresh.remaining, 1)
   })
+
+  it('supports per-device isolation and longer hourly budgets (e.g. vision)', () => {
+    const devA = `vision:hour:${randomUUID()}`
+    const devB = `vision:hour:${randomUUID()}`
+    const hourly = { limit: 120, windowMs: 60 * 60_000 }
+
+    for (let i = 0; i < 120; i++) {
+      assert.equal(rateLimit(devA, hourly).ok, true)
+    }
+    const blocked = rateLimit(devA, hourly)
+    assert.equal(blocked.ok, false)
+    assert.equal(blocked.remaining, 0)
+    assert.ok(blocked.retryAfter > 3500 && blocked.retryAfter <= 3600)
+
+    // Another device's budget is unaffected.
+    const other = rateLimit(devB, hourly)
+    assert.equal(other.ok, true)
+    assert.equal(other.remaining, 119)
+  })
 })
 
 describe('clientIp', () => {
