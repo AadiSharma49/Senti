@@ -19,7 +19,7 @@ import { rateLimit, clientIp, type RateLimit } from './ratelimit'
  */
 
 /** Per-route budgets. Chat is the expensive one (LLM + TTS), so it's tightest. */
-export const LIMITS: Record<string, RateLimit> = {
+export const LIMITS = {
   chat: { limit: 20, windowMs: 60_000 },
   greeting: { limit: 20, windowMs: 60_000 },
   policy: { limit: 60, windowMs: 60_000 },
@@ -36,13 +36,19 @@ export const LIMITS: Record<string, RateLimit> = {
   rtcSignal: { limit: 240, windowMs: 60_000 }, // 350ms negotiation polling + trickle ICE
   remoteInput: { limit: 300, windowMs: 60_000 },
   remoteSession: { limit: 90, windowMs: 60_000 },
+  /** Setting or clearing a machine's remote PIN (runs 32 MiB scrypt). */
+  remotePin: { limit: 5, windowMs: 60_000 },
+  /** Reading whether a remote PIN is set when Control Center opens. */
+  remotePinRead: { limit: 20, windowMs: 60_000 },
+  /** Starting a remote session or submitting its PIN / one-time email code. */
+  remoteAuth: { limit: 10, windowMs: 60_000 },
   frameWrite: { limit: 300, windowMs: 60_000 }, // fastest upload cadence is 200ms
   frameRead: { limit: 300, windowMs: 60_000 },
   /** Screen vision (on-demand look_at_screen + opt-in 3s background context). */
   vision: { limit: 30, windowMs: 60_000 },
   /** Unauthenticated attempts (bad/absent token) — brute-force defence. */
   reject: { limit: 30, windowMs: 60_000 },
-}
+} satisfies Record<string, RateLimit>
 
 function deny(error: string, status: number, extra?: Record<string, string>) {
   return NextResponse.json({ error }, { status, headers: { 'Cache-Control': 'no-store', ...extra } })
@@ -62,8 +68,6 @@ export type DeviceAuth =
  * Returns the device, or the response to send back.
  */
 export async function authenticateDevice(req: Request, route: keyof typeof LIMITS): Promise<DeviceAuth> {
-  if (!dbEnabled) return { ok: false, response: deny('Accounts not configured', 503) }
-
   // Not callable from a web page. The desktop speaks from Node, so it has no Origin.
   if (req.headers.get('origin')) {
     return { ok: false, response: deny('Not callable from a browser', 403) }
@@ -75,6 +79,7 @@ export async function authenticateDevice(req: Request, route: keyof typeof LIMIT
   if (!token) {
     const rl = rateLimit(`noauth:${ip}`, LIMITS.reject)
     if (!rl.ok) return { ok: false, response: deny('Too many requests', 429, { 'Retry-After': String(rl.retryAfter) }) }
+    if (!dbEnabled) return { ok: false, response: deny('Accounts not configured', 503) }
     return { ok: false, response: deny('Missing device token', 401) }
   }
 
@@ -84,6 +89,8 @@ export async function authenticateDevice(req: Request, route: keyof typeof LIMIT
   if (!rl.ok) {
     return { ok: false, response: deny('Too many requests', 429, { 'Retry-After': String(rl.retryAfter) }) }
   }
+
+  if (!dbEnabled) return { ok: false, response: deny('Accounts not configured', 503) }
 
   const device = await prisma.device.findUnique({ where: { tokenHash } })
   if (!device) {

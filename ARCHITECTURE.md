@@ -108,9 +108,10 @@ Accounts, device pairing, the cloud AI endpoints, and the web dashboard:
   (Node), so legitimate requests carry no `Origin` header; any request with an
   `Origin` header is rejected with `403`. Tokens are stored as SHA-256 hashes
   and rate-limited in isolated per-capability buckets (`chat`, `vision`,
-  `policy`, `stream`, `rtcSignal`, `remoteInput`, `remoteSession`, `frameWrite`,
-  `frameRead`, `reject`) so high-rate streams or vision checks never starve
-  signaling or voice chat.
+  `policy`, `stream`, `rtcSignal`, `remoteInput`, `remoteSession`, `remotePin`,
+  `remotePinRead`, `remoteAuth`, `frameWrite`, `frameRead`, `reject`) so
+  high-rate streams or vision checks never starve signaling or voice chat, and
+  PIN/session-auth operations have tight brute-force/scrypt budgets.
 
 ## Remote control
 

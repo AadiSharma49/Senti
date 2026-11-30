@@ -1,15 +1,34 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { hashRemoteCredential, MIN_PIN_LENGTH, MAX_PIN_LENGTH } from '@/lib/remoteAuth'
-import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
+import { authenticateDevice, LIMITS, NO_STORE } from '@/lib/deviceAuth'
+import { rateLimit, clientIp } from '@/lib/ratelimit'
 
 // The PIN fallback is set from the target device and never returned by the
 // API. Store it with a per-PIN salt and a slow password KDF.
 export const runtime = 'nodejs'
 
+function checkPinIpLimit(req: Request, kind: 'read' | 'write'): NextResponse | null {
+  if (req.headers.get('origin')) {
+    return NextResponse.json({ error: 'Not callable from a browser' }, { status: 403, headers: NO_STORE })
+  }
+  const budget = kind === 'write' ? LIMITS.remotePin : LIMITS.remotePinRead
+  const rl = rateLimit(`remotepin:${kind}:ip:${clientIp(req)}`, budget)
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: 'Too many requests' },
+      { status: 429, headers: { ...NO_STORE, 'Retry-After': String(rl.retryAfter) } }
+    )
+  }
+  return null
+}
+
 /** GET — only whether a PIN exists. Never the PIN. */
 export async function GET(req: Request) {
-  const auth = await authenticateDevice(req, 'policy')
+  const blocked = checkPinIpLimit(req, 'read')
+  if (blocked) return blocked
+
+  const auth = await authenticateDevice(req, 'remotePinRead')
   if (!auth.ok) return auth.response
 
   const device = await prisma.device.findUnique({ where: { id: auth.device.id } })
@@ -18,7 +37,10 @@ export async function GET(req: Request) {
 
 /** POST — set or change this machine's remote PIN. */
 export async function POST(req: Request) {
-  const auth = await authenticateDevice(req, 'policy')
+  const blocked = checkPinIpLimit(req, 'write')
+  if (blocked) return blocked
+
+  const auth = await authenticateDevice(req, 'remotePin')
   if (!auth.ok) return auth.response
 
   const body = (await req.json().catch(() => null)) ?? {}
@@ -38,7 +60,10 @@ export async function POST(req: Request) {
 
 /** DELETE — clear the PIN fallback and end any current session. */
 export async function DELETE(req: Request) {
-  const auth = await authenticateDevice(req, 'policy')
+  const blocked = checkPinIpLimit(req, 'write')
+  if (blocked) return blocked
+
+  const auth = await authenticateDevice(req, 'remotePin')
   if (!auth.ok) return auth.response
 
   // Lock the target for both changes, like start and verify do.

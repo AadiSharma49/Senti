@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
+import { authenticateDevice, LIMITS, NO_STORE } from '@/lib/deviceAuth'
+import { rateLimit, clientIp } from '@/lib/ratelimit'
 import { SESSION_STALE_MS } from '@/lib/remote'
 import { emailEnabled, sendRemoteCode } from '@/lib/email'
 import { startRemoteSession, verifyRemoteSession } from '@/lib/remoteAuth'
@@ -31,11 +32,29 @@ function maskEmail(email: string): string {
 
 /** POST — start a session (viewer), or verify its PIN. */
 export async function POST(req: Request) {
-  const auth = await authenticateDevice(req, 'policy')
-  if (!auth.ok) return auth.response
+  if (req.headers.get('origin')) {
+    return NextResponse.json({ error: 'Not callable from a browser' }, { status: 403, headers: NO_STORE })
+  }
+  if (Number(req.headers.get('content-length') || 0) > 4096) {
+    return NextResponse.json({ error: 'Payload too large' }, { status: 413, headers: NO_STORE })
+  }
 
   const body = (await req.json().catch(() => null)) ?? {}
   const action = typeof body.action === 'string' ? body.action : 'start'
+  const isAuthAttempt = action === 'start' || action === 'verify'
+
+  if (isAuthAttempt) {
+    const ipRl = rateLimit(`remoteauth:ip:${clientIp(req)}`, LIMITS.remoteAuth)
+    if (!ipRl.ok) {
+      return NextResponse.json(
+        { error: 'Too many requests' },
+        { status: 429, headers: { ...NO_STORE, 'Retry-After': String(ipRl.retryAfter) } }
+      )
+    }
+  }
+
+  const auth = await authenticateDevice(req, isAuthAttempt ? 'remoteAuth' : 'remoteSession')
+  if (!auth.ok) return auth.response
 
   if (action === 'start') {
     const targetId = typeof body.targetDeviceId === 'string' ? body.targetDeviceId : ''
