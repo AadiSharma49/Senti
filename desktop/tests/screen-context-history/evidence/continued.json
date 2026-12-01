@@ -1,0 +1,26 @@
+{
+  "history": [
+    {
+      "ts": 1796107061850,
+      "summary": "Preparing report 55040 after the review.",
+      "apps": [
+        "Draft Notes"
+      ],
+      "activity": "writing",
+      "label": "Writing a follow up",
+      "fresh": true
+    }
+  ],
+  "current": {
+    "ts": 1796107061850,
+    "summary": "Preparing report 55040 after the review.",
+    "apps": [
+      "Draft Notes"
+    ],
+    "activity": "writing",
+    "label": "Writing a follow up",
+    "fresh": true
+  },
+  "watching": true,
+  "justUpdated": false
+}

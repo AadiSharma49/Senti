@@ -1,0 +1,36 @@
+{
+  "history": [
+    {
+      "ts": 1796107053796,
+      "summary": "Reviewing lake samples for batch 55038.",
+      "apps": [
+        "Field Journal"
+      ],
+      "activity": "reading",
+      "label": "Reading the survey",
+      "fresh": true
+    },
+    {
+      "ts": 1796107057975,
+      "summary": "Running build 55039 for the desktop client.",
+      "apps": [
+        "Build Monitor"
+      ],
+      "activity": "unknown",
+      "label": "Checking the release",
+      "fresh": true
+    }
+  ],
+  "current": {
+    "ts": 1796107057975,
+    "summary": "Running build 55039 for the desktop client.",
+    "apps": [
+      "Build Monitor"
+    ],
+    "activity": "unknown",
+    "label": "Checking the release",
+    "fresh": true
+  },
+  "watching": true,
+  "justUpdated": false
+}

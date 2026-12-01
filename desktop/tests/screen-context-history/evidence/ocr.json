@@ -1,0 +1,56 @@
+[
+  {
+    "jpeg": "watcher-1.jpg",
+    "sha256": "8e54383ba7327641d1fdf60defecfce33a0a32ae9849888fd839e56713658c18",
+    "language": "en-US",
+    "lines": [
+      "Field Journal",
+      "Reading the survey",
+      "Reviewing lake samples for batch 55038."
+    ],
+    "context": {
+      "summary": "Reviewing lake samples for batch 55038.",
+      "label": "Reading the survey",
+      "apps": [
+        "Field Journal"
+      ],
+      "activity": "reading"
+    }
+  },
+  {
+    "jpeg": "watcher-2.jpg",
+    "sha256": "beab736f43150178f232e3ad2e13e15adca4b7df5b669265099e53eaed5d617f",
+    "language": "en-US",
+    "lines": [
+      "Build Monitor",
+      "Checking the release",
+      "Running build 55039 for the desktop client."
+    ],
+    "context": {
+      "summary": "Running build 55039 for the desktop client.",
+      "label": "Checking the release",
+      "apps": [
+        "Build Monitor"
+      ],
+      "activity": "unknown"
+    }
+  },
+  {
+    "jpeg": "watcher-3.jpg",
+    "sha256": "24ba3edf063eeb1777b2b7b4dbef76eb23180c7a3c6ab07a0449028955db7fee",
+    "language": "en-US",
+    "lines": [
+      "Draft Notes",
+      "Writing a follow up",
+      "Preparing report 55040 after the review."
+    ],
+    "context": {
+      "summary": "Preparing report 55040 after the review.",
+      "label": "Writing a follow up",
+      "apps": [
+        "Draft Notes"
+      ],
+      "activity": "writing"
+    }
+  }
+]
