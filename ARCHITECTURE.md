@@ -90,7 +90,9 @@ and `connect-src` allows only `'self'` and the configured Sentinel API origin.
   stills only when the frame changes, backs off exponentially (`6s` up to `60s`)
   on errors without double-arming timers, pauses automatically while hidden or
   during remote control, and keeps a red **`Watching screen · stop`** pill on
-  screen the entire time.
+  screen the entire time. **Screen context history** below this switch in the
+  Control Center shows the last 40 summaries in memory. **Clear history** also
+  forgets the current summary used for chat; watching can still add new ones.
 
 **Knowing you.** Durable facts live in `userData/memories.json`. An aggregated
 activity journal (`activity.json` — app, day, rough time-of-day, minutes) lets

@@ -42,11 +42,13 @@ export interface ScreenContextStore {
   stopWatching: () => void
   /** Push a new observation; keeps history bounded. */
   pushContext: (ctx: ScreenContext) => void
+  /** Forget observations without changing whether new ones may arrive. */
+  clearHistory: () => void
   /** Clear everything — on sign-out or session end. */
   reset: () => void
 }
 
-const MAX_HISTORY = 40
+export const SCREEN_CONTEXT_HISTORY_LIMIT = 40
 
 export const useScreenContextStore = create<ScreenContextStore>((set, get) => ({
   history: [],
@@ -59,11 +61,12 @@ export const useScreenContextStore = create<ScreenContextStore>((set, get) => ({
   stopWatching: () => set({ watching: false }),
 
   pushContext: (ctx: ScreenContext) => {
-    const history = [...get().history, ctx].slice(-MAX_HISTORY)
+    const history = [...get().history, ctx].slice(-SCREEN_CONTEXT_HISTORY_LIMIT)
     set({ current: ctx, history, justUpdated: true })
     // Consume the flag on the next read; wake pipeline checks it.
     setTimeout(() => set({ justUpdated: false }), 0)
   },
 
+  clearHistory: () => set({ history: [], current: null, justUpdated: false }),
   reset: () => set({ history: [], current: null, watching: false, justUpdated: false }),
 }))

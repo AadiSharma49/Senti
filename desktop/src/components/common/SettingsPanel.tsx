@@ -18,6 +18,7 @@ import { getTurn, setTurn } from '../../services/webrtc'
 import RemoteControlWindow from '../remote/RemoteControlWindow'
 import RemoteFiles from '../remote/RemoteFiles'
 import CodeBridgeSettings from './CodeBridgeSettings'
+import ScreenContextHistory from './ScreenContextHistory'
 
 /**
  * Control Center — local permissions, microphone & language diagnostics,
@@ -438,6 +439,8 @@ export default function SettingsPanel() {
                     />
                   </button>
                 </div>
+
+                {p.key === 'watchScreen' && <ScreenContextHistory />}
 
                 {/* Proof it is actually hearing you — the answer to "it ignored me". */}
                 {p.key === 'alwaysListening' && permissions.alwaysListening && (

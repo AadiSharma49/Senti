@@ -83,6 +83,25 @@ describe('screenContext — opt-in background screen watcher', () => {
     expect(contextStillMock).toHaveBeenCalledTimes(1)
   })
 
+  it('forgets recorded observations without stopping the watcher or restoring deleted summaries', async () => {
+    useSettingsStore.getState().setPermissions({ watchScreen: true, seeScreen: true })
+    startScreenContext()
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS)
+    expect(useScreenContextStore.getState().history.map((entry) => entry.summary)).toEqual(['Editing TypeScript in VS Code'])
+
+    useScreenContextStore.getState().clearHistory()
+    expect(useScreenContextStore.getState()).toMatchObject({ history: [], current: null, justUpdated: false, watching: true })
+    expect(useSettingsStore.getState().permissions.watchScreen).toBe(true)
+
+    // A new observation can arrive, but the previous one must stay gone.
+    contextStillMock.mockResolvedValue('data:image/jpeg;base64,' + 'B'.repeat(500))
+    apiMock.mockResolvedValueOnce({ ok: true, status: 200, data: { context: { summary: 'Reading documentation' } } })
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS)
+    const { current, history } = useScreenContextStore.getState()
+    expect(current?.summary).toBe('Reading documentation')
+    expect(history).toEqual([current])
+  })
+
   it('never double-arms timers across repeated start calls or stop/restart mid-request', async () => {
     useSettingsStore.getState().setPermissions({ watchScreen: true, seeScreen: true })
 
