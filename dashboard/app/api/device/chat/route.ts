@@ -3,6 +3,7 @@ import { CODE_BRIDGE_VERSION, editorArgs, isEditorAction } from '../../../../../
 import { EDITOR_TOOLS } from '@/lib/editorChatTools'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
+import { languageTag, readJson } from '@/lib/http'
 import { llmChatRich, type ChatMsg } from '@/lib/llm'
 import { answerFromWeb, webSearchEnabled } from '@/lib/websearch'
 
@@ -255,6 +256,12 @@ import { generateSpeech } from '@/lib/tts'
 export const runtime = 'nodejs'
 
 /**
+ * Twelve turns of ≤4000 characters is the working set; 256 KiB leaves room for
+ * UTF-8 and JSON escaping without letting one request buffer an unbounded body.
+ */
+const MAX_BODY = 256 * 1024
+
+/**
  * The desktop attaches a factual snapshot of the machine it runs on. This is
  * what a cloud chatbot cannot do — so tell the model to actually use it and
  * quote the real numbers rather than giving generic PC advice.
@@ -315,10 +322,14 @@ function memoryContext(memories: string[]): string {
 function screenContextPrompt(ctx: unknown): string {
   if (!ctx || typeof ctx !== 'object') return ''
   const c = ctx as { summary?: string; apps?: string[]; activity?: string; label?: string }
-  const summary = typeof c.summary === 'string' ? c.summary : ''
-  const apps = Array.isArray(c.apps) ? c.apps.filter((a): a is string => typeof a === 'string').slice(0, 6) : []
-  const activity = typeof c.activity === 'string' ? c.activity : ''
-  const label = typeof c.label === 'string' ? c.label : ''
+  // Cap every field: this is a summary, not a data dump, and it goes straight
+  // into the prompt. An unbounded `summary` was a token-bill / injection surface.
+  const summary = typeof c.summary === 'string' ? c.summary.slice(0, 1200) : ''
+  const apps = Array.isArray(c.apps)
+    ? c.apps.filter((a): a is string => typeof a === 'string').slice(0, 6).map((a) => a.slice(0, 80))
+    : []
+  const activity = typeof c.activity === 'string' ? c.activity.slice(0, 200) : ''
+  const label = typeof c.label === 'string' ? c.label.slice(0, 100) : ''
 
   if (!summary && !apps.length) return ''
 
@@ -382,12 +393,10 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response
   const { device } = auth
 
-  let body: { messages?: ChatMsg[]; language?: string; system?: string; memories?: unknown; screenContext?: unknown; codeBridgeVersion?: unknown }
-  try {
-    body = await req.json()
-  } catch {
-    return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
-  }
+  let body: { messages?: ChatMsg[]; language?: unknown; system?: string; memories?: unknown; screenContext?: unknown; codeBridgeVersion?: unknown }
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  body = (read.body && typeof read.body === 'object' ? read.body : {}) as typeof body
 
   // Keep only the last ~12 turns to bound the prompt, and drop empties. Also
   // cap each turn: an unbounded message is a way to burn tokens on our bill.
@@ -416,7 +425,9 @@ export async function POST(req: Request) {
 
   const user = await prisma.user.findUnique({ where: { id: device.userId } })
   const name = user?.name || user?.email?.split('@')[0] || null
-  const language = (body.language || 'en-US').slice(0, 20)
+  // Must be a string: a non-string used to throw on `.slice()` (a 500). A
+  // BCP-47 check also keeps newlines/instructions out of the system prompt.
+  const language = languageTag(body.language)
 
   // Cap it: this is a summary, not a data dump.
   const system = typeof body.system === 'string' ? body.system.slice(0, 1500) : null

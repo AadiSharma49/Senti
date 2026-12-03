@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
+import { readJson } from '@/lib/http'
 
 /**
  * The shared clipboard: copy on one of your machines, paste on another.
@@ -17,6 +18,8 @@ export const runtime = 'nodejs'
 
 /** Plenty for prose and code, small enough to move fast. */
 const MAX_TEXT = 100_000
+/** Text cap plus JSON quoting overhead. */
+const MAX_BODY = 200 * 1024
 
 export async function GET(req: Request) {
   const auth = await authenticateDevice(req, 'stream')
@@ -40,7 +43,9 @@ export async function POST(req: Request) {
   const auth = await authenticateDevice(req, 'stream')
   if (!auth.ok) return auth.response
 
-  const body = await req.json().catch(() => ({}))
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
   const text = typeof body.text === 'string' ? body.text.slice(0, MAX_TEXT) : ''
   if (!text.trim()) return NextResponse.json({ error: 'Empty' }, { status: 400, headers: NO_STORE })
 

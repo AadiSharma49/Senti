@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
+import { COMMAND_ACTIONS, isId, isValidCommand, oneOf, parseCommandArgs, readJson } from '@/lib/http'
 
 /**
  * Device-to-device control: your LAPTOP's Senti seeing and commanding your PC.
@@ -16,11 +17,8 @@ import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
  */
 export const runtime = 'nodejs'
 
-/** Same remote-action set the phone dashboard is allowed to queue. */
-const ALLOWED = new Set([
-  'open_app', 'close_app', 'clean_temp', 'empty_recycle_bin',
-  'lock_workstation', 'power', 'set_volume', 'screen_share',
-])
+/** A queued command body is a handful of short fields. */
+const MAX_BODY = 4 * 1024
 
 /** GET — every device on this account, newest report first; `self` marks the caller. */
 export async function GET(req: Request) {
@@ -55,10 +53,16 @@ export async function POST(req: Request) {
   const auth = await authenticateDevice(req, 'policy')
   if (!auth.ok) return auth.response
 
-  const body = await req.json().catch(() => ({}))
-  const deviceId = typeof body.deviceId === 'string' ? body.deviceId : ''
-  const action = typeof body.action === 'string' ? body.action : ''
-  if (!deviceId || !ALLOWED.has(action))
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
+  const deviceId = isId(body.deviceId) ? body.deviceId : ''
+  const action = oneOf(body.action, COMMAND_ACTIONS)
+  if (!deviceId || !action)
+    return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
+  // Same argument contract (and required-argument check) as /api/commands.
+  const args = parseCommandArgs(body)
+  if (!isValidCommand(action, args))
     return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
   // Commanding yourself through the cloud would just be a slower local call.
   if (deviceId === auth.device.id)
@@ -69,13 +73,7 @@ export async function POST(req: Request) {
   })
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE })
 
-  // Same arg filtering as the dashboard's command route.
-  const args: Record<string, string | boolean> = {}
-  if (typeof body.name === 'string') args.name = body.name.slice(0, 60)
-  if (typeof body.direction === 'string') args.direction = body.direction.slice(0, 10)
-  if (typeof body.mode === 'string') args.mode = body.mode.slice(0, 20)
-  if (typeof body.on === 'boolean') args.on = body.on
-
+  // Same arg contract as the dashboard's command route.
   const cmd = await prisma.deviceCommand.create({
     data: { deviceId, action, args: JSON.stringify(args) },
   })

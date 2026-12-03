@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { touchDevice, DeviceConflictError } from '@/lib/db'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
 import { hashToken } from '@/lib/crypto'
+import { readJson } from '@/lib/http'
 
 /**
  * Device check-in endpoint — the desktop authenticates with its device token
@@ -11,6 +12,9 @@ import { hashToken } from '@/lib/crypto'
  * is no CORS here by design (see lib/deviceAuth.ts).
  */
 export const runtime = 'nodejs'
+
+/** A check-in is a name, an OS, a status and a fingerprint. */
+const MAX_BODY = 4 * 1024
 
 /** A device reports its own name/os; keep them short so nothing runs away. */
 const str = (v: unknown, max = 120): string | undefined =>
@@ -30,7 +34,9 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response
   const { device } = auth
 
-  const body = await req.json().catch(() => ({}))
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
   const status = str(body.status, 20)
   const hardwareId = str(body.hardwareId, 200)
 

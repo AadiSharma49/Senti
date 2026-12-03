@@ -100,28 +100,92 @@ Sentinel reflect every few hours without recording timestamped window titles.
 
 ## The dashboard
 
-Accounts, device pairing, the cloud AI endpoints, and the web dashboard:
-- **Browser routes** are gated by Clerk (`middleware.ts`). Users can pair/unlink
-  devices, watch a live screen feed, queue whitelisted remote commands (which
-  the target PC still checks against its own local permissions), sign out all
-  devices (atomically unlinking all paired PCs and revoking all active Clerk
-  sessions), or permanently delete their account (`POST`/`DELETE /api/account`).
-- **Device routes (`/api/device/*`)** are called from Electron's main process
-  (Node), so legitimate requests carry no `Origin` header; any request with an
-  `Origin` header is rejected with `403`. Tokens are stored as SHA-256 hashes
-  and rate-limited in isolated per-capability buckets (`chat`, `vision`,
-  `policy`, `stream`, `rtcSignal`, `remoteInput`, `remoteSession`, `remotePin`,
-  `remotePinRead`, `remoteAuth`, `frameWrite`, `frameRead`, `reject`) so
-  high-rate streams or vision checks never starve signaling or voice chat, and
-  PIN/session-auth operations have tight brute-force/scrypt budgets.
-- **Pairing-token management (`/api/device/link`)** is a dashboard exception:
-  it uses Clerk and caps writes at 10/minute and reads at 30/minute, per IP
-  and per account. **PIN settings (`/api/device/remote/pin`)** cap writes at
-  5/minute and reads at 20/minute, per IP and per device token. **Screen
-  vision (`/api/device/vision`)** caps each device at 15/minute total, 6/minute
-  for interactive spoken answers (vision + TTS), and 120/hour sustained. These
-  HTTP limits are in-memory per server instance, not a substitute for the
-  database-backed remote verification lockout.
+Accounts, device pairing, the cloud AI endpoints, and the web dashboard.
+
+### API security posture
+
+This is the single place that documents what every endpoint under
+`dashboard/app/api/` actually enforces. Four things are checked per route:
+**authentication** (Clerk session vs device token vs cron secret), **rate
+limiting** appropriate to its cost/polling rate, a **body size cap** whenever a
+body is accepted, and **input validation** (format/range, not just `typeof`).
+
+Shared machinery:
+- `lib/http.ts` — `readJson(req, maxBytes)` reads the stream with a byte
+  counter, so a chunked request cannot bypass the cap (`Content-Length` is only
+  a fast pre-check). Oversized → `413`, malformed JSON → `400`, empty → `{}`.
+- `lib/validation.ts` — the pure validators (`isId`, `isSafeName`,
+  `isSafeRelativePath`, `isImageDataUri`, `languageTag`, `oneOf`, `boolish`) and
+  the single remote-command contract (`COMMAND_ACTIONS`, `parseCommandArgs`,
+  `isValidCommand`) shared by `/api/commands` and `/api/device/peers`. Because
+  it has no framework imports it is unit-tested directly.
+- `lib/deviceAuth.ts` — the device gate: rejects any request carrying `Origin`
+  (the desktop speaks from Electron's main process, so a browser request is by
+  definition not legitimate), hashes the bearer token before lookup, and applies
+  isolated per-capability budgets.
+- `lib/ratelimit.ts` — in-memory, per server instance. It is a speed bump
+  against a single abusive client, not a distributed quota; move to Redis when
+  traffic justifies it. Every 429 carries `Retry-After`.
+
+**Browser routes are gated by Clerk, device routes by token.**
+`middleware.ts` skips Clerk for `/api/device/*` (those are token-authed), so
+each route enforces its own gate. `/api/device/link` lives under that prefix but
+is deliberately Clerk-authed (a dashboard click), and says so.
+
+| Route | Auth | Rate limit | Body cap | Validation / notes |
+|---|---|---|---|---|
+| `POST /api/account` | Clerk session + same-origin | 5/min per user | 2 KiB | `action === "sign_out_all"` exactly; returns no secrets. |
+| `DELETE /api/account` | Clerk session + same-origin | 5/min per user | 2 KiB | `confirm === "DELETE"` exactly. |
+| `POST /api/commands` | Clerk session + same-origin | 10/min per user | 4 KiB | `deviceId` id-shaped; `action` in the shared 8-action set; args enum/format checked; device must belong to the user. Same-origin matters: a Clerk cookie alone must not let another site lock/power a PC. |
+| `GET /api/commands` | Clerk session + same-origin | 120/min per user | — | `deviceId` id-shaped; ownership-scoped; returns last 8 only. |
+| `GET /api/cron/cleanup` | `CRON_SECRET` bearer, constant-time compare; **fails closed in production** if unset | 5/min per IP | — | Deletes only ended/abandoned sessions and stale frames. |
+| `POST /api/device/chat` | Device token (`chat`) | 20/min per token hash | 256 KiB | Messages: role-checked, ≤12 turns, ≤4000 chars each; `language` must be BCP-47-shaped (a non-string used to throw); `system` ≤1500; memories ≤40×300; screen-context fields capped. |
+| `GET /api/device/clipboard` | Device token (`stream`) | 300/min per token | — | Account-scoped single row. |
+| `POST /api/device/clipboard` | Device token (`stream`) | 300/min per token | 200 KiB | `text` must be a non-empty string, ≤100k chars. |
+| `GET /api/device/commands` | Device token (`policy`) | 60/min per token | — | Pending only, ≤5, own device. |
+| `PATCH /api/device/commands` | Device token (`policy`) | 60/min per token | 8 KiB | `id` id-shaped; `result` ≤300; device-scoped update; malformed stored args are discarded (and arrays rejected). |
+| `POST /api/device/files` | Device token (`policy`) | 60/min per token | 8 KiB | `deviceId` id-shaped and not self; `root` in a folder whitelist; `relPath` rejects absolute paths, drive letters and `..` traversal; target must be same account. |
+| `GET /api/device/files` | Device token (`policy`) | 60/min per token | — | `id` id-shaped; answer scoped to the caller's account; delivered payloads deleted. |
+| `PATCH /api/device/files` | Device token (`stream`) | 300/min per token | 20 MB + 64 KiB | `id` id-shaped; `payload` ≤20M chars; device-scoped, pending-only update. |
+| `GET /api/device/greeting` | Device token (`greeting`) | 20/min per token | — | GET only (no body); `lang` must be BCP-47-shaped. Paid LLM + TTS. |
+| `GET /api/device/link` | Clerk session + same-origin | 30/min per IP **and** per user | — | Lists own devices; never returns tokens. |
+| `POST /api/device/link` | Clerk session + same-origin | 10/min per IP **and** per user | — | Issues a pairing token once; only its hash is stored. |
+| `DELETE /api/device/link` | Clerk session + same-origin | 10/min per IP **and** per user | 2 KiB | `id` id-shaped; ownership-scoped delete. |
+| `GET /api/device/peers` | Device token (`policy`) | 60/min per token | — | Same-account devices only; `self` marked. |
+| `POST /api/device/peers` | Device token (`policy`) | 60/min per token | 4 KiB | `deviceId` id-shaped and not self; `action` in the shared set; same argument contract as `/api/commands`; target same account. |
+| `GET /api/device/peers/screen` | Device token (`frameRead`) | 300/min per token | — | **No change needed** — see below. |
+| `GET /api/device/policy` | Device token (`policy`) | 60/min per token | — | Heartbeat; own device only. |
+| `POST /api/device/policy` | Device token (`policy`) | 60/min per token | 4 KiB | `status` ∈ `online|offline`; `name` ≤120, `os` ≤40, `hardwareId` ≤200 then hashed; cross-account hardware conflicts rejected. |
+| `POST /api/device/remote/input` | Device token (`remoteInput`) | 300/min per token | 512 KiB | Active, PIN-verified session required; viewer-only; ≤64 events, each a plain object ≤2000 chars; ids validated. |
+| `GET /api/device/remote/input` | Device token (`remoteInput`) | 300/min per token | — | Target-only active session; stale sessions end; events deleted on delivery, never logged. |
+| `GET /api/device/remote/pin` | Device token (`remotePinRead`) + origin reject + per-IP | 20/min IP **and** per token | — | Returns only whether a PIN exists, never the PIN. |
+| `POST /api/device/remote/pin` | Device token (`remotePin`) + origin reject + per-IP | 5/min IP **and** per token | 2 KiB | PIN 4–12 characters, control characters rejected; stored as salted scrypt. |
+| `DELETE /api/device/remote/pin` | Device token (`remotePin`) + origin reject + per-IP | 5/min IP **and** per token | — | Clears the PIN and ends pending/active sessions for that device. |
+| `POST /api/device/remote/session` | Device token (`remoteAuth` / `remoteSession`) + origin reject + per-IP | 10/min IP for start/verify; 10/min `remoteAuth`, 90/min `remoteSession` per token | 4 KiB | `action` ∈ start/verify/heartbeat/end; ids id-shaped; target not self; DB-backed 5-attempt / 10-minute lockout per target. |
+| `GET /api/device/remote/session` | Device token (`remoteSession`) | 90/min per token | — | Target-only; stale sessions read as none. |
+| `POST /api/device/remote/signal` | Device token (`rtcSignal`) | 240/min per token | 32 KiB | `id` id-shaped; `kind` ∈ offer/answer/ice; payload ≤20k; caller must be an endpoint of an active session. |
+| `GET /api/device/remote/signal` | Device token (`rtcSignal`) | 240/min per token | — | Endpoint-scoped; only the other side's messages; consumed rows deleted. |
+| `POST /api/device/screen` | Device token (`frameWrite`) | 300/min per token | 600 KiB | `data` must be a raster `data:image/(jpeg|png|webp);base64,…` URI ≤500k chars (SVG is rejected). |
+| `DELETE /api/device/screen` | Device token (`frameWrite`) | 300/min per token | — | Marks the feed cold; own device only. |
+| `POST /api/device/status` | Device token (`policy`) | 60/min per token | 4 KiB | `activity` ≤200, `vitals` ≤400, `status` ∈ `online|working|idle|offline`. |
+| `POST /api/device/vision` | Device token (`vision`) | 15/min per token, 6/min interactive, 120/hour per device | 5 MB | `image` must be a raster data URI ≤4M chars; `question` ≤400; `language` ≤20; paid vision + TTS. |
+| `GET /api/devices/live` | Clerk session + same-origin | 60/min per user | — | Own devices only; polled every 4s (≈15/min). |
+| `GET /api/screen` | Clerk session + same-origin | 600/min per user | — | `deviceId` id-shaped and owned; polled ≈50/min per device. |
+
+#### Why `GET /api/device/peers/screen` needed no changes
+
+It already met the bar and nothing about it is a real gap:
+- **Auth:** device token via `authenticateDevice(req, 'frameRead')`, which
+  rejects any request carrying `Origin` and looks the token up by SHA-256.
+- **Rate limit:** the dedicated `frameRead` bucket (300/min per token hash),
+  separate from streaming/commands so a screen watcher cannot starve control.
+- **Body:** GET only, so there is no body and no payload-size surface.
+- **Validation:** the single input is `?deviceId=`, used only inside a
+  parameterised `findFirst({ where: { id, userId } })`. An unknown or malformed
+  value simply fails the ownership predicate and returns `404`; it never
+  reaches a path, command, or unparameterised query. Adding an id-shape regex
+  would change that `404` into a `400` without changing what is reachable, so
+  it would be churn rather than hardening.
 
 Run `npm run test:rate-limits` in `dashboard` against a fresh local dashboard
 started with `npm run dev -- -H 127.0.0.1` and no Clerk or database credentials.
@@ -129,6 +193,10 @@ Use the same `PORT` in both terminals if not using the default (`3000`). The
 smoke test checks that link write #11, PIN write #6, and per-device vision #16
 return HTTP `429` with `Retry-After`, and that reads / other devices remain
 independent.
+
+`npm run test:commands-rate-limit` drives the real `/api/commands` handler with
+stubbed Clerk/Prisma but the real `ratelimit.ts`, proving request #11 is a `429`
+while a second user and `GET` remain unaffected.
 
 ## Remote control
 

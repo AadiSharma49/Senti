@@ -3,6 +3,7 @@ import { auth, clerkClient } from '@clerk/nextjs/server'
 import { clerkBackendEnabled } from '@/lib/auth'
 import { dbEnabled, prisma } from '@/lib/prisma'
 import { rateLimit } from '@/lib/ratelimit'
+import { readJson } from '@/lib/http'
 import {
   clearClerkSessionCookies,
   deleteUserAccount,
@@ -15,6 +16,8 @@ export const runtime = 'nodejs'
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
 const ACCOUNT_LIMIT = { limit: 5, windowMs: 60_000 }
+/** These bodies are a single short token (`sign_out_all`, `DELETE`). */
+const MAX_BODY = 2 * 1024
 
 function requireSignedInUser(
   req: Request
@@ -69,8 +72,10 @@ export async function POST(req: Request) {
   if (!gate.ok) return gate.response
   const { userId, sessionId } = gate
 
-  const body = await req.json().catch(() => ({}))
-  if (body?.action !== 'sign_out_all') {
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
+  if (body.action !== 'sign_out_all') {
     return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
   }
 
@@ -109,8 +114,10 @@ export async function DELETE(req: Request) {
   if (!gate.ok) return gate.response
   const { userId } = gate
 
-  const body = await req.json().catch(() => ({}))
-  if (body?.confirm !== 'DELETE') {
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
+  if (body.confirm !== 'DELETE') {
     return NextResponse.json(
       { error: 'Type DELETE to confirm permanent account deletion.' },
       { status: 400, headers: NO_STORE }

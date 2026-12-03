@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
 import { SESSION_STALE_MS } from '@/lib/remote'
+import { isId, readJson } from '@/lib/http'
 
 /**
  * The wire between the driving device and the driven one: mouse moves, clicks,
@@ -20,15 +21,23 @@ export const runtime = 'nodejs'
 /** Enough for a burst of typing; anything more is a client bug or abuse. */
 const MAX_BATCH = 64
 const MAX_EVENT_CHARS = 2000
+/** 64 events × 2000 chars, plus JSON escaping overhead. */
+const MAX_BODY = 512 * 1024
 
 /** POST — the viewer queues a batch of input events. */
 export async function POST(req: Request) {
   const auth = await authenticateDevice(req, 'remoteInput')
   if (!auth.ok) return auth.response
 
-  const body = await req.json().catch(() => ({}))
-  const sessionId = typeof body.id === 'string' ? body.id : ''
-  const events = Array.isArray(body.events) ? body.events.slice(0, MAX_BATCH) : []
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
+  const sessionId = isId(body.id) ? body.id : ''
+  const events = Array.isArray(body.events)
+    ? body.events
+        .slice(0, MAX_BATCH)
+        .filter((e): e is Record<string, unknown> => !!e && typeof e === 'object' && !Array.isArray(e))
+    : []
   if (!sessionId || !events.length)
     return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
 
@@ -64,7 +73,10 @@ export async function GET(req: Request) {
   const auth = await authenticateDevice(req, 'remoteInput')
   if (!auth.ok) return auth.response
 
-  const id = new URL(req.url).searchParams.get('id')
+  const idParam = new URL(req.url).searchParams.get('id')
+  if (idParam && !isId(idParam))
+    return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
+  const id = idParam || null
   const session = await prisma.remoteSession.findFirst({
     where: { ...(id ? { id } : {}), userId: auth.device.userId, targetDeviceId: auth.device.id, state: 'active' },
     orderBy: { createdAt: 'desc' },

@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
 import { generateGreeting } from '@/lib/greeting'
 import { generateSpeech } from '@/lib/tts'
+import { languageTag } from '@/lib/http'
 
 /**
  * Device greeting endpoint — the desktop authenticates with its device token
@@ -21,7 +22,7 @@ export async function GET(req: Request) {
 
   const user = await prisma.user.findUnique({ where: { id: device.userId } })
   const name = user?.name || user?.email?.split('@')[0] || null
-  const language = (new URL(req.url).searchParams.get('lang') || 'en-US').slice(0, 20)
+  const language = languageTag(new URL(req.url).searchParams.get('lang'))
 
   const greeting = await generateGreeting({ name, deviceName: device.name, language })
   // Human voice (ElevenLabs) if configured; null → desktop uses browser TTS.

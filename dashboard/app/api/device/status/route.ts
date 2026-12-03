@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
+import { readJson } from '@/lib/http'
 
 /**
  * Live status the desktop pushes so you can check your machine from your phone.
@@ -11,12 +12,17 @@ import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
  */
 export const runtime = 'nodejs'
 
+/** Activity and vitals are short display strings. */
+const MAX_BODY = 4 * 1024
+
 export async function POST(req: Request) {
   const auth = await authenticateDevice(req, 'policy') // reuse the policy budget
   if (!auth.ok) return auth.response
   const { device } = auth
 
-  const body = await req.json().catch(() => ({}))
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
   const activity = typeof body.activity === 'string' ? body.activity.slice(0, 200) : null
   const vitals = typeof body.vitals === 'string' ? body.vitals.slice(0, 400) : null
   const status = typeof body.status === 'string' ? body.status.slice(0, 20) : 'online'

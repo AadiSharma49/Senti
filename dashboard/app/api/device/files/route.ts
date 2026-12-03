@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
+import { isId, isSafeRelativePath, readJson } from '@/lib/http'
 
 /**
  * Browsing and fetching files from one of your OTHER machines.
@@ -20,19 +21,28 @@ export const runtime = 'nodejs'
 const ROOTS = new Set(['desktop', 'documents', 'downloads', 'pictures', 'videos', 'music'])
 /** Base64 inflates by ~4/3, so this is roughly a 15 MB file. */
 const MAX_PAYLOAD = 20_000_000
+/** Small request bodies (browse asks / result ids). */
+const MAX_BODY = 8 * 1024
+/** A returned file is `MAX_PAYLOAD` characters of base64 plus JSON overhead. */
+const MAX_RESULT_BODY = MAX_PAYLOAD + 64 * 1024
 
 /** POST — ask another device to list a folder or hand over a file. */
 export async function POST(req: Request) {
   const auth = await authenticateDevice(req, 'policy')
   if (!auth.ok) return auth.response
 
-  const body = await req.json().catch(() => ({}))
-  const deviceId = typeof body.deviceId === 'string' ? body.deviceId : ''
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
+  const deviceId = isId(body.deviceId) ? body.deviceId : ''
   const kind = body.kind === 'read' ? 'read' : 'list'
   const root = typeof body.root === 'string' ? body.root : ''
   const relPath = typeof body.relPath === 'string' ? body.relPath.slice(0, 400) : ''
 
-  if (!deviceId || deviceId === auth.device.id || !ROOTS.has(root))
+  // `relPath` is resolved by the target machine against a whitelisted folder.
+  // Reject traversal/absolute shapes here too, so a bad request is never even
+  // queued — the device's own guard is the second line, not the only one.
+  if (!deviceId || deviceId === auth.device.id || !ROOTS.has(root) || !isSafeRelativePath(relPath))
     return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
 
   const target = await prisma.device.findFirst({
@@ -53,7 +63,10 @@ export async function GET(req: Request) {
   const auth = await authenticateDevice(req, 'policy')
   if (!auth.ok) return auth.response
 
-  const id = new URL(req.url).searchParams.get('id')
+  const idParam = new URL(req.url).searchParams.get('id')
+  const id = isId(idParam) ? idParam : null
+  if (idParam && !id)
+    return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
 
   if (id) {
     const fr = await prisma.fileRequest.findUnique({ where: { id } })
@@ -91,8 +104,10 @@ export async function PATCH(req: Request) {
   const auth = await authenticateDevice(req, 'stream')
   if (!auth.ok) return auth.response
 
-  const body = await req.json().catch(() => ({}))
-  const id = typeof body.id === 'string' ? body.id : ''
+  const read = await readJson(req, MAX_RESULT_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
+  const id = isId(body.id) ? body.id : ''
   const payload = typeof body.payload === 'string' ? body.payload : null
   const error = typeof body.error === 'string' ? body.error.slice(0, 200) : null
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400, headers: NO_STORE })

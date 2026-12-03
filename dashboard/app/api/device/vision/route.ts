@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
+import { isImageDataUri, readJson } from '@/lib/http'
 import { rateLimit, type RateLimit } from '@/lib/ratelimit'
 import { describeImage, describeScreenContext } from '@/lib/vision'
 import { generateSpeech } from '@/lib/tts'
@@ -18,6 +19,8 @@ export const runtime = 'nodejs'
 
 /** A downscaled screenshot is ~200-600KB as base64; this leaves headroom. */
 const MAX_IMAGE_CHARS = 4_000_000
+/** Image cap plus the data-URI prefix and JSON envelope. */
+const MAX_BODY = 5_000_000
 
 /**
  * Interactive "look at my screen" runs a 1200-token vision call + paid TTS,
@@ -42,13 +45,15 @@ export async function POST(req: Request) {
   const auth = await authenticateDevice(req, 'vision')
   if (!auth.ok) return auth.response
 
-  const body = await req.json().catch(() => ({}))
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
   const image = typeof body.image === 'string' ? body.image : ''
   const question = typeof body.question === 'string' ? body.question.slice(0, 400) : ''
   const language = typeof body.language === 'string' ? body.language.slice(0, 20) : 'en-US'
   const isContext = body.context === true
 
-  if (!image.startsWith('data:image') || image.length > MAX_IMAGE_CHARS)
+  if (!isImageDataUri(image) || image.length > MAX_IMAGE_CHARS)
     return NextResponse.json({ error: 'Bad image' }, { status: 400, headers: NO_STORE })
 
   // Check interactive burst before hourly so a rejected ask doesn't burn hourly budget.

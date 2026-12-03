@@ -2,6 +2,9 @@ import { NextResponse } from 'next/server'
 import { dbEnabled, prisma } from './prisma'
 import { hashToken } from './crypto'
 import { rateLimit, clientIp, type RateLimit } from './ratelimit'
+import { NO_STORE } from './http'
+
+export { NO_STORE }
 
 /**
  * The gate in front of every /api/device/* route.
@@ -103,5 +106,9 @@ export async function authenticateDevice(req: Request, route: keyof typeof LIMIT
   return { ok: true, device: { id: device.id, userId: device.userId, name: device.name } }
 }
 
-/** Responses from device routes are per-device and must never be cached. */
-export const NO_STORE = { 'Cache-Control': 'no-store' }
+/**
+ * Responses from device routes are per-device and must never be cached.
+ *
+ * `NO_STORE` lives in lib/http.ts (shared with browser routes) and is
+ * re-exported here so existing imports keep working.
+ */

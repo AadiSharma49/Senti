@@ -3,10 +3,14 @@ import { prisma } from '@/lib/prisma'
 import { hashRemoteCredential, MIN_PIN_LENGTH, MAX_PIN_LENGTH } from '@/lib/remoteAuth'
 import { authenticateDevice, LIMITS, NO_STORE } from '@/lib/deviceAuth'
 import { rateLimit, clientIp } from '@/lib/ratelimit'
+import { readJson } from '@/lib/http'
 
 // The PIN fallback is set from the target device and never returned by the
 // API. Store it with a per-PIN salt and a slow password KDF.
 export const runtime = 'nodejs'
+
+/** A PIN is 4–12 characters; the JSON envelope is tiny. */
+const MAX_BODY = 2 * 1024
 
 function checkPinIpLimit(req: Request, kind: 'read' | 'write'): NextResponse | null {
   if (req.headers.get('origin')) {
@@ -43,11 +47,16 @@ export async function POST(req: Request) {
   const auth = await authenticateDevice(req, 'remotePin')
   if (!auth.ok) return auth.response
 
-  const body = (await req.json().catch(() => null)) ?? {}
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
   const pin = typeof body.pin === 'string' ? body.pin.trim() : ''
-  if (pin.length < MIN_PIN_LENGTH || pin.length > MAX_PIN_LENGTH)
+  // Length is the range check; control characters are the format check. Do not
+  // narrow the alphabet — non-ASCII PINs are legitimate — but never store
+  // newlines/NULs that could confuse a future comparison or log line.
+  if (pin.length < MIN_PIN_LENGTH || pin.length > MAX_PIN_LENGTH || /[\u0000-\u001F\u007F]/.test(pin))
     return NextResponse.json(
-      { error: `PIN must be ${MIN_PIN_LENGTH}-${MAX_PIN_LENGTH} characters.` },
+      { error: `PIN must be ${MIN_PIN_LENGTH}-${MAX_PIN_LENGTH} printable characters.` },
       { status: 400, headers: NO_STORE }
     )
 

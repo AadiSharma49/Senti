@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server'
 import { dbEnabled, prisma } from '@/lib/prisma'
+import { tokensMatch } from '@/lib/crypto'
+import { clientIp, rateLimit } from '@/lib/ratelimit'
+import { NO_STORE } from '@/lib/http'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -13,24 +16,40 @@ export const dynamic = 'force-dynamic'
  *  - ScreenFrame rows nobody has refreshed in over an hour (a frame that old
  *    is a stale screenshot, not a live stream).
  *
- * Call via Vercel Cron (see vercel.json). If CRON_SECRET is set, requests
- * must carry it as `Authorization: Bearer <CRON_SECRET>` — Vercel's own
- * cron invocations do this automatically once the env var exists.
+ * Call via Vercel Cron (see vercel.json). Requests must carry
+ * `Authorization: Bearer <CRON_SECRET>`, which Vercel sends automatically once
+ * the env var exists. If the secret is missing in production we FAIL CLOSED:
+ * an unauthenticated destructive sweep must not be reachable just because an
+ * env var was forgotten. (Local development without the var still runs.)
  */
 const SESSION_RETENTION_MS = 24 * 60 * 60_000
 const ABANDONED_PENDING_MS = 60 * 60_000
 const STALE_FRAME_MS = 60 * 60_000
 
+const CRON_LIMIT = { limit: 5, windowMs: 60_000 }
+
 export async function GET(req: Request) {
+  const rl = rateLimit(`cron:cleanup:${clientIp(req)}`, CRON_LIMIT)
+  if (!rl.ok) {
+    return NextResponse.json(
+      { error: 'Too many requests' },
+      { status: 429, headers: { ...NO_STORE, 'Retry-After': String(rl.retryAfter) } }
+    )
+  }
+
   const secret = process.env.CRON_SECRET
-  if (secret) {
-    const auth = req.headers.get('authorization')
-    if (auth !== `Bearer ${secret}`) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      return NextResponse.json({ error: 'Cron not configured' }, { status: 503, headers: NO_STORE })
+    }
+  } else {
+    const provided = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '')
+    if (!tokensMatch(provided, secret)) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
     }
   }
   if (!dbEnabled) {
-    return NextResponse.json({ error: 'Database not configured' }, { status: 503 })
+    return NextResponse.json({ error: 'Database not configured' }, { status: 503, headers: NO_STORE })
   }
 
   const now = Date.now()
@@ -48,9 +67,12 @@ export async function GET(req: Request) {
     where: { updatedAt: { lt: new Date(now - STALE_FRAME_MS) } },
   })
 
-  return NextResponse.json({
-    ok: true,
-    deletedSessions: deadSessions.count,
-    deletedFrames: staleFrames.count,
-  })
+  return NextResponse.json(
+    {
+      ok: true,
+      deletedSessions: deadSessions.count,
+      deletedFrames: staleFrames.count,
+    },
+    { headers: NO_STORE }
+  )
 }

@@ -5,6 +5,7 @@ import { rateLimit, clientIp } from '@/lib/ratelimit'
 import { SESSION_STALE_MS } from '@/lib/remote'
 import { emailEnabled, sendRemoteCode } from '@/lib/email'
 import { startRemoteSession, verifyRemoteSession } from '@/lib/remoteAuth'
+import { readJson, isId } from '@/lib/http'
 
 // Remote sessions remain pending until the viewer proves possession of the
 // target's PIN or the one-time email code. The target owns the attempt budget.
@@ -35,11 +36,10 @@ export async function POST(req: Request) {
   if (req.headers.get('origin')) {
     return NextResponse.json({ error: 'Not callable from a browser' }, { status: 403, headers: NO_STORE })
   }
-  if (Number(req.headers.get('content-length') || 0) > 4096) {
-    return NextResponse.json({ error: 'Payload too large' }, { status: 413, headers: NO_STORE })
-  }
 
-  const body = (await req.json().catch(() => null)) ?? {}
+  const read = await readJson(req, 4096)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
   const action = typeof body.action === 'string' ? body.action : 'start'
   const isAuthAttempt = action === 'start' || action === 'verify'
 
@@ -57,7 +57,7 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response
 
   if (action === 'start') {
-    const targetId = typeof body.targetDeviceId === 'string' ? body.targetDeviceId : ''
+    const targetId = isId(body.targetDeviceId) ? body.targetDeviceId : ''
     if (!targetId || targetId === auth.device.id)
       return NextResponse.json({ error: 'Bad target' }, { status: 400, headers: NO_STORE })
 
@@ -104,7 +104,7 @@ export async function POST(req: Request) {
   }
 
   if (action === 'verify') {
-    const id = typeof body.id === 'string' ? body.id : ''
+    const id = isId(body.id) ? body.id : ''
     const pin = typeof body.pin === 'string' ? body.pin.trim() : ''
     const result = await verifyRemoteSession(prisma, auth.device, id, pin)
     if (result.kind === 'not-found') return NextResponse.json({ error: 'No session' }, { status: 404, headers: NO_STORE })
@@ -119,7 +119,7 @@ export async function POST(req: Request) {
   }
 
   if (action === 'heartbeat' || action === 'end') {
-    const id = typeof body.id === 'string' ? body.id : ''
+    const id = isId(body.id) ? body.id : ''
     const ending = action === 'end'
     const { count } = await prisma.remoteSession.updateMany({
       where: {

@@ -10,6 +10,7 @@
     "lint": "next lint",
     "test": "node --test lib/__tests__/*.test.mjs",
     "test:rate-limits": "node scripts/check-device-rate-limits.mjs",
+    "test:commands-rate-limit": "node scripts/check-commands-rate-limit.mjs",
     "db:migrate": "prisma migrate deploy",
     "db:studio": "prisma studio",
     "postinstall": "prisma generate",

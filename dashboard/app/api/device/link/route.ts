@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
-import { clerkEnabled } from '@/lib/auth'
+import { clerkBackendEnabled } from '@/lib/auth'
 import { dbEnabled } from '@/lib/prisma'
 import { createDevice, listDevices, deleteDevice } from '@/lib/db'
 import { ensureUser } from '@/lib/user'
 import { isSameOriginRequest } from '@/lib/account'
 import { rateLimit, clientIp, type RateLimit } from '@/lib/ratelimit'
+import { isId, readJson } from '@/lib/http'
 
 /**
  * Device linking (dashboard, authenticated). POST creates a pairing token
@@ -39,7 +40,7 @@ function requireUser(
   const ipRl = rateLimit(`link:${kind}:ip:${clientIp(req)}`, budget)
   if (!ipRl.ok) return { ok: false, response: tooMany(ipRl.retryAfter) }
 
-  if (!clerkEnabled || !dbEnabled) {
+  if (!clerkBackendEnabled || !dbEnabled) {
     return {
       ok: false,
       response: NextResponse.json({ error: 'Accounts not configured' }, { status: 503, headers: NO_STORE }),
@@ -90,7 +91,10 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   const gate = requireUser(req, 'write')
   if (!gate.ok) return gate.response
-  const { id } = await req.json().catch(() => ({ id: '' }))
+  const read = await readJson(req, 2 * 1024)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
+  const id = isId(body.id) ? body.id : ''
   if (id) await deleteDevice(gate.userId, id)
   return NextResponse.json({ ok: true }, { headers: NO_STORE })
 }

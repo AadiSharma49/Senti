@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
+import { isId, readJson } from '@/lib/http'
 
 /**
  * The device side of remote control.
@@ -14,6 +15,9 @@ import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
  * here — same rule as the rest of /api/device.
  */
 export const runtime = 'nodejs'
+
+/** A command result is an id, a short status string and a boolean. */
+const MAX_BODY = 8 * 1024
 
 /** GET — claim the pending commands for this device. */
 export async function GET(req: Request) {
@@ -37,8 +41,10 @@ export async function PATCH(req: Request) {
   const auth = await authenticateDevice(req, 'policy')
   if (!auth.ok) return auth.response
 
-  const body = await req.json().catch(() => ({}))
-  const id = typeof body.id === 'string' ? body.id : null
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
+  const id = isId(body.id) ? body.id : null
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400, headers: NO_STORE })
 
   const result = typeof body.result === 'string' ? body.result.slice(0, 300) : null
@@ -54,9 +60,12 @@ export async function PATCH(req: Request) {
 }
 
 function safeArgs(raw: string): Record<string, unknown> {
+  if (raw.length > 4 * 1024) return {}
   try {
     const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? parsed : {}
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
   } catch {
     return {}
   }

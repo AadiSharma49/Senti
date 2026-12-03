@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
+import { isId, readJson } from '@/lib/http'
 
 /**
  * WebRTC signalling: the two machines exchanging enough information to find
@@ -21,6 +22,8 @@ export const runtime = 'nodejs'
 
 /** SDP blobs are big-ish; ICE candidates are small. This covers both. */
 const MAX_PAYLOAD = 20_000
+/** Envelope around `MAX_PAYLOAD`. */
+const MAX_BODY = 32 * 1024
 
 /** Confirm the caller is part of this session, and say which end they are. */
 async function endpointFor(sessionId: string, deviceId: string, userId: string) {
@@ -38,8 +41,10 @@ export async function POST(req: Request) {
   const auth = await authenticateDevice(req, 'rtcSignal')
   if (!auth.ok) return auth.response
 
-  const body = await req.json().catch(() => ({}))
-  const sessionId = typeof body.id === 'string' ? body.id : ''
+  const read = await readJson(req, MAX_BODY)
+  if (!read.ok) return read.response
+  const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
+  const sessionId = isId(body.id) ? body.id : ''
   const kind = typeof body.kind === 'string' ? body.kind : ''
   const payload = typeof body.payload === 'string' ? body.payload : ''
   if (!sessionId || !['offer', 'answer', 'ice'].includes(kind) || !payload || payload.length > MAX_PAYLOAD)
@@ -60,6 +65,8 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response
 
   const sessionId = new URL(req.url).searchParams.get('id') || ''
+  if (sessionId && !isId(sessionId))
+    return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
   const end = await endpointFor(sessionId, auth.device.id, auth.device.userId)
   if (!end) return NextResponse.json({ signals: [] }, { headers: NO_STORE })
 
