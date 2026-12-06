@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "next lint",
     "test": "node --test lib/__tests__/*.test.mjs",
+    "test:security": "node --test --test-reporter=spec tests/security/security.integration.test.mjs",
     "test:rate-limits": "node scripts/check-device-rate-limits.mjs",
     "test:commands-rate-limit": "node scripts/check-commands-rate-limit.mjs",
     "db:migrate": "prisma migrate deploy",
@@ -30,6 +31,7 @@
     "@types/react": "^18",
     "@types/react-dom": "^18",
     "autoprefixer": "^10.4.19",
+    "happy-dom": "^21.0.4",
     "postcss": "^8.4.38",
     "tailwindcss": "^3.4.7",
     "typescript": "^5.4.5"

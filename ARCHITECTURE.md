@@ -165,7 +165,7 @@ is deliberately Clerk-authed (a dashboard click), and says so.
 | `GET /api/device/remote/session` | Device token (`remoteSession`) | 90/min per token | — | Target-only; stale sessions read as none. |
 | `POST /api/device/remote/signal` | Device token (`rtcSignal`) | 240/min per token | 32 KiB | `id` id-shaped; `kind` ∈ offer/answer/ice; payload ≤20k; caller must be an endpoint of an active session. |
 | `GET /api/device/remote/signal` | Device token (`rtcSignal`) | 240/min per token | — | Endpoint-scoped; only the other side's messages; consumed rows deleted. |
-| `POST /api/device/screen` | Device token (`frameWrite`) | 300/min per token | 600 KiB | `data` must be a raster `data:image/(jpeg|png|webp);base64,…` URI ≤500k chars (SVG is rejected). |
+| `POST /api/device/screen` | Device token (`frameWrite`) | 300/min per token | ≈489 KiB (frame + 1 KiB envelope) | `data` must be a raster `data:image/(jpeg|png|webp);base64,…` URI ≤500k chars (SVG is rejected). Anything larger is a `413` with `code: "frame_too_large"` and the limits as numbers (`maxFrameChars`, `maxBodyBytes`), whether the streamed body cap or the frame check caught it. |
 | `DELETE /api/device/screen` | Device token (`frameWrite`) | 300/min per token | — | Marks the feed cold; own device only. |
 | `POST /api/device/status` | Device token (`policy`) | 60/min per token | 4 KiB | `activity` ≤200, `vitals` ≤400, `status` ∈ `online|working|idle|offline`. |
 | `POST /api/device/vision` | Device token (`vision`) | 15/min per token, 6/min interactive, 120/hour per device | 5 MB | `image` must be a raster data URI ≤4M chars; `question` ≤400; `language` ≤20; paid vision + TTS. |
@@ -186,6 +186,43 @@ It already met the bar and nothing about it is a real gap:
   reaches a path, command, or unparameterised query. Adding an id-shape regex
   would change that `404` into a `400` without changing what is reachable, so
   it would be churn rather than hardening.
+
+#### Screen frame size: one limit, enforced on both ends
+
+`POST /api/device/screen` stores a base64 JPEG in the single `ScreenFrame` row
+per device, rewritten up to five times a second. The frame's data URI may be at
+most **500,000 characters** (≈366 KiB of JPEG); the request body may be 1 KiB
+more for the JSON envelope. `readJson` enforces that while the body streams in,
+so an oversized upload is refused from `Content-Length` before any of it is
+read, or cut off mid-stream when it is chunked.
+
+The number comes from measuring what the PC actually sends
+(`canvas.toDataURL('image/jpeg', 0.5)` at ≤1280px wide, same Chromium encoder):
+
+| Screen | Dense code editor | Web page |
+|---|---|---|
+| 16:9 | 343k chars | 178k |
+| 16:10 | 377k | 217k |
+| 21:9 | 255k | 108k |
+| 9:16 portrait | 1,080k | 811k |
+
+Every landscape screen fits at full quality. A portrait monitor does not, and
+raising the cap to cover it would more than double what one device can write
+per second, so the PC fits the frame instead. `desktop/src/services/screenShare.ts`:
+
+- never uploads a frame it knows is over the limit. It falls back through
+  1280px q0.5 → 1280px q0.35 → 960px q0.35 → 640px q0.3 until one fits
+  (portrait lands on 960px, ≈442k), and tries the sharper encode again after 30
+  accepted frames;
+- on a `413`, adopts the `maxFrameChars` the server states (or, for a bare
+  `413` from a proxy, rules out the size it just sent) and sends a smaller
+  frame on the next tick. That is not counted as a failed upload;
+- reports what is happening through `onScreenUploadIssue`: `reduced` (still
+  streaming, less sharp), `blocked` (nothing fits, so nothing is sent), or
+  `stopped` (a manual share ended after 8 consecutive failures, with the
+  reason). `ScreenShareIndicator` and the Settings share button show it. A
+  remote-control session keeps its capture when the JPEG fallback is blocked,
+  because WebRTC is carrying the picture.
 
 Run `npm run test:rate-limits` in `dashboard` against a fresh local dashboard
 started with `npm run dev -- -H 127.0.0.1` and no Clerk or database credentials.
@@ -246,12 +283,16 @@ used during active screen sharing.
 | `pathSafety.test.ts` | Directory containment and symlink/UNC/traversal rejection for remote file browsing |
 | `screenContext.test.ts` | Default-off background vision, single-timer invariant, exponential backoff, and `{ context }` parsing |
 | `webrtc.test.ts`, `remoteHost.test.ts`, `remoteFrames.test.ts`, `remoteHeartbeat.test.ts`, `remoteVideoStats.test.ts` | Generation-isolated WebRTC signaling, early ICE buffering, frame pacing, and session liveness |
+| `screenFrameLimit.test.ts` | Screen frames are shrunk to the server's size limit before upload, a `413` is adopted and retried smaller, and a blocked or stopped share is reported instead of failing silently |
 | `inputDelivery.test.ts`, `remoteKeyboard.test.ts` | Sequenced input ordering, coalescing, and stuck-key release |
 | `vadThreshold.test.ts`, `audioNormalize.test.ts` | Adaptive noise-floor speech cutoff and quiet-mic gain normalization |
 | `memoryRecall.test.ts`, `stuckSignal.test.ts` | Lexical memory ranking and dwell/revisit stuck detection |
+| `security.integration.test.mjs` | Consolidated end-to-end security suite: Electron & dashboard CSP headers, Electron navigation guards, 429 rate limits (`device/link`, `remote/pin`, `vision`, `commands`), PIN lockout surviving session restart, `DevicesManager` / `AccountDangerZone` UI confirmations wired to real API routes, and the `/api/device/screen` frame size cap with the real desktop `screenShare.ts` upload path fitting frames to it |
 
 ```bash
-cd desktop && npm test               # Vitest, including live socket authentication tests
+cd dashboard && npm run test:security  # Consolidated cross-stack security integration suite
+cd dashboard && npm test               # Dashboard unit tests (account, ratelimit, remoteAuth, validation)
+cd desktop && npm test                 # Vitest, including live socket authentication tests
 cd vscode-extension && npm run test:host  # Real VS Code extension host, isolated profile + workspace
-cd desktop && npm run test:loopback  # Two-peer headless Edge WebRTC loopback
+cd desktop && npm run test:loopback    # Two-peer headless Edge WebRTC loopback
 ```

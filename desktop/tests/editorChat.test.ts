@@ -12,6 +12,7 @@ vi.mock('@/lib/llm', () => ({ llmChatRich: model }))
 vi.mock('@/lib/tts', () => ({ generateSpeech: speech }))
 vi.mock('@/lib/websearch', () => ({ webSearchEnabled: false }))
 vi.mock('@/lib/editorChatTools', () => import('../../dashboard/lib/editorChatTools'))
+vi.mock('@/lib/http', () => import('../../dashboard/lib/http')) // the real body cap and validators
 
 const bridge = vi.fn(), osOpen = vi.fn()
 const setEnabled = (on: boolean) => useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS, codeBridge: on } })

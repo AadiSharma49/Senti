@@ -6,7 +6,9 @@ import { useDeviceStore } from '../../state/deviceStore'
 import { useWakeStore } from '../../state/wakeStore'
 import { syncPolicyFromDashboard } from '../../services/policySync'
 import { apiBase, apiOverride, saveServerOrigin } from '../../config'
-import { onScreenShareChange, startScreenShare, stopScreenShare } from '../../services/screenShare'
+import {
+  onScreenShareChange, onScreenUploadIssue, startScreenShare, stopScreenShare, type ScreenUploadIssue,
+} from '../../services/screenShare'
 import { listPeers, commandPeer, peerScreen, type PeerDevice } from '../../services/peers'
 import { api } from '../../services/api'
 import { AudioCapture } from '../../services/audioCapture'
@@ -39,7 +41,9 @@ export default function SettingsPanel() {
   const speaking = useWakeStore((s) => s.speaking)
   const setPermissions = useSettingsStore((s) => s.setPermissions)
   const [screenSharing, setScreenSharing] = useState(false)
+  const [screenIssue, setScreenIssue] = useState<ScreenUploadIssue | null>(null)
   useEffect(() => onScreenShareChange(setScreenSharing), [])
+  useEffect(() => onScreenUploadIssue(setScreenIssue), [])
 
   // Note: we only ever know WHETHER this device is linked. The pairing token
   // lives in the Electron main process, encrypted by the OS keystore, and is
@@ -548,6 +552,11 @@ export default function SettingsPanel() {
                     >
                       {screenSharing ? 'Stop sharing' : 'Share my screen now'}
                     </button>
+                    {screenIssue && (
+                      <div role="status" className="mt-2 text-xs text-amber-300">
+                        {screenIssue.message}
+                      </div>
+                    )}
                     <div className="mt-2 text-xs text-white/30">
                       Starting it here always works. Starting it by voice or from your phone
                       usually does too, but Windows can occasionally require a direct click —

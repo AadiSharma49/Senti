@@ -1,9 +1,49 @@
 import { api } from './api'
+import type { ApiResponse } from '../vite-env'
 
 const SCREEN_PATH = '/api/device/screen'
 const FRAME_INTERVAL_MS = 1000
 const FAST_FRAME_MS = 200
 const MAX_CONSECUTIVE_FAILURES = 8
+
+/**
+ * The server's ceiling on one frame's data URI (dashboard/app/api/device/screen).
+ * Only a starting point: a 413 reply states the real limit and we adopt it.
+ */
+const DEFAULT_MAX_FRAME_CHARS = 500_000
+/**
+ * Encodes to fall back through, sharpest first, when a frame is too big to
+ * upload. A landscape screen fits the first one (a dense code editor is ~340k
+ * chars at 16:9); a portrait monitor is three times the pixels and lands on the
+ * third (~440k). The last is small enough for anything (~170k worst realistic).
+ */
+const FRAME_ENCODES = [
+  { width: 1280, quality: 0.5 },
+  { width: 1280, quality: 0.35 },
+  { width: 960, quality: 0.35 },
+  { width: 640, quality: 0.3 },
+] as const
+type FrameEncode = (typeof FRAME_ENCODES)[number]
+/** While reduced, try the sharper encode again after this many accepted frames. */
+const SHARPEN_AFTER_FRAMES = 30
+
+/**
+ * Why the picture your other devices see is degraded or missing. Uploads run on
+ * a background timer, so without this a rejected frame is invisible to you.
+ *  - `reduced`: still streaming, just less sharp, to fit the server's size limit.
+ *  - `blocked`: capture is on but no frame is getting through right now.
+ *  - `stopped`: sharing gave up; stays until dismissed or the next share starts.
+ */
+export type ScreenUploadIssue = { kind: 'reduced' | 'blocked' | 'stopped'; message: string }
+
+const REDUCED = 'Sharing at reduced quality: this screen is too detailed to send at full sharpness.'
+const BLOCKED = 'This screen is too detailed to send right now, so your other devices are seeing an older picture.'
+function stoppedBecause(status: number | null): string {
+  if (status === 413) return 'Screen sharing stopped: this screen is too detailed to send, even at the lowest quality.'
+  if (status === 401 || status === 403) return "Screen sharing stopped: this PC isn't linked to your account any more."
+  if (!status) return "Screen sharing stopped: couldn't reach the Sentinel server."
+  return `Screen sharing stopped: the server refused the picture (error ${status}).`
+}
 
 export type QualityPreset = 'smooth' | 'balanced' | 'sharp'
 export const QUALITY: Record<QualityPreset, { width: number; height: number; fps: number; bitrate: number; label: string }> = {
@@ -40,8 +80,29 @@ let paused = false
 let timer: number | null = null
 let inFlight = false
 let failures = 0
+let encode = 0 // index into FRAME_ENCODES
+let frameLimit = DEFAULT_MAX_FRAME_CHARS
+let acceptedWhileReduced = 0
+let issue: ScreenUploadIssue | null = null
 const listeners = new Set<(on: boolean) => void>()
 const captureListeners = new Set<(on: boolean) => void>()
+const issueListeners = new Set<(issue: ScreenUploadIssue | null) => void>()
+
+/** Follow upload trouble (see ScreenUploadIssue); `null` means frames are landing normally. */
+export function onScreenUploadIssue(cb: (issue: ScreenUploadIssue | null) => void): () => void {
+  issueListeners.add(cb)
+  cb(issue)
+  return () => issueListeners.delete(cb)
+}
+/** Acknowledge a "sharing stopped" notice. */
+export function dismissScreenUploadIssue(): void {
+  setIssue(null)
+}
+function setIssue(next: ScreenUploadIssue | null): void {
+  if (issue?.kind === next?.kind && issue?.message === next?.message) return
+  issue = next
+  for (const cb of issueListeners) cb(issue)
+}
 
 /** A share usable by a remote viewer (not just an assistant vision sample). */
 export function onScreenShareChange(cb: (on: boolean) => void): () => void {
@@ -98,32 +159,79 @@ function acquire(): Promise<Capture | null> {
 }
 
 /** Downscale only a still that is actually needed; WebRTC uses the track itself. */
-function jpeg(c: Capture): string | null {
+function jpeg(c: Capture, as: FrameEncode = FRAME_ENCODES[0]): string | null {
   const { video, canvas } = c
   if (!video.videoWidth || !video.videoHeight) return null
-  const w = Math.min(1280, video.videoWidth)
+  const w = Math.min(as.width, video.videoWidth)
   const h = Math.round(video.videoHeight * w / video.videoWidth)
   if (canvas.width !== w) canvas.width = w
   if (canvas.height !== h) canvas.height = h
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
   ctx.drawImage(video, 0, 0, w, h)
-  return canvas.toDataURL('image/jpeg', 0.5)
+  return canvas.toDataURL('image/jpeg', as.quality)
+}
+/**
+ * The frame to upload: the sharpest encode that fits the server's limit. A
+ * frame known to be too big is shrunk here rather than sent to be refused.
+ * The result can still be over the limit when even the smallest encode is.
+ */
+function frameToSend(c: Capture): string | null {
+  if (encode > 0 && acceptedWhileReduced >= SHARPEN_AFTER_FRAMES) {
+    // The busy window may be gone by now. One extra encode to find out.
+    acceptedWhileReduced = 0
+    const sharper = jpeg(c, FRAME_ENCODES[encode - 1])
+    if (sharper && sharper.length <= frameLimit) {
+      encode--
+      return sharper
+    }
+  }
+  let data = jpeg(c, FRAME_ENCODES[encode])
+  while (data && data.length > frameLimit && encode < FRAME_ENCODES.length - 1) {
+    encode++
+    acceptedWhileReduced = 0
+    data = jpeg(c, FRAME_ENCODES[encode])
+  }
+  return data
 }
 async function upload(): Promise<void> {
   const c = capture
   if (!c || paused || inFlight || !(manual || remote)) return
-  const data = jpeg(c)
+  const data = frameToSend(c)
   if (!data) return
-  inFlight = true
-  let ok = false
-  try { ok = (await api(SCREEN_PATH, { method: 'POST', body: { data, sharing: true } })).ok }
-  finally {
-    inFlight = false
-    if (c === capture && !paused) {
-      failures = ok ? 0 : failures + 1
-      if (failures >= MAX_CONSECUTIVE_FAILURES && !remote) void stopScreenShare()
+  const fits = data.length <= frameLimit
+  let res: ApiResponse | null = null
+  if (fits) {
+    inFlight = true
+    try { res = await api(SCREEN_PATH, { method: 'POST', body: { data, sharing: true } }) }
+    catch { /* counted as a failure below */ }
+    finally { inFlight = false }
+    if (c !== capture || paused) return
+  }
+  if (res?.ok) {
+    failures = 0
+    if (encode > 0) acceptedWhileReduced++
+    setIssue(encode > 0 ? { kind: 'reduced', message: REDUCED } : null)
+    return
+  }
+  if (res?.status === 413) {
+    // Trust the limit the server states; a proxy's bare 413 at least rules out this size.
+    const stated = (res.data as { maxFrameChars?: unknown } | null)?.maxFrameChars
+    frameLimit = Math.min(frameLimit, data.length - 1, typeof stated === 'number' && stated > 0 ? stated : Infinity)
+    acceptedWhileReduced = 0
+    // A smaller encode is left to try on the next tick. That is progress, not a failed upload.
+    if (encode < FRAME_ENCODES.length - 1) {
+      encode++
+      return
     }
+  }
+  // Too big even at the smallest encode: we could tell before sending, or the server said so.
+  const tooBig = !fits || res?.status === 413
+  if (tooBig) setIssue({ kind: 'blocked', message: BLOCKED })
+  failures++
+  // A share nobody can see must not keep capturing the screen. Say why it ended.
+  if (failures >= MAX_CONSECUTIVE_FAILURES && !remote) {
+    void stop({ kind: 'stopped', message: stoppedBecause(tooBig ? 413 : res?.status ?? null) })
   }
 }
 function scheduleUploads(): void {
@@ -145,6 +253,7 @@ export function setFastFrames(value: boolean): void {
 }
 export async function startScreenShare(): Promise<boolean> {
   manual = true
+  if (issue?.kind === 'stopped') setIssue(null)
   const gen = generation
   const c = await acquire()
   if (gen !== generation) return false
@@ -156,6 +265,7 @@ export async function startScreenShare(): Promise<boolean> {
 /** Remote host only. Independent of a manual share that may already be running. */
 export async function getScreenStream(): Promise<MediaStream | null> {
   remote = true
+  if (issue?.kind === 'stopped') setIssue(null)
   const gen = generation
   const c = await acquire()
   if (gen !== generation) return null
@@ -189,12 +299,22 @@ export async function contextStill(): Promise<string | null> {
 async function markCold(): Promise<void> {
   try { await api(SCREEN_PATH, { method: 'DELETE' }) } catch { /* expires server-side */ }
 }
-export async function stopScreenShare(): Promise<void> {
+export function stopScreenShare(): Promise<void> {
+  return stop(null)
+}
+/** `why` is set only when uploads gave up, so the reason outlives the capture. */
+async function stop(why: ScreenUploadIssue | null): Promise<void> {
   const wasSharing = manual || remote || timer !== null
   generation++ // cancel a pending getDisplayMedia, including after stop/start
   opening = null
   manual = remote = context = fast = paused = false
   failures = 0
+  // The next share may be another screen or server: start from the sharpest encode again.
+  encode = 0
+  frameLimit = DEFAULT_MAX_FRAME_CHARS
+  acceptedWhileReduced = 0
+  // An ordinary stop ends "reduced"/"blocked", but must not erase an unread "stopped" notice.
+  setIssue(why ?? (issue?.kind === 'stopped' ? issue : null))
   scheduleUploads()
   if (capture) {
     const old = capture
