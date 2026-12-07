@@ -20,9 +20,12 @@ export interface SettingsState {
   }
 
   showWork: boolean
+  /** Require interactive confirmation on the desktop before executing state-changing actions. */
+  confirmActions: boolean
 
   setPermissions: (p: Partial<SettingsState['permissions']>) => void
   setShowWork: (on: boolean) => void
+  setConfirmActions: (on: boolean) => void
   setSetupCompleted: (completed: boolean) => void
   resetConfiguration: () => void
 }
@@ -108,10 +111,16 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   setupCompleted: loadSetupCompleted(),
   showWork: safe<boolean>('senti:showWork', true),
+  confirmActions: safe<boolean>('senti:confirmActions', false),
 
   setShowWork: (on) => {
     persist('senti:showWork', on)
     set({ showWork: on })
+  },
+
+  setConfirmActions: (on) => {
+    persist('senti:confirmActions', on)
+    set({ confirmActions: on })
   },
 
   setPermissions: (p) => {

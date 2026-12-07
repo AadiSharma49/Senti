@@ -70,13 +70,26 @@ export function isImageDataUri(v: string): boolean {
 
 export const COMMAND_ACTIONS = [
   'open_app',
+  'focus_window',
   'close_app',
+  'open_folder',
+  'open_file',
+  'reveal_in_explorer',
   'clean_temp',
   'empty_recycle_bin',
   'lock_workstation',
   'power',
   'set_volume',
   'screen_share',
+] as const
+
+export const ALLOWED_FILE_ROOTS = [
+  'desktop',
+  'documents',
+  'downloads',
+  'pictures',
+  'videos',
+  'music',
 ] as const
 
 export const VOLUME_DIRECTIONS = ['up', 'down', 'mute'] as const
@@ -89,6 +102,13 @@ export function parseCommandArgs(body: Record<string, unknown>): Record<string, 
   const args: Record<string, string | boolean> = {}
   const name = typeof body.name === 'string' ? body.name.trim() : ''
   if (name && isSafeName(name)) args.name = name
+  const query = typeof body.query === 'string' ? body.query.trim() : ''
+  if (query && isSafeName(query)) args.query = query
+  const rootRaw = typeof body.root === 'string' ? body.root.trim().toLowerCase() : ''
+  const root = oneOf(rootRaw, ALLOWED_FILE_ROOTS)
+  if (root) args.root = root
+  const relPath = typeof body.path === 'string' ? body.path.trim() : ''
+  if (relPath && !relPath.includes(':') && isSafeRelativePath(relPath)) args.path = relPath
   const direction = oneOf(body.direction, VOLUME_DIRECTIONS)
   if (direction) args.direction = direction
   const mode = oneOf(body.mode, POWER_MODES)
@@ -106,8 +126,18 @@ export function parseCommandArgs(body: Record<string, unknown>): Record<string, 
 export function isValidCommand(action: CommandAction, args: Record<string, string | boolean>): boolean {
   switch (action) {
     case 'open_app':
+    case 'focus_window':
     case 'close_app':
       return typeof args.name === 'string'
+    case 'open_folder':
+      return typeof args.name === 'string' || typeof args.root === 'string'
+    case 'open_file':
+    case 'reveal_in_explorer':
+      return (
+        typeof args.query === 'string' ||
+        typeof args.name === 'string' ||
+        (typeof args.root === 'string' && typeof args.path === 'string')
+      )
     case 'set_volume':
       return typeof args.direction === 'string'
     case 'power':

@@ -21,6 +21,7 @@ import RemoteControlWindow from '../remote/RemoteControlWindow'
 import RemoteFiles from '../remote/RemoteFiles'
 import CodeBridgeSettings from './CodeBridgeSettings'
 import ScreenContextHistory from './ScreenContextHistory'
+import DesktopActionLog from './DesktopActionLog'
 
 /**
  * Control Center — local permissions, microphone & language diagnostics,
@@ -34,6 +35,8 @@ export default function SettingsPanel() {
   const permissions = useSettingsStore((s) => s.permissions)
   const showWork = useSettingsStore((s) => s.showWork)
   const setShowWork = useSettingsStore((s) => s.setShowWork)
+  const confirmActions = useSettingsStore((s) => s.confirmActions)
+  const setConfirmActions = useSettingsStore((s) => s.setConfirmActions)
   const lastHeard = useWakeStore((s) => s.lastHeard)
   const wakeStatus = useWakeStore((s) => s.status)
   const micLevel = useWakeStore((s) => s.micLevel)
@@ -189,6 +192,12 @@ export default function SettingsPanel() {
   // My Devices — every machine on this account, controllable from right here.
   const [peers, setPeers] = useState<PeerDevice[]>([])
   const [peerMsg, setPeerMsg] = useState<Record<string, string>>({})
+  const [pendingPeerCmd, setPendingPeerCmd] = useState<{
+    deviceId: string
+    label: string
+    action: string
+    args?: Record<string, string | boolean>
+  } | null>(null)
   const [watchingId, setWatchingId] = useState<string | null>(null)
   const [browsingId, setBrowsingId] = useState<string | null>(null)
   const [watchFrame, setWatchFrame] = useState<string | null>(null)
@@ -401,8 +410,16 @@ export default function SettingsPanel() {
                 title: 'Talk to Sentinel anywhere',
                 hint: 'Say its name, say hello, or press Ctrl+Shift+Space — then just talk, like a call. Listening happens only on this PC; audio is never uploaded.',
               },
-              { key: 'openApps', title: 'Open apps and websites', hint: '“Open Chrome”, “pull up YouTube”.' },
-              { key: 'files', title: 'Open files and folders', hint: '“Open my downloads”, “find my resume”. Opens them — never edits or deletes.' },
+              {
+                key: 'openApps',
+                title: 'Open & focus apps',
+                hint: '“Open Chrome”, “switch to VS Code”, “pull up YouTube”. Restricted to allowlisted safe apps.',
+              },
+              {
+                key: 'files',
+                title: 'Open & reveal files and folders',
+                hint: '“Open my downloads”, “find my resume”, “show budget in File Explorer”. Scoped to your user folders — never edits or deletes.',
+              },
               { key: 'seeScreen', title: 'Look at my screen when I ask', hint: '“Take a screenshot”, “help me with this”, “what does this error mean”. Captures one frame only when you ask.' },
               { key: 'watchScreen', title: 'Watch my screen in the background', hint: 'Samples your screen every ~3 seconds when it changes so Sentinel already has context before you ask. Shows a red stop badge the whole time. Off by default.' },
               { key: 'screenShare', title: 'Share screen to my devices', hint: 'Stream this PC live to your own phone/laptop. Shows a red badge while active.' },
@@ -569,6 +586,10 @@ export default function SettingsPanel() {
           </div>
         </motion.section>
 
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <DesktopActionLog />
+        </motion.section>
+
         <CodeBridgeSettings />
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
@@ -627,31 +648,59 @@ export default function SettingsPanel() {
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <h4 className="section-title">How Sentinel works</h4>
-          <p className="section-sub mb-3">Whether you watch tasks happen, or just hear the result.</p>
-          <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <div className="font-semibold text-white">Show me the work</div>
-                <div className="mt-1 text-xs text-secondary">
-                  Sentinel opens the folder and clears it on screen, instead of doing it silently
-                  and reporting back. Slower, and moving your mouse mid-task can interrupt it —
-                  it falls back to doing it quietly if that happens.
+          <p className="section-sub mb-3">Consent, confirmation, and whether you watch tasks happen.</p>
+          <div className="grid gap-2">
+            <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-semibold text-white">Ask before running desktop actions</div>
+                  <div className="mt-1 text-xs text-secondary">
+                    Show an explicit Allow / Deny confirmation prompt on screen before Sentinel opens an
+                    app, focuses a window, opens or reveals a file, or runs any other system action.
+                  </div>
                 </div>
-              </div>
-              <button
-                onClick={() => setShowWork(!showWork)}
-                aria-pressed={showWork}
-                aria-label="Show me the work"
-                className={`relative h-7 w-12 shrink-0 rounded-full transition ${
-                  showWork ? 'bg-accent' : 'bg-white/15'
-                }`}
-              >
-                <span
-                  className={`absolute top-1 h-5 w-5 rounded-full bg-black transition-all ${
-                    showWork ? 'left-6' : 'left-1'
+                <button
+                  onClick={() => setConfirmActions(!confirmActions)}
+                  aria-pressed={confirmActions}
+                  aria-label="Ask before running desktop actions"
+                  className={`relative h-7 w-12 shrink-0 rounded-full transition ${
+                    confirmActions ? 'bg-accent' : 'bg-white/15'
                   }`}
-                />
-              </button>
+                >
+                  <span
+                    className={`absolute top-1 h-5 w-5 rounded-full bg-black transition-all ${
+                      confirmActions ? 'left-6' : 'left-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-semibold text-white">Show me the work</div>
+                  <div className="mt-1 text-xs text-secondary">
+                    Sentinel opens the folder and clears it on screen, instead of doing it silently
+                    and reporting back. Slower, and moving your mouse mid-task can interrupt it —
+                    it falls back to doing it quietly if that happens.
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowWork(!showWork)}
+                  aria-pressed={showWork}
+                  aria-label="Show me the work"
+                  className={`relative h-7 w-12 shrink-0 rounded-full transition ${
+                    showWork ? 'bg-accent' : 'bg-white/15'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-1 h-5 w-5 rounded-full bg-black transition-all ${
+                      showWork ? 'left-6' : 'left-1'
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
           </div>
         </motion.section>
@@ -717,7 +766,14 @@ export default function SettingsPanel() {
                               (s) => (
                                 <button
                                   key={s.label}
-                                  onClick={() => void sendToPeer(d, s.label, s.action, s.args)}
+                                  onClick={() =>
+                                    setPendingPeerCmd({
+                                      deviceId: d.id,
+                                      label: s.label,
+                                      action: s.action,
+                                      args: s.args,
+                                    })
+                                  }
                                   disabled={!live}
                                   className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
                                     live
@@ -767,6 +823,37 @@ export default function SettingsPanel() {
                               Take control
                             </button>
                           </div>
+                          {pendingPeerCmd?.deviceId === d.id && (
+                            <div
+                              role="group"
+                              aria-label={`Confirm ${pendingPeerCmd.label} on ${d.name}`}
+                              className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/35 bg-accent/10 px-3 py-2 text-xs"
+                            >
+                              <span className="text-white/90">
+                                Run <strong>{pendingPeerCmd.label}</strong> on <strong>{d.name}</strong>?
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingPeerCmd(null)}
+                                  className="rounded-full border border-white/20 px-3 py-1 text-white/80 hover:bg-white/10"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const cmd = pendingPeerCmd
+                                    setPendingPeerCmd(null)
+                                    void sendToPeer(d, cmd.label, cmd.action, cmd.args)
+                                  }}
+                                  className="rounded-full bg-accent px-3 py-1 font-semibold text-black hover:brightness-110"
+                                >
+                                  Confirm
+                                </button>
+                              </div>
+                            </div>
+                          )}
                           {peerMsg[d.id] && <div className="mt-2 text-xs text-accent">{peerMsg[d.id]}</div>}
                           {browsingId === d.id && <RemoteFiles deviceId={d.id} deviceName={d.name} />}
                           {watchingId === d.id && (

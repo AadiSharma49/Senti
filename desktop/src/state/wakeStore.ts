@@ -8,6 +8,7 @@ import { askSenti, type ChatTurn } from '../services/assistantService'
 import { getSystemSnapshot, describeSystem } from '../services/systemInfo'
 import { say, deviceLang } from '../services/greetingService'
 import { runAction } from '../services/actions'
+import { answerLocalCommand } from '../services/localCommands'
 import { parseWake, parseDismiss } from '../services/wakeParse'
 import { reportActivity } from '../services/statusReporter'
 import { useSettingsStore } from './settingsStore'
@@ -519,6 +520,51 @@ async function ackEngaged(): Promise<void> {
   if (inConversation) useWakeStore.setState({ state: 'listening', detail: 'Listening…' })
 }
 
+/**
+ * Speak a finished reply and fold it into the conversation.
+ *
+ * Shared by the local fast-path and the model path so both behave identically
+ * from the user's side: same history, same HUD, same spoken playback.
+ */
+async function deliverReply(
+  userText: string,
+  spoken: string,
+  audio: string | null,
+  privateResult: boolean
+): Promise<void> {
+  const lang = deviceLang()
+
+  if (!inConversation) {
+    reportActivity('Idle', false)
+    return
+  }
+  if (privateResult && useSettingsStore.getState().permissions.codeBridge) {
+    useWakeStore.setState({ editorResult: spoken })
+  }
+  if (!privateResult && userText.length <= 4000 && spoken.length <= 4000) {
+    history.push({ role: 'user', content: userText }, { role: 'assistant', content: spoken })
+    history = history.slice(-HISTORY_TURNS)
+  }
+  reportActivity(privateResult ? 'Local VS Code request finished' : spoken.slice(0, 120), false)
+
+  // Don't let the wake recorder hear the editor reply through the speakers and
+  // transcribe it as the user's next turn. stop() also discards its pre-roll.
+  const paused = privateResult ? recorder : null
+  paused?.stop()
+  useWakeStore.setState({ state: 'speaking', detail: spoken })
+  try {
+    await Promise.all([
+      say({ text: spoken, audio, localOnly: privateResult }, lang),
+      // Keep the HUD readable even on a machine with no speech service.
+      privateResult ? new Promise(r => setTimeout(r, 2200)) : undefined,
+    ])
+  } finally {
+    if (paused && recorder === paused) paused.start(audioCapture)
+  }
+
+  if (inConversation) useWakeStore.setState({ state: 'listening', detail: 'Listening…' })
+}
+
 /** One turn of the conversation: you said something, Senti answers (or acts). */
 async function handleTurn(text: string): Promise<void> {
   // Editor approval and configured tests may legitimately take longer than
@@ -527,6 +573,16 @@ async function handleTurn(text: string): Promise<void> {
   idleTimer = null
   setHud(true)
   useWakeStore.setState({ state: 'working', detail: text })
+  // Fast path first: time, date, battery, volume and open/close app are
+  // answered from this machine with no round-trip — no snapshot, no memory
+  // recall, no network. Anything the matcher doesn't claim (or the OS doesn't
+  // recognise) falls through to the model untouched.
+  const local = await answerLocalCommand(text)
+  if (local) {
+    await deliverReply(text, local.text, local.audio, false)
+    return
+  }
+
   reportActivity('Responding to a voice request', true)
 
   const lang = deviceLang()
@@ -565,33 +621,5 @@ async function handleTurn(text: string): Promise<void> {
     }
   }
 
-  if (!inConversation) {
-    reportActivity('Idle', false)
-    return
-  }
-  if (privateResult && useSettingsStore.getState().permissions.codeBridge) {
-    useWakeStore.setState({ editorResult: spoken })
-  }
-  if (!privateResult && text.length <= 4000 && spoken.length <= 4000) {
-    history.push(userTurn, { role: 'assistant', content: spoken })
-    history = history.slice(-HISTORY_TURNS)
-  }
-  reportActivity(privateResult ? 'Local VS Code request finished' : spoken.slice(0, 120), false)
-
-  // Don't let the wake recorder hear the editor reply through the speakers and
-  // transcribe it as the user's next turn. stop() also discards its pre-roll.
-  const paused = privateResult ? recorder : null
-  paused?.stop()
-  useWakeStore.setState({ state: 'speaking', detail: spoken })
-  try {
-    await Promise.all([
-      say({ text: spoken, audio, localOnly: privateResult }, lang),
-      // Keep the HUD readable even on a machine with no speech service.
-      privateResult ? new Promise(r => setTimeout(r, 2200)) : undefined,
-    ])
-  } finally {
-    if (paused && recorder === paused) paused.start(audioCapture)
-  }
-
-  if (inConversation) useWakeStore.setState({ state: 'listening', detail: 'Listening…' })
+  await deliverReply(text, spoken, audio, privateResult)
 }

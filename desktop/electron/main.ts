@@ -12,7 +12,20 @@ import { randomBytes } from 'node:crypto'
 import { CodeBridgeServer, type CodeBridgeResult } from './codeBridge'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import { resolveInside } from './pathSafety'
+import { FILE_ROOT_KEYS, resolveInside } from './pathSafety'
+import {
+  FOCUS_WINDOW_PS,
+  isSafeAppQuery,
+  isSafeMainAction,
+  parseFocusWindowOutput,
+  parseWindowFocusTarget,
+  resolveOpenFileTarget,
+  resolveOpenFolderTarget,
+  resolveRevealTarget,
+  resolveSafeApp,
+  type InstalledAppShortcut,
+  type RootDirectoryMap,
+} from './desktopActions'
 import {
   normalizeApiMethod,
   normalizeServerOrigin,
@@ -24,6 +37,7 @@ import { buildContentSecurityPolicy, installSessionCsp } from './csp'
 import { installNavigationGuards } from './navigationGuard'
 import { InputOrder, RemoteKeyboard, type InputEvent } from './remoteKeyboard'
 import { drainInjector } from './drainInjector'
+import { BATTERY_PS, VOLUME_LEVEL_PS, parseBatteryOutput, parseVolumeOutput } from './localReads'
 
 // ESM compatibility: Define __dirname and __filename
 const __filename = fileURLToPath(import.meta.url)
@@ -624,84 +638,14 @@ $s = (Get-CimInstance Win32_StartupCommand | Measure-Object).Count
 
 // --- OS actions -------------------------------------------------------
 //
-// The first thing Senti can DO rather than just say. Security is the whole
-// design here: the model only ever supplies a FRIENDLY NAME, which we look up
-// in a whitelist. Model output never reaches a shell as a command, so a prompt
-// injection ("open '; format c:'") resolves to nothing instead of executing.
+// Explicit safe-action allowlist (`desktopActions.ts`): the model and remote
+// command queue only ever supply friendly names or paths inside the six
+// allowlisted user folders. Model output never reaches `cmd /c`, `shell: true`,
+// or interpolated PowerShell code, and every filesystem target is verified
+// lexically and via `realpathSync` containment.
 
-type AppTarget = { kind: 'exe' | 'url'; target: string; label: string }
-
-const APP_ALIASES: Record<string, AppTarget> = {
-  // Browsers
-  chrome: { kind: 'exe', target: 'chrome', label: 'Chrome' },
-  'google chrome': { kind: 'exe', target: 'chrome', label: 'Chrome' },
-  edge: { kind: 'exe', target: 'msedge', label: 'Edge' },
-  firefox: { kind: 'exe', target: 'firefox', label: 'Firefox' },
-  // Windows built-ins
-  notepad: { kind: 'exe', target: 'notepad', label: 'Notepad' },
-  calculator: { kind: 'exe', target: 'calc', label: 'Calculator' },
-  calc: { kind: 'exe', target: 'calc', label: 'Calculator' },
-  explorer: { kind: 'exe', target: 'explorer', label: 'File Explorer' },
-  files: { kind: 'exe', target: 'explorer', label: 'File Explorer' },
-  'file explorer': { kind: 'exe', target: 'explorer', label: 'File Explorer' },
-  'task manager': { kind: 'exe', target: 'taskmgr', label: 'Task Manager' },
-  settings: { kind: 'url', target: 'ms-settings:', label: 'Settings' },
-  terminal: { kind: 'exe', target: 'wt', label: 'Terminal' },
-  cmd: { kind: 'exe', target: 'cmd', label: 'Command Prompt' },
-  paint: { kind: 'exe', target: 'mspaint', label: 'Paint' },
-  // Common apps
-  spotify: { kind: 'exe', target: 'spotify', label: 'Spotify' },
-  discord: { kind: 'exe', target: 'discord', label: 'Discord' },
-  steam: { kind: 'exe', target: 'steam', label: 'Steam' },
-  code: { kind: 'exe', target: 'code', label: 'VS Code' },
-  'vs code': { kind: 'exe', target: 'code', label: 'VS Code' },
-  vscode: { kind: 'exe', target: 'code', label: 'VS Code' },
-  // Sites
-  youtube: { kind: 'url', target: 'https://youtube.com', label: 'YouTube' },
-  google: { kind: 'url', target: 'https://google.com', label: 'Google' },
-  gmail: { kind: 'url', target: 'https://mail.google.com', label: 'Gmail' },
-  github: { kind: 'url', target: 'https://github.com', label: 'GitHub' },
-  chatgpt: { kind: 'url', target: 'https://chatgpt.com', label: 'ChatGPT' },
-  whatsapp: { kind: 'url', target: 'https://web.whatsapp.com', label: 'WhatsApp' },
-  maps: { kind: 'url', target: 'https://maps.google.com', label: 'Maps' },
-}
-
-/** Whitelist lookup only. Unknown names are refused, never guessed into a shell. */
-function resolveApp(nameRaw: unknown): AppTarget | null {
-  if (typeof nameRaw !== 'string') return null
-  const name = nameRaw.toLowerCase().trim().replace(/^(open|launch|start)\s+/, '')
-  if (!name) return null
-  if (APP_ALIASES[name]) return APP_ALIASES[name]
-
-  // A bare domain the user asked for ("open reddit.com") is safe to open as a
-  // URL — still not a command.
-  if (/^[a-z0-9-]+(\.[a-z]{2,})+$/i.test(name)) {
-    return { kind: 'url', target: `https://${name}`, label: name }
-  }
-  return null
-}
-
-// --- Installed-app discovery ------------------------------------------
-//
-// The whitelist covers the common apps, but you also want "open Spider-Man" or
-// "open Rockstar" to just work. So we scan the Start Menu for whatever is
-// ACTUALLY installed and match the spoken name against it. This is still just
-// launching a real shortcut Windows already created — never an arbitrary
-// command the model made up.
-interface InstalledApp {
-  name: string
-  path: string
-}
-let installedCache: InstalledApp[] | null = null
+let installedCache: InstalledAppShortcut[] | null = null
 let installedScannedAt = 0
-const APP_STOPWORDS = new Set([
-  'game', 'games', 'app', 'application', 'launcher', 'the', 'my', 'a', 'open',
-  'launch', 'start', 'play', 'run', 'up',
-])
-
-function norm(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9]/g, '')
-}
 
 /** The Start Menu folders where Windows keeps every installed app's shortcut. */
 function startMenuDirs(): string[] {
@@ -713,11 +657,11 @@ function startMenuDirs(): string[] {
   return dirs
 }
 
-/** Every .lnk in the Start Menu = an installed app. Cached for 5 minutes. */
-function scanInstalledApps(): InstalledApp[] {
+/** Every .lnk in the Start Menu = an installed shortcut candidate for allowlisted apps. Cached for 5 minutes. */
+function scanInstalledApps(): InstalledAppShortcut[] {
   const now = Date.now()
   if (installedCache && now - installedScannedAt < 5 * 60_000) return installedCache
-  const found: InstalledApp[] = []
+  const found: InstalledAppShortcut[] = []
   const started = now
   const walk = (dir: string, depth: number): void => {
     if (depth > 4 || Date.now() - started > 4000) return
@@ -728,6 +672,7 @@ function scanInstalledApps(): InstalledApp[] {
       return
     }
     for (const e of entries) {
+      if (e.isSymbolicLink()) continue
       const full = path.join(dir, e.name)
       if (e.isDirectory()) walk(full, depth + 1)
       else if (e.isFile() && e.name.toLowerCase().endsWith('.lnk')) found.push({ name: e.name.slice(0, -4), path: full })
@@ -739,223 +684,166 @@ function scanInstalledApps(): InstalledApp[] {
   return found
 }
 
-/** Match a spoken name ("spider man", "rockstar") to a real installed app. */
-function resolveInstalledApp(nameRaw: unknown): InstalledApp | null {
-  if (typeof nameRaw !== 'string') return null
-  const query = nameRaw.toLowerCase().replace(/^(open|launch|start|run|play)\s+/, '').trim()
-  const qNorm = norm(query)
-  const qTokens = query.split(/\s+/).map(norm).filter((t) => t.length >= 2 && !APP_STOPWORDS.has(t))
-  if (!qNorm && !qTokens.length) return null
+/** Resolve candidate paths for an allowlisted Windows executable without invoking a shell. */
+function resolveExecutablePath(exeName: string): string {
+  if (process.platform !== 'win32') return exeName
+  const windir = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows'
+  const localAppData = process.env.LOCALAPPDATA || ''
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files'
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
 
-  let best: { app: InstalledApp; score: number } | null = null
-  for (const app of scanInstalledApps()) {
-    const nNorm = norm(app.name)
-    let score = 0
-    if (nNorm === qNorm) score = 100
-    else if (qNorm.length >= 3 && nNorm.includes(qNorm)) score = 60 - Math.min(25, nNorm.length - qNorm.length)
-    else {
-      let hits = 0
-      for (const t of qTokens) if (t.length >= 3 && nNorm.includes(t)) hits++
-      if (hits) score = 20 + hits * 12 - Math.min(15, Math.floor(nNorm.length / 6))
-    }
-    if (score > 0 && (!best || score > best.score)) best = { app, score }
-  }
-  return best && best.score >= 20 ? best.app : null
+  const candidates = [
+    path.join(windir, 'System32', exeName),
+    path.join(windir, exeName),
+    path.join(programFiles, 'Google', 'Chrome', 'Application', exeName),
+    path.join(programFilesX86, 'Microsoft', 'Edge', 'Application', exeName),
+    path.join(programFiles, 'Mozilla Firefox', exeName),
+    path.join(programFiles, 'BraveSoftware', 'Brave-Browser', 'Application', exeName),
+    path.join(programFiles, 'VideoLAN', 'VLC', exeName),
+    localAppData ? path.join(localAppData, 'Programs', 'Microsoft VS Code', exeName) : '',
+    programFiles ? path.join(programFiles, 'Microsoft VS Code', exeName) : '',
+  ].filter(Boolean)
+
+  return firstExisting(candidates) ?? exeName
 }
 
-async function openApp(nameRaw: unknown): Promise<{ ok: boolean; label?: string; focused?: boolean; error?: string }> {
-  const hit = resolveApp(nameRaw)
-  if (hit) {
-    try {
-      if (hit.kind === 'url') {
-        void shell.openExternal(hit.target)
-        return { ok: true, label: hit.label }
-      }
-
-      // Already running? Switch to it. "Open VS Code" when VS Code is open
-      // means "show me VS Code", never "give me a second copy".
-      if (await focusApp(hit.label, hit.target)) {
-        return { ok: true, label: hit.label, focused: true }
-      }
-
-      // Prefer the real Start Menu shortcut over the bare command name.
-      //
-      // Several tools put a .cmd SHIM on PATH rather than the executable —
-      // `code` is the notorious one — and launching that through `cmd /c
-      // start` leaves a console window sitting on screen next to the app.
-      // The shortcut points at the actual .exe, so nothing extra opens.
-      const viaShortcut = resolveInstalledApp(hit.label) || resolveInstalledApp(hit.target)
-      if (viaShortcut) {
-        void shell.openPath(viaShortcut.path)
-        return { ok: true, label: hit.label }
-      }
-
-      // `target` comes from OUR table, never from the model.
-      spawn('cmd', ['/c', 'start', '', hit.target], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
-      return { ok: true, label: hit.label }
-    } catch {
-      return { ok: false, error: 'launch-failed' }
-    }
-  }
-
-  // Not in the curated list — try whatever is actually installed (games too).
-  const installed = resolveInstalledApp(nameRaw)
-  if (installed) {
-    try {
-      void shell.openPath(installed.path)
-      return { ok: true, label: installed.name }
-    } catch {
-      return { ok: false, error: 'launch-failed' }
-    }
-  }
-
-  return { ok: false, error: 'unknown' }
-}
-
-/**
- * Bring an already-running app to the front instead of starting another copy.
- *
- * "Open VS Code" when VS Code is already open should switch to it — launching
- * a second window is never what someone means. Windows guards
- * SetForegroundWindow against apps stealing focus, so we nudge it with a
- * synthetic ALT press, which is the long-standing way to satisfy that check.
- */
-const FOCUS_PS = `
-$ErrorActionPreference='SilentlyContinue'
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class SentinelFocus {
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint f, IntPtr e);
-}
-"@
-$p = $null
-foreach ($n in $names) {
-  $p = Get-Process -Name $n | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-  if ($p) { break }
-}
-if (-not $p) { Write-Output 'no'; exit }
-$h = $p.MainWindowHandle
-if ([SentinelFocus]::IsIconic($h)) { [void][SentinelFocus]::ShowWindow($h, 9) }
-[SentinelFocus]::keybd_event(0x12, 0, 0, [IntPtr]::Zero)
-[void][SentinelFocus]::SetForegroundWindow($h)
-[SentinelFocus]::keybd_event(0x12, 0, 2, [IntPtr]::Zero)
-Write-Output 'yes'
-`
-
-/** Process names to look for, per app. Several apps run under another name. */
-const FOCUS_NAMES: Record<string, string[]> = {
-  'VS Code': ['Code'],
-  Chrome: ['chrome'],
-  Edge: ['msedge'],
-  Firefox: ['firefox'],
-  Spotify: ['Spotify'],
-  Discord: ['Discord'],
-  Steam: ['steam'],
-  Notepad: ['notepad'],
-  'File Explorer': ['explorer'],
-  'Task Manager': ['Taskmgr'],
-  Terminal: ['WindowsTerminal', 'wt'],
-  Paint: ['mspaint'],
-  Calculator: ['CalculatorApp', 'Calculator'],
-}
-
-function focusApp(label: string, target: string): Promise<boolean> {
-  const psExe = powershellPath()
-  if (!psExe) return Promise.resolve(false)
-  // Names come from our own tables, but they're being spliced into a script,
-  // so strip anything that isn't a plain process name regardless.
-  const names = (FOCUS_NAMES[label] ?? [target.replace(/\.exe$/i, '')])
-    .map((n) => n.replace(/[^A-Za-z0-9_.-]/g, ''))
-    .filter(Boolean)
-  if (!names.length) return Promise.resolve(false)
-
-  const prelude = `$names = @(${names.map((n) => `'${n}'`).join(',')})\n`
+/** Spawn an allowlisted binary directly (`shell: false`), never via `cmd /c`. */
+function spawnDetachedBinary(exeName: string, args: string[] = []): Promise<boolean> {
+  const binary = resolveExecutablePath(exeName)
   return new Promise((resolve) => {
     try {
-      execFile(
-        psExe,
-        ['-NoProfile', '-NonInteractive', '-Command', prelude + FOCUS_PS],
-        { timeout: 6000, windowsHide: true },
-        (err, stdout) => resolve(!err && String(stdout).trim() === 'yes')
-      )
+      const child = spawn(binary, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+        shell: false,
+      })
+      let settled = false
+      child.once('error', () => {
+        if (!settled) {
+          settled = true
+          resolve(false)
+        }
+      })
+      child.once('spawn', () => {
+        child.unref()
+        if (!settled) {
+          settled = true
+          resolve(true)
+        }
+      })
     } catch {
       resolve(false)
     }
   })
 }
 
-// --- Files & folders --------------------------------------------------
-//
-// "Open my downloads", "show me my documents", "find that invoice". Senti
-// resolves a spoken place-name to a REAL folder on this machine and opens it
-// in Explorer — it never builds a path out of the model's words, so there is
-// nothing to inject.
+/**
+ * Bring an already-running window to the foreground by friendly app name or
+ * window title. Queries pass exclusively through environment variables
+ * (`SENTI_FOCUS_QUERY`, `SENTI_FOCUS_PROCS`), never interpolated into script text.
+ */
+function focusWindow(targetRaw: unknown): Promise<{ ok: boolean; label?: string; error?: string }> {
+  if (!isSafeMainAction('focus_window')) return Promise.resolve({ ok: false, error: 'denied' })
+  const checked = parseWindowFocusTarget(targetRaw)
+  if (!checked.ok) return Promise.resolve({ ok: false, error: checked.error })
 
-/** Spoken folder names → the real path, resolved from the OS at call time. */
-function resolveFolder(nameRaw: unknown): { path?: string; shell?: string; label: string } | null {
-  if (typeof nameRaw !== 'string') return null
-  const name = nameRaw
-    .toLowerCase()
-    .trim()
-    .replace(/^(open|show|go to|reveal)\s+/, '')
-    .replace(/^(my|the)\s+/, '')
-    .replace(/\s+(folder|directory)$/, '')
-    .trim()
+  const psExe = powershellPath()
+  if (!psExe) return Promise.resolve({ ok: false, error: 'failed' })
 
-  // Special shell locations that aren't plain paths.
-  const special: Record<string, { shell: string; label: string }> = {
-    temp: { shell: os.tmpdir(), label: 'your Temp folder' },
-    'temp files': { shell: os.tmpdir(), label: 'your Temp folder' },
-    'temporary files': { shell: os.tmpdir(), label: 'your Temp folder' },
-    'recycle bin': { shell: 'shell:RecycleBinFolder', label: 'Recycle Bin' },
-    trash: { shell: 'shell:RecycleBinFolder', label: 'Recycle Bin' },
-    'this pc': { shell: 'shell:MyComputerFolder', label: 'This PC' },
-    'my computer': { shell: 'shell:MyComputerFolder', label: 'This PC' },
-    computer: { shell: 'shell:MyComputerFolder', label: 'This PC' },
-  }
-  if (special[name]) return special[name]
-
-  // Real user folders, resolved live from the OS (never a hardcoded C:\Users).
-  const known: Record<string, { key: Parameters<typeof app.getPath>[0]; label: string }> = {
-    documents: { key: 'documents', label: 'Documents' },
-    docs: { key: 'documents', label: 'Documents' },
-    downloads: { key: 'downloads', label: 'Downloads' },
-    download: { key: 'downloads', label: 'Downloads' },
-    desktop: { key: 'desktop', label: 'Desktop' },
-    pictures: { key: 'pictures', label: 'Pictures' },
-    photos: { key: 'pictures', label: 'Pictures' },
-    images: { key: 'pictures', label: 'Pictures' },
-    music: { key: 'music', label: 'Music' },
-    videos: { key: 'videos', label: 'Videos' },
-    movies: { key: 'videos', label: 'Videos' },
-    home: { key: 'home', label: 'your home folder' },
-    user: { key: 'home', label: 'your home folder' },
-  }
-  const hit = known[name]
-  if (hit) {
+  return new Promise((resolve) => {
     try {
-      return { path: app.getPath(hit.key), label: hit.label }
+      execFile(
+        psExe,
+        ['-NoProfile', '-NonInteractive', '-Command', FOCUS_WINDOW_PS],
+        {
+          timeout: 6000,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            SENTI_FOCUS_QUERY: checked.query,
+            SENTI_FOCUS_PROCS: checked.processHints.join(','),
+          },
+        },
+        (err, stdout) => {
+          if (err && !stdout) return resolve({ ok: false, error: 'failed' })
+          resolve(parseFocusWindowOutput(String(stdout ?? '')))
+        }
+      )
     } catch {
-      return null
+      resolve({ ok: false, error: 'failed' })
     }
-  }
-  return null
+  })
 }
 
-function openFolder(nameRaw: unknown): { ok: boolean; label?: string; error?: string } {
-  const hit = resolveFolder(nameRaw)
-  if (!hit) return { ok: false, error: 'unknown' }
+async function openApp(nameRaw: unknown): Promise<{ ok: boolean; label?: string; focused?: boolean; error?: string }> {
+  if (!isSafeMainAction('open_app')) return { ok: false, error: 'denied' }
+  const resolution = resolveSafeApp(nameRaw, scanInstalledApps(), startMenuDirs())
+
+  if (resolution.status === 'denied') {
+    return { ok: false, error: 'denied' }
+  }
+  if (resolution.status === 'unknown') {
+    return { ok: false, error: 'unknown' }
+  }
+
+  const hit = resolution.target
   try {
-    if (hit.shell) {
-      spawn('explorer.exe', [hit.shell], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
-    } else if (hit.path) {
-      void shell.openPath(hit.path)
+    if (hit.kind === 'url') {
+      if (!hit.target.startsWith('https://') && !hit.target.startsWith('ms-settings:')) {
+        return { ok: false, error: 'denied' }
+      }
+      await shell.openExternal(hit.target)
+      return { ok: true, label: hit.label }
     }
-    return { ok: true, label: hit.label }
+
+    // Already running? Bring it to the foreground instead of launching a second copy.
+    const focused = await focusWindow({ name: hit.label })
+    if (focused.ok) {
+      return { ok: true, label: hit.label, focused: true }
+    }
+
+    // Prefer a verified Start Menu `.lnk` shortcut for allowlisted apps not on PATH.
+    if (resolution.shortcut) {
+      const openErr = await shell.openPath(resolution.shortcut.path)
+      if (!openErr) return { ok: true, label: hit.label }
+    }
+
+    const launched = await spawnDetachedBinary(hit.target)
+    return launched ? { ok: true, label: hit.label } : { ok: false, error: 'launch-failed' }
+  } catch {
+    return { ok: false, error: 'launch-failed' }
+  }
+}
+
+// --- Files & folders --------------------------------------------------
+//
+// Strictly scoped to the six allowlisted user folders (`desktop`, `documents`,
+// `downloads`, `pictures`, `videos`, `music`) via `desktopActions.ts`.
+// Arbitrary paths, traversal sequences, symlinks escaping a root, and
+// executable/script extensions on `open_file` are refused.
+
+function allowedUserRoots(): RootDirectoryMap {
+  const roots: RootDirectoryMap = {}
+  for (const key of FILE_ROOT_KEYS) {
+    try {
+      const dir = app.getPath(key)
+      if (dir) roots[key] = dir
+    } catch {
+      // unavailable on this platform — omit
+    }
+  }
+  return roots
+}
+
+async function openFolder(inputRaw: unknown): Promise<{ ok: boolean; label?: string; error?: string }> {
+  if (!isSafeMainAction('open_folder')) return { ok: false, error: 'denied' }
+  const resolved = resolveOpenFolderTarget(inputRaw, allowedUserRoots())
+  if (!resolved.ok) return { ok: false, error: resolved.error }
+  try {
+    const openErr = await shell.openPath(resolved.fullPath)
+    if (openErr) return { ok: false, error: 'launch-failed' }
+    return { ok: true, label: resolved.label }
   } catch {
     return { ok: false, error: 'launch-failed' }
   }
@@ -1034,70 +922,40 @@ function readRemoteFile(rootKey: string, relPath: string): string {
 }
 
 /**
- * Find a file by name across your real folders and open the best match with
- * its default app. The search reads filenames off disk and only ever opens a
- * path it actually found — the model's words are used to FILTER, never to
- * build a path or a command.
+ * Open a file (or folder) inside the six allowlisted user directories in its
+ * default OS application, blocking traversal, symlinks escaping a root, and
+ * executable/script file extensions.
  */
-const FIND_MAX_MS = 8_000
-const FIND_MAX_HITS = 40
-
-function openFile(queryRaw: unknown): { ok: boolean; label?: string; count?: number; error?: string } {
-  const q = String(queryRaw ?? '').toLowerCase().trim()
-  if (!q) return { ok: false, error: 'empty' }
-
-  const roots = (['desktop', 'documents', 'downloads', 'pictures', 'videos', 'music'] as const)
-    .map((k) => {
-      try {
-        return app.getPath(k)
-      } catch {
-        return null
-      }
-    })
-    .filter((p): p is string => !!p)
-
-  const started = Date.now()
-  const skip = /^(node_modules|\.git|\$recycle|appdata|windows|program files)/i
-  const hits: { name: string; path: string }[] = []
-
-  const walk = (dir: string, depth: number): void => {
-    if (depth > 4 || Date.now() - started > FIND_MAX_MS || hits.length >= FIND_MAX_HITS) return
-    let entries: import('fs').Dirent[]
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const e of entries) {
-      if (Date.now() - started > FIND_MAX_MS || hits.length >= FIND_MAX_HITS) return
-      if (e.name.startsWith('.') || skip.test(e.name)) continue
-      const full = path.join(dir, e.name)
-      try {
-        if (e.isSymbolicLink()) continue
-        if (e.isDirectory()) walk(full, depth + 1)
-        else if (e.isFile() && e.name.toLowerCase().includes(q)) hits.push({ name: e.name, path: full })
-      } catch {
-        // unreadable — skip
-      }
-    }
+async function openFile(inputRaw: unknown): Promise<{ ok: boolean; label?: string; count?: number; error?: string }> {
+  if (!isSafeMainAction('open_file')) return { ok: false, error: 'denied' }
+  const resolved = resolveOpenFileTarget(inputRaw, allowedUserRoots())
+  if (!resolved.ok) {
+    return resolved.error === 'not-found'
+      ? { ok: false, error: 'not-found', count: 0 }
+      : { ok: false, error: resolved.error }
   }
-  for (const r of roots) walk(r, 0)
-
-  if (hits.length === 0) return { ok: false, error: 'not-found', count: 0 }
-
-  // Rank: exact name (minus extension) first, then shortest name (closest match).
-  hits.sort((a, b) => {
-    const an = a.name.toLowerCase()
-    const bn = b.name.toLowerCase()
-    const aExact = an === q || an.replace(/\.[^.]+$/, '') === q
-    const bExact = bn === q || bn.replace(/\.[^.]+$/, '') === q
-    if (aExact !== bExact) return aExact ? -1 : 1
-    return a.name.length - b.name.length
-  })
 
   try {
-    void shell.openPath(hits[0].path)
-    return { ok: true, label: hits[0].name, count: hits.length }
+    const openErr = await shell.openPath(resolved.fullPath)
+    if (openErr) return { ok: false, error: 'launch-failed' }
+    return { ok: true, label: resolved.label, count: resolved.count }
+  } catch {
+    return { ok: false, error: 'launch-failed' }
+  }
+}
+
+/**
+ * Reveal and highlight a file or folder in File Explorer (`shell.showItemInFolder`),
+ * strictly inside the six allowlisted user directories.
+ */
+function revealInExplorer(inputRaw: unknown): { ok: boolean; label?: string; error?: string } {
+  if (!isSafeMainAction('reveal_in_explorer')) return { ok: false, error: 'denied' }
+  const resolved = resolveRevealTarget(inputRaw, allowedUserRoots())
+  if (!resolved.ok) return { ok: false, error: resolved.error }
+
+  try {
+    shell.showItemInFolder(resolved.fullPath)
+    return { ok: true, label: resolved.label }
   } catch {
     return { ok: false, error: 'launch-failed' }
   }
@@ -1653,50 +1511,111 @@ function changeVolume(direction: 'up' | 'down' | 'mute'): boolean {
   }
 }
 
-/** Close an app — works for ANY running process, not just a whitelist. */
+// --- Local fast-path reads ---------------------------------------------
+//
+// Time and date are pure renderer-side Date formatting. These two need the OS,
+// and each is ONE short local script — no network, no model. They exist so a
+// "what's my battery" turn can be answered on low-end hardware without paying
+// for an LLM round-trip it never needed.
+
+function readBattery(): Promise<{ percent: number; charging: boolean } | null> {
+  const psExe = powershellPath()
+  if (!psExe) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        psExe,
+        ['-NoProfile', '-NonInteractive', '-Command', BATTERY_PS],
+        { timeout: 5000, windowsHide: true },
+        (err, stdout) => resolve(err ? null : parseBatteryOutput(String(stdout ?? '')))
+      )
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+function readVolumeLevel(): Promise<number | null> {
+  const psExe = powershellPath()
+  if (!psExe) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        psExe,
+        ['-NoProfile', '-NonInteractive', '-Command', VOLUME_LEVEL_PS],
+        { timeout: 8000, windowsHide: true },
+        (err, stdout) => resolve(err ? null : parseVolumeOutput(String(stdout ?? '')))
+      )
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+/** Close an app — query passed via environment variable, never interpolated into PowerShell. */
+const CLOSE_APP_PS = `
+$ErrorActionPreference = 'SilentlyContinue'
+$q = [string]$env:SENTI_CLOSE_QUERY
+if (-not $q) { exit }
+$hit = Get-Process | Where-Object {
+  $_.MainWindowTitle -ne '' -and $_.ProcessName -and $_.ProcessName.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0
+} | Select-Object -First 1 -ExpandProperty ProcessName
+if (-not $hit) {
+  $hit = Get-Process | Where-Object {
+    $_.ProcessName -and $_.ProcessName.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0
+  } | Select-Object -First 1 -ExpandProperty ProcessName
+}
+if ($hit) { [Console]::Out.Write([string]$hit) }
+`
+
+const PROTECTED_PROCESSES = new Set([
+  'csrss', 'lsass', 'wininit', 'winlogon', 'services', 'smss', 'svchost', 'dwm', 'system', 'idle',
+])
+
 async function closeApp(nameRaw: unknown): Promise<{ ok: boolean; label?: string; error?: string }> {
-  if (typeof nameRaw !== 'string') return { ok: false, error: 'unknown' }
+  if (!isSafeMainAction('close_app')) return { ok: false, error: 'denied' }
+  if (!isSafeAppQuery(nameRaw)) return { ok: false, error: 'denied' }
   const query = nameRaw.toLowerCase().trim()
   if (!query) return { ok: false, error: 'unknown' }
+  if (PROTECTED_PROCESSES.has(query.replace(/\.exe$/i, ''))) {
+    return { ok: false, error: 'denied' }
+  }
 
-  // Not in the whitelist — enumerate running processes and find a match.
-  // This lets "close chrome", "close spotify", "close discord" etc. work
-  // for any installed app, not just the ones we hardcoded.
   const psExe = powershellPath()
   if (!psExe) return { ok: false, error: 'unknown' }
 
-  const psCmd =
-    `Get-Process | Where-Object { $_.MainWindowTitle -ne '' -and $_.ProcessName -match '${query.replace(/'/g, "''")}' } | ` +
-    `Select-Object -First 1 -ExpandProperty ProcessName`
-
   return new Promise((resolve) => {
     try {
-      execFile(psExe, ['-NoProfile', '-NonInteractive', '-Command', psCmd], { timeout: 5000, windowsHide: true }, (err, stdout) => {
-        if (err || !stdout?.trim()) {
-          // Try matching by executable name as a fallback.
-          const psCmd2 =
-            `Get-Process | Where-Object { $_.ProcessName -match '${query.replace(/'/g, "''")}' } | ` +
-            `Select-Object -First 1 -ExpandProperty ProcessName`
-          execFile(psExe, ['-NoProfile', '-NonInteractive', '-Command', psCmd2], { timeout: 5000, windowsHide: true }, (err2, stdout2) => {
-            if (err2 || !stdout2?.trim()) return resolve({ ok: false, error: 'unknown' })
-            const procName = stdout2.trim()
-            try {
-              spawn('taskkill', ['/IM', procName, '/F'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
-              resolve({ ok: true, label: procName.replace(/\.exe$/i, '') })
-            } catch {
-              resolve({ ok: false, error: 'failed' })
-            }
-          })
-          return
+      execFile(
+        psExe,
+        ['-NoProfile', '-NonInteractive', '-Command', CLOSE_APP_PS],
+        {
+          timeout: 5000,
+          windowsHide: true,
+          env: { ...process.env, SENTI_CLOSE_QUERY: query },
+        },
+        (err, stdout) => {
+          const procBase = String(stdout ?? '').trim().replace(/[^A-Za-z0-9_.-]/g, '')
+          if (err || !procBase) return resolve({ ok: false, error: 'unknown' })
+          if (PROTECTED_PROCESSES.has(procBase.toLowerCase().replace(/\.exe$/i, ''))) {
+            return resolve({ ok: false, error: 'denied' })
+          }
+          const procImg = procBase.toLowerCase().endsWith('.exe') ? procBase : `${procBase}.exe`
+          try {
+            const child = spawn('taskkill', ['/IM', procImg, '/F'], {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true,
+              shell: false,
+            })
+            child.once('error', () => {})
+            child.unref()
+            resolve({ ok: true, label: procBase.replace(/\.exe$/i, '') })
+          } catch {
+            resolve({ ok: false, error: 'failed' })
+          }
         }
-        const procName = stdout.trim()
-        try {
-          spawn('taskkill', ['/IM', procName, '/F'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
-          resolve({ ok: true, label: procName.replace(/\.exe$/i, '') })
-        } catch {
-          resolve({ ok: false, error: 'failed' })
-        }
-      })
+      )
     } catch {
       resolve({ ok: false, error: 'failed' })
     }
@@ -2370,6 +2289,7 @@ ipcMain.handle('senti:keep-awake', (_e: unknown, on: unknown, holder: unknown) =
 // OS actions. Each is whitelisted or scoped in main; the renderer (and the
 // model behind it) can only ask, never dictate a command.
 ipcMain.handle('senti:open-app', (_e: unknown, name: unknown) => openApp(name))
+ipcMain.handle('senti:focus-window', (_e: unknown, target: unknown) => focusWindow(target))
 ipcMain.handle('senti:close-app', (_e: unknown, name: unknown) => closeApp(name))
 ipcMain.handle('senti:close-current-app', async () => closeCurrentApp())
 ipcMain.handle('senti:show-desktop', () => showDesktop())
@@ -2387,7 +2307,7 @@ ipcMain.handle('senti:clean-temp-visible', async () => {
   return { ...swept, shown }
 })
 ipcMain.handle('senti:empty-recycle-bin', () => emptyRecycleBin())
-ipcMain.handle('senti:open-folder', (_e: unknown, name: unknown) => openFolder(name))
+ipcMain.handle('senti:open-folder', (_e: unknown, target: unknown) => openFolder(target))
 // Serving a folder listing / a file to your other devices.
 ipcMain.handle('senti:serve-list', (_e: unknown, root: unknown, rel: unknown) =>
   listRemoteFolder(String(root ?? ''), String(rel ?? ''))
@@ -2395,7 +2315,8 @@ ipcMain.handle('senti:serve-list', (_e: unknown, root: unknown, rel: unknown) =>
 ipcMain.handle('senti:serve-read', (_e: unknown, root: unknown, rel: unknown) =>
   readRemoteFile(String(root ?? ''), String(rel ?? ''))
 )
-ipcMain.handle('senti:open-file', (_e: unknown, query: unknown) => openFile(query))
+ipcMain.handle('senti:open-file', (_e: unknown, target: unknown) => openFile(target))
+ipcMain.handle('senti:reveal-in-explorer', (_e: unknown, target: unknown) => revealInExplorer(target))
 ipcMain.handle('senti:lock-workstation', () => lockWorkstation())
 ipcMain.handle('senti:power', (_e: unknown, mode: unknown) => powerAction(mode))
 
@@ -2416,6 +2337,9 @@ ipcMain.handle('senti:volume', (_e: unknown, dir: unknown) => {
   const d = dir === 'up' || dir === 'down' || dir === 'mute' ? dir : null
   return d ? changeVolume(d) : false
 })
+// Local fast-path reads for the voice matcher — no model, no network.
+ipcMain.handle('senti:battery', () => readBattery())
+ipcMain.handle('senti:volume-level', () => readVolumeLevel())
 
 ipcMain.handle('senti:api', (_e: unknown, req: unknown) => {
   const r = (req ?? {}) as { baseUrl?: string; path?: string; method?: string; body?: unknown; auth?: boolean }
@@ -2487,7 +2411,7 @@ let quitting = false
 // Two footprints: a small always-visible orb tucked in the corner (so you can
 // SEE Senti is alive and listening), and a larger centred one when you talk to
 // it.
-const HUD_BIG = 380
+const HUD_BIG = 420
 const HUD_SMALL = 132
 
 /** Small: bottom-right corner. Big: centred, slightly high. */
@@ -2703,6 +2627,17 @@ ipcMain.handle('senti:hud-show', () => {
 })
 ipcMain.handle('senti:hud-hide', () => {
   hideHud()
+  return true
+})
+ipcMain.handle('senti:set-hud-interactive', (_e: unknown, interactive: unknown) => {
+  if (!mainWindow || mainWindow.isDestroyed() || windowMode !== 'hud') return false
+  if (interactive === true) {
+    showHud()
+    mainWindow.setIgnoreMouseEvents(false)
+    mainWindow.focus()
+  } else {
+    mainWindow.setIgnoreMouseEvents(true, { forward: true })
+  }
   return true
 })
 

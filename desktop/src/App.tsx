@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import SetupWizard from './components/onboarding/SetupWizard'
 import WakeHud from './components/assistant/WakeHud'
+import ActionConfirmationModal from './components/assistant/ActionConfirmationModal'
 import ScreenShareIndicator from './components/assistant/ScreenShareIndicator'
 import ControlledBanner from './components/remote/ControlledBanner'
 import SettingsPanel from './components/common/SettingsPanel'
@@ -144,6 +145,16 @@ function App() {
   return (
     <div className="relative h-full w-full overflow-hidden">
       {!settingsOpen && <WakeHud />}
+      {!settingsOpen && typeof window !== 'undefined' && !window.senti && (
+        <button
+          type="button"
+          onClick={() => useUiStore.getState().openSettings()}
+          className="fixed bottom-5 right-5 z-40 rounded-full border border-accent/40 bg-black/75 px-4 py-2 text-xs font-semibold text-accent shadow-lg backdrop-blur-md transition hover:bg-accent/15"
+        >
+          Open Control Center
+        </button>
+      )}
+      <ActionConfirmationModal />
       <ScreenShareIndicator />
       <ControlledBanner />
       <SettingsPanel />

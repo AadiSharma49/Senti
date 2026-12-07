@@ -1,6 +1,7 @@
 import React from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useWakeStore } from '../../state/wakeStore'
+import { useActionLogStore, type ActionAttemptStatus } from '../../state/actionLogStore'
 
 /**
  * The orb.
@@ -18,6 +19,12 @@ const STATUS: Record<string, string> = {
   heard: 'Listening',
   working: 'Working',
   speaking: 'Sentinel',
+}
+
+const ACTION_DOT: Record<ActionAttemptStatus, string> = {
+  executed: 'bg-emerald-400',
+  rejected: 'bg-rose-400',
+  failed: 'bg-amber-400',
 }
 
 /** Evenly spaced ticks around a ring — the "instrument" look. */
@@ -48,6 +55,8 @@ function Ticks({ r, count, len, width, opacity }: { r: number; count: number; le
 export default function WakeHud() {
   const state = useWakeStore((s) => s.state)
   const detail = useWakeStore((s) => s.detail)
+  const actionEntries = useActionLogStore((s) => s.entries)
+  const recentActions = actionEntries.slice(0, 3)
   const active = state === 'heard' || state === 'working' || state === 'speaking'
 
   // Everything speeds up while it's thinking, settles while it speaks.
@@ -188,6 +197,23 @@ export default function WakeHud() {
               >
                 {detail}
               </motion.div>
+            )}
+            {recentActions.length > 0 && (
+              <div
+                aria-label="Recent desktop actions"
+                data-testid="hud-recent-actions"
+                className="mt-1.5 flex w-full max-w-[320px] flex-col gap-1 rounded-xl border border-white/10 bg-black/65 px-3 py-2 text-left backdrop-blur-md"
+              >
+                {recentActions.map((entry) => (
+                  <div key={entry.id} className="flex items-center gap-2 text-[0.7rem] text-white/80">
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ACTION_DOT[entry.status]}`} />
+                    <span className="truncate font-medium text-white/90">{entry.label}</span>
+                    {entry.target && (
+                      <span className="truncate text-accent/90">· {entry.target}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </motion.div>

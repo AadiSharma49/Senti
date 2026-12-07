@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld('senti', {
   hudShow: () => ipcRenderer.invoke('senti:hud-show'),
   /** Shrink back to the small corner presence. */
   hudHide: () => ipcRenderer.invoke('senti:hud-hide'),
+  /** Temporarily accept pointer/keyboard events on the HUD for an interactive confirmation prompt. */
+  setHudInteractive: (interactive: boolean) => ipcRenderer.invoke('senti:set-hud-interactive', interactive),
   /** Fully hide the Sentinel window — it keeps listening in the background. */
   hideWindow: () => ipcRenderer.invoke('senti:hide-window'),
   /** Restore the Sentinel window to HUD mode after it was hidden. */
@@ -112,6 +114,8 @@ contextBridge.exposeInMainWorld('senti', {
 
   /** OS actions. All whitelisted or scoped in main — never a raw command. */
   openApp: (name: string) => ipcRenderer.invoke('senti:open-app', name),
+  focusWindow: (target: string | { name?: string; title?: string; app?: string }) =>
+    ipcRenderer.invoke('senti:focus-window', target),
   closeApp: (name: string) => ipcRenderer.invoke('senti:close-app', name),
   /** Close whatever window is in the foreground right now. */
   closeCurrentApp: () => ipcRenderer.invoke('senti:close-current-app'),
@@ -121,11 +125,15 @@ contextBridge.exposeInMainWorld('senti', {
   /** Clean up on screen — opens the folder and clears it where you can see. */
   cleanTempVisible: () => ipcRenderer.invoke('senti:clean-temp-visible'),
   emptyRecycleBin: () => ipcRenderer.invoke('senti:empty-recycle-bin'),
-  openFolder: (name: string) => ipcRenderer.invoke('senti:open-folder', name),
+  openFolder: (target: string | { root?: string; path?: string; name?: string; query?: string }) =>
+    ipcRenderer.invoke('senti:open-folder', target),
   /** Serve a folder listing / a file to another of your devices. */
   serveList: (root: string, rel: string) => ipcRenderer.invoke('senti:serve-list', root, rel),
   serveRead: (root: string, rel: string) => ipcRenderer.invoke('senti:serve-read', root, rel),
-  openFile: (query: string) => ipcRenderer.invoke('senti:open-file', query),
+  openFile: (target: string | { root?: string; path?: string; query?: string; name?: string }) =>
+    ipcRenderer.invoke('senti:open-file', target),
+  revealInExplorer: (target: string | { root?: string; path?: string; query?: string; name?: string }) =>
+    ipcRenderer.invoke('senti:reveal-in-explorer', target),
   lockWorkstation: () => ipcRenderer.invoke('senti:lock-workstation'),
   power: (mode: string) => ipcRenderer.invoke('senti:power', mode),
   /** The foreground window's title + process, so Sentinel can speak up about it. */
@@ -136,6 +144,10 @@ contextBridge.exposeInMainWorld('senti', {
   /** Release every held key on the host — called when the session ends. */
   resetRemoteKeyState: () => ipcRenderer.invoke('senti:reset-remote-key-state'),
   volume: (direction: 'up' | 'down' | 'mute') => ipcRenderer.invoke('senti:volume', direction),
+  /** Current master output volume (0-100) for the local voice fast-path. */
+  volumeLevel: () => ipcRenderer.invoke('senti:volume-level') as Promise<number | null>,
+  /** Battery percentage + charging, or null when this machine has no battery. */
+  battery: () => ipcRenderer.invoke('senti:battery') as Promise<{ percent: number; charging: boolean } | null>,
 
   // Backend access — the token is attached in main and pinned to the server configured there.
   api: (req: { baseUrl?: string; path: string; method?: string; body?: unknown; auth?: boolean }) =>

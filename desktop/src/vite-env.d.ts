@@ -38,6 +38,8 @@ interface SentinelAPI {
   hudShow: () => Promise<boolean>
   /** Shrink back to the small corner presence. */
   hudHide: () => Promise<boolean>
+  /** Temporarily accept pointer/keyboard events on the HUD for an interactive confirmation prompt. */
+  setHudInteractive: (interactive: boolean) => Promise<boolean>
   /** Fully hide the Sentinel window — it keeps listening in the background. */
   hideWindow: () => Promise<boolean>
   /** Restore the Sentinel window to HUD mode after it was hidden. */
@@ -71,6 +73,9 @@ interface SentinelAPI {
   keepAwake: (on: boolean, holder: string) => Promise<boolean>
   /** OS actions (whitelisted or scoped in main). */
   openApp: (name: string) => Promise<{ ok: boolean; label?: string; focused?: boolean; error?: string }>
+  focusWindow: (
+    target: string | { name?: string; title?: string; app?: string }
+  ) => Promise<{ ok: boolean; label?: string; error?: string }>
   closeApp: (name: string) => Promise<{ ok: boolean; label?: string; error?: string }>
   /** Close whatever window is in the foreground right now. */
   closeCurrentApp: () => Promise<{ ok: boolean; label: string; error?: string }>
@@ -80,11 +85,18 @@ interface SentinelAPI {
   /** Clean up on screen — opens the folder and clears it where you can see. */
   cleanTempVisible: () => Promise<{ freedMB: number; files: number; shown: boolean }>
   emptyRecycleBin: () => Promise<{ freedMB: number; files: number }>
-  openFolder: (name: string) => Promise<{ ok: boolean; label?: string; error?: string }>
+  openFolder: (
+    target: string | { root?: string; path?: string; name?: string; query?: string }
+  ) => Promise<{ ok: boolean; label?: string; error?: string }>
   /** Serve a folder listing / a file to another of your devices. */
   serveList: (root: string, rel: string) => Promise<string>
   serveRead: (root: string, rel: string) => Promise<string>
-  openFile: (query: string) => Promise<{ ok: boolean; label?: string; count?: number; error?: string }>
+  openFile: (
+    target: string | { root?: string; path?: string; query?: string; name?: string }
+  ) => Promise<{ ok: boolean; label?: string; count?: number; error?: string }>
+  revealInExplorer: (
+    target: string | { root?: string; path?: string; query?: string; name?: string }
+  ) => Promise<{ ok: boolean; label?: string; error?: string }>
   lockWorkstation: () => Promise<boolean>
   power: (mode: string) => Promise<boolean>
   /** The foreground window's title + process, so Sentinel can speak up about it. */
@@ -95,6 +107,10 @@ interface SentinelAPI {
   /** Release every held key on the host — called when the session ends or the viewer loses focus. */
   resetRemoteKeyState: () => Promise<boolean>
   volume: (direction: 'up' | 'down' | 'mute') => Promise<boolean>
+  /** Current master output volume, 0-100 — read locally, never uploaded. */
+  volumeLevel: () => Promise<number | null>
+  /** Battery percentage + charging state, or null when the machine has no battery. */
+  battery: () => Promise<{ percent: number; charging: boolean } | null>
 
   /** Local VS Code pairing. The secret is shown in native UI, never returned over IPC. */
   codeBridgePair: () => Promise<{ ok: boolean; text: string }>

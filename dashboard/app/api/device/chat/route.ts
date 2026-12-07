@@ -18,14 +18,33 @@ const TOOLS = [
     function: {
       name: 'open_app',
       description:
-        "Open ANY installed application, GAME, or website on the user's computer. Use this whenever they ask to open, launch, start, run, play, pull up, bring up, or go to something — e.g. \"open Chrome\", \"launch Spotify\", \"play Spider-Man\", \"open Rockstar Games\", \"pull up YouTube\". The PC searches everything actually installed, so ALWAYS try this for any app or game name rather than saying you can't — never claim you can't open something before trying.",
+        "Open an allowlisted desktop application or website on the user's computer by friendly name. Use whenever they ask to open, launch, start, pull up, or go to an app or site — e.g. \"open Chrome\", \"launch Spotify\", \"open Notepad\", \"open VS Code\", \"pull up YouTube\". Never pass a shell command or file path.",
       parameters: {
         type: 'object',
         properties: {
           name: {
             type: 'string',
             description:
-              'The app or site name only, lowercase, no path or command. Examples: chrome, spotify, notepad, task manager, youtube, github.',
+              'The app or site name only, lowercase, no path or command. Examples: chrome, spotify, notepad, calculator, vs code, task manager, youtube, github.',
+          },
+        },
+        required: ['name'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'focus_window',
+      description:
+        'Bring an already-running application or open window to the foreground. Use when the user asks to switch to, focus, activate, or bring a running window to the front — e.g. "switch to VS Code", "bring Chrome to the front", "focus Notepad", "switch to Discord".',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: {
+            type: 'string',
+            description:
+              'The running application name or window title fragment to bring to the foreground, e.g. "vs code", "chrome", "notepad".',
           },
         },
         required: ['name'],
@@ -79,14 +98,23 @@ const TOOLS = [
     function: {
       name: 'open_folder',
       description:
-        'Open one of the user\'s folders in File Explorer. Use for "open my downloads", "show me my documents", "open the desktop folder", "open recycle bin". The name is a place, not a path.',
+        'Open one of the user\'s allowlisted folders (Desktop, Documents, Downloads, Pictures, Videos, Music) or a subfolder inside one in File Explorer. Use for "open my downloads", "show me my documents", "open Documents/Reports". Arbitrary paths outside those six folders are blocked.',
       parameters: {
         type: 'object',
         properties: {
           name: {
             type: 'string',
             description:
-              'The folder name only: downloads, documents, desktop, pictures, music, videos, home, recycle bin, or this pc.',
+              'Allowed folder name (desktop, documents, downloads, pictures, videos, music) or relative folder under one such as "Documents/Reports".',
+          },
+          root: {
+            type: 'string',
+            enum: ['desktop', 'documents', 'downloads', 'pictures', 'videos', 'music'],
+            description: 'Optional allowlisted root folder key when addressing a subfolder.',
+          },
+          path: {
+            type: 'string',
+            description: 'Optional safe relative subfolder path inside `root` (no ".." or drive letters).',
           },
         },
         required: ['name'],
@@ -98,13 +126,49 @@ const TOOLS = [
     function: {
       name: 'open_file',
       description:
-        'Find a file by name across the user\'s folders (Desktop, Documents, Downloads, Pictures, Videos, Music) and open it. Use for "open my resume", "find that invoice and open it", "open the budget spreadsheet".',
+        'Open a file or folder inside the user\'s allowlisted folders (Desktop, Documents, Downloads, Pictures, Videos, Music) in its default application. Use for "open my resume", "find that invoice and open it", "open the budget spreadsheet".',
       parameters: {
         type: 'object',
         properties: {
           query: {
             type: 'string',
             description: 'Part of the file name to search for, e.g. "resume", "invoice march", "budget".',
+          },
+          root: {
+            type: 'string',
+            enum: ['desktop', 'documents', 'downloads', 'pictures', 'videos', 'music'],
+            description: 'Optional allowlisted root folder key when opening a known relative path.',
+          },
+          path: {
+            type: 'string',
+            description: 'Optional safe relative path inside `root` (no ".." or drive letters).',
+          },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'reveal_in_explorer',
+      description:
+        'Reveal and highlight a file or folder in Windows File Explorer inside the user\'s allowlisted folders (Desktop, Documents, Downloads, Pictures, Videos, Music). Use for "show my resume in File Explorer", "reveal budget.xlsx in folder", "where is that invoice file".',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'File name to locate and highlight in File Explorer, e.g. "resume", "budget.xlsx".',
+          },
+          root: {
+            type: 'string',
+            enum: ['desktop', 'documents', 'downloads', 'pictures', 'videos', 'music'],
+            description: 'Optional allowlisted root folder key when revealing a specific relative path.',
+          },
+          path: {
+            type: 'string',
+            description: 'Optional safe relative path inside `root` (no ".." or drive letters).',
           },
         },
         required: ['query'],
@@ -529,8 +593,11 @@ export async function POST(req: Request) {
     // Only pass through arguments we understand, capped.
     const args: Record<string, unknown> = {}
     if (typeof call.args?.name === 'string') args.name = call.args.name.slice(0, 60)
+    if (typeof call.args?.title === 'string') args.title = call.args.title.slice(0, 120)
     if (typeof call.args?.direction === 'string') args.direction = call.args.direction.slice(0, 10)
     if (typeof call.args?.query === 'string') args.query = call.args.query.slice(0, 80)
+    if (typeof call.args?.root === 'string') args.root = call.args.root.slice(0, 30)
+    if (typeof call.args?.path === 'string') args.path = call.args.path.slice(0, 260)
     if (typeof call.args?.question === 'string') args.question = call.args.question.slice(0, 300)
     if (typeof call.args?.fact === 'string') args.fact = call.args.fact.slice(0, 300)
     if (typeof call.args?.on === 'boolean') args.on = call.args.on
@@ -543,12 +610,16 @@ export async function POST(req: Request) {
       reply =
         call.name === 'open_app'
           ? `Opening ${args.name ?? 'that'}.`
+          : call.name === 'focus_window'
+          ? `Switching to ${args.name ?? args.title ?? 'that window'}.`
           : call.name === 'close_app'
           ? `Closing ${args.name ?? 'that'}.`
           : call.name === 'open_folder'
-          ? `Opening ${args.name ?? 'that folder'}.`
+          ? `Opening ${args.name ?? args.root ?? 'that folder'}.`
           : call.name === 'open_file'
-          ? `Looking for ${args.query ?? 'that file'}.`
+          ? `Looking for ${args.query ?? args.path ?? 'that file'}.`
+          : call.name === 'reveal_in_explorer'
+          ? `Showing ${args.query ?? args.path ?? args.name ?? 'that'} in File Explorer.`
           : call.name === 'clean_temp'
           ? 'Cleaning up temporary files.'
           : call.name === 'empty_recycle_bin'

@@ -44,8 +44,8 @@ async function poll(): Promise<void> {
       try {
         const outcome = await runAction({ name: cmd.action, args: cmd.args }, 'remote')
         if (outcome) result = outcome
-        // A refusal from the permission dial is a real answer, not a crash.
-        ok = !/not allowed/i.test(result)
+        // A refusal from the permission dial or user cancellation is a real answer, not a crash.
+        ok = !/not allowed|^cancelled\b/i.test(result)
       } catch {
         result = 'That failed on the PC.'
         ok = false

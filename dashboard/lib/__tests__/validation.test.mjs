@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  COMMAND_ACTIONS,
   boolish,
   isId,
   isImageDataUri,
@@ -132,7 +133,31 @@ describe('parseCommandArgs', () => {
 
     assert.equal(ok('open_app', { name: 'chrome' }), true)
     assert.equal(ok('open_app', { name: '../../cmd.exe' }), false)
+    assert.equal(ok('focus_window', { name: 'VS Code' }), true)
+    assert.equal(ok('focus_window', { name: '../powershell' }), false)
+    assert.equal(ok('focus_window', {}), false)
     assert.equal(ok('close_app', {}), false)
+
+    // Scoped file & folder commands require safe names or allowlisted roots + safe relative paths.
+    assert.equal(ok('open_folder', { name: 'downloads' }), true)
+    assert.equal(ok('open_folder', { root: 'documents', path: 'Reports/2026' }), true)
+    assert.equal(ok('open_folder', { root: 'appdata', path: 'Local' }), false)
+    assert.equal(ok('open_folder', {}), false)
+
+    assert.equal(ok('open_file', { query: 'resume' }), true)
+    assert.equal(ok('open_file', { root: 'documents', path: 'work/Resume.pdf' }), true)
+    assert.equal(ok('open_file', { root: 'documents', path: '../secrets.txt' }), false)
+    assert.equal(ok('open_file', { query: '../../Windows/win.ini' }), false)
+    assert.equal(ok('open_file', {}), false)
+
+    assert.equal(ok('reveal_in_explorer', { query: 'budget.xlsx' }), true)
+    assert.equal(ok('reveal_in_explorer', { root: 'downloads', path: 'invoices/march.pdf' }), true)
+    assert.equal(ok('reveal_in_explorer', { root: 'downloads', path: '..\\..\\cmd.exe' }), false)
+    assert.equal(ok('reveal_in_explorer', {}), false)
+
+    // Arbitrary shell/exec actions are absent from COMMAND_ACTIONS.
+    assert.equal(oneOf('run_shell', COMMAND_ACTIONS), undefined)
+    assert.equal(oneOf('exec', COMMAND_ACTIONS), undefined)
 
     // Argument-free actions stay valid.
     assert.equal(ok('lock_workstation', {}), true)
