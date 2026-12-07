@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import type { UpdateApplyResult, UpdateSnapshot } from '../../shared/updateTypes'
 
 export interface ApiRequest {
   baseUrl?: string
@@ -136,6 +137,13 @@ interface SentinelAPI {
   activityRecord: (process: string, title: string, minutes: number) => Promise<ActivityBucket[]>
   activityList: () => Promise<ActivityBucket[]>
   activityClear: () => Promise<ActivityBucket[]>
+
+  /** Background auto-updater controls (main-process verified staging). */
+  updateGetState: () => Promise<UpdateSnapshot>
+  updateCheck: () => Promise<UpdateSnapshot>
+  updateApply: () => Promise<UpdateApplyResult>
+  updateDefer: (durationMs?: number) => Promise<UpdateSnapshot>
+  onUpdateState: (cb: (snapshot: UpdateSnapshot) => void) => () => void
 }
 
 export interface SentinelMemory {

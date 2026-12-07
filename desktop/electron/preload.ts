@@ -155,4 +155,15 @@ contextBridge.exposeInMainWorld('senti', {
   tokenSet: (token: string) => ipcRenderer.invoke('senti:token-set', token),
   tokenClear: () => ipcRenderer.invoke('senti:token-clear'),
   tokenPresent: () => ipcRenderer.invoke('senti:token-present'),
+
+  // Background auto-updater (main-process verified staging + user-controlled restart).
+  updateGetState: () => ipcRenderer.invoke('senti:update-get-state'),
+  updateCheck: () => ipcRenderer.invoke('senti:update-check'),
+  updateApply: () => ipcRenderer.invoke('senti:update-apply'),
+  updateDefer: (durationMs?: number) => ipcRenderer.invoke('senti:update-defer', durationMs),
+  onUpdateState: (cb: (snapshot: unknown) => void) => {
+    const handler = (_e: unknown, snapshot: unknown) => cb(snapshot)
+    ipcRenderer.on('senti:update-state', handler)
+    return () => ipcRenderer.removeListener('senti:update-state', handler)
+  },
 })

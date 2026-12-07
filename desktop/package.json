@@ -57,6 +57,13 @@
     },
     "extraResources": [
       "build/icon.png"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "AadiSharma49",
+        "repo": "Senti"
+      }
     ]
   },
   "dependencies": {

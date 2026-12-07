@@ -1,0 +1,1321 @@
+import crypto from 'crypto'
+import fs from 'fs'
+import path from 'path'
+import {
+  createInitialUpdateSnapshot,
+  DEFAULT_CHECK_INTERVAL_MS,
+  DEFAULT_DEFER_MS,
+  DEFAULT_STARTUP_CHECK_DELAY_MS,
+  DEFAULT_UPDATE_FEED_URL,
+  MAX_UPDATE_BYTES,
+  type UpdateApplyResult,
+  type UpdateError,
+  type UpdateErrorCode,
+  type UpdateSnapshot,
+} from '../../shared/updateTypes'
+
+/**
+ * Sentinel background auto-updater (Electron-free core).
+ *
+ * Design guarantees:
+ *  1. Checks on startup (after a short grace delay) and periodically while running.
+ *  2. Downloads silently in the background into an isolated `staging/` directory
+ *     and never modifies the running install directory or any existing good stage.
+ *  3. Verifies exact file size, cryptographic digest (SHA-512 / SHA-256), and
+ *     cryptographic signature (Ed25519 / RSA + optional Windows Authenticode)
+ *     BEFORE promoting to `ready/` AND again immediately before applying.
+ *  4. Every failure mode (offline, network error, truncated/corrupted download,
+ *     digest mismatch, invalid signature, installer launch failure) cleans up
+ *     partial artifacts, keeps the current installation untouched, and exposes
+ *     an explicit status + message.
+ *  5. Never forces a restart mid-task. Prompts only once an update is verified
+ *     and ready, and persists user deferrals so it never nags on every check.
+ */
+
+export interface ParsedSemver {
+  major: number
+  minor: number
+  patch: number
+  prerelease: (string | number)[]
+}
+
+export interface UpdateManifest {
+  version: string
+  url: string
+  filename: string
+  sha512: string | null
+  sha256: string | null
+  size: number | null
+  signature: string | null
+  releaseNotes: string | null
+  releaseDate: string | null
+}
+
+interface StagedReadyMetadata {
+  version: string
+  filename: string
+  sha512: string | null
+  sha256: string | null
+  size: number
+  signature: string | null
+  releaseNotes: string | null
+  releaseDate: string | null
+  verifiedAt: number
+}
+
+interface PersistedDeferral {
+  version: string
+  deferredAt: number
+  deferUntil: number
+}
+
+export interface AuthenticodeResult {
+  valid: boolean
+  reason?: string
+}
+
+export interface AutoUpdaterOptions {
+  currentVersion: string
+  storageDir: string
+  feedUrl?: string
+  /** Optional PEM public key (Ed25519 / RSA / EC) to verify detached release signatures. */
+  publicKeyPem?: string | null
+  /** Require a valid cryptographic signature even if `publicKeyPem` was omitted (fails closed). */
+  requireSignature?: boolean
+  /** Optional platform code-signature hook (e.g. Windows Authenticode verification). */
+  verifyAuthenticode?: (filePath: string) => Promise<AuthenticodeResult> | AuthenticodeResult
+  /** Fetch implementation (defaults to global `fetch`). */
+  fetchImpl?: typeof fetch
+  /** Optional connectivity hint (e.g. Electron `net.isOnline`). */
+  isOnline?: () => boolean
+  /** Launch the verified staged installer (must be detached, `shell: false`). */
+  launchInstaller?: (stagedFilePath: string) => Promise<boolean> | boolean
+  /** Gracefully quit the app so the installer can replace files. */
+  quitApp?: () => void
+  /** Called whenever the updater snapshot changes. */
+  onStateChange?: (snapshot: UpdateSnapshot) => void
+  /** Delay before the automatic startup check (default 15s). */
+  startupDelayMs?: number
+  /** Interval between automatic periodic checks (default 4h). */
+  checkIntervalMs?: number
+  /** Default duration to suppress prompts when the user defers an update (default 24h). */
+  deferDurationMs?: number
+  /** Per-request timeout for metadata check (default 15s). */
+  manifestTimeoutMs?: number
+  /** Download inactivity / total timeout (default 10m). */
+  downloadTimeoutMs?: number
+  /** Hard byte limit for downloaded artifacts (default 512 MB). */
+  maxDownloadBytes?: number
+  /** Injectable clock for deterministic testing. */
+  now?: () => number
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+const SAFE_FILENAME_RE = /^[A-Za-z0-9._-]+$/
+
+export function parseSemver(raw: unknown): ParsedSemver | null {
+  if (typeof raw !== 'string') return null
+  const cleaned = raw.trim().replace(/^v/i, '')
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(cleaned)
+  if (!match) return null
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return null
+  }
+  const prerelease = match[4]
+    ? match[4].split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part))
+    : []
+  return { major, minor, patch, prerelease }
+}
+
+export function compareSemver(aRaw: string, bRaw: string): number {
+  const a = parseSemver(aRaw)
+  const b = parseSemver(bRaw)
+  if (!a || !b) return 0
+  if (a.major !== b.major) return a.major > b.major ? 1 : -1
+  if (a.minor !== b.minor) return a.minor > b.minor ? 1 : -1
+  if (a.patch !== b.patch) return a.patch > b.patch ? 1 : -1
+
+  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0
+  if (a.prerelease.length === 0) return 1
+  if (b.prerelease.length === 0) return -1
+
+  const len = Math.max(a.prerelease.length, b.prerelease.length)
+  for (let i = 0; i < len; i++) {
+    const ai = a.prerelease[i]
+    const bi = b.prerelease[i]
+    if (ai === undefined) return -1
+    if (bi === undefined) return 1
+    if (ai === bi) continue
+    if (typeof ai === 'number' && typeof bi === 'number') return ai > bi ? 1 : -1
+    if (typeof ai === 'number') return -1
+    if (typeof bi === 'number') return 1
+    return ai > bi ? 1 : -1
+  }
+  return 0
+}
+
+export function isNewerVersion(remote: string, current: string): boolean {
+  if (!parseSemver(remote) || !parseSemver(current)) return false
+  return compareSemver(remote, current) > 0
+}
+
+/**
+ * Only HTTPS (or loopback HTTP for local development/tests) URLs without
+ * embedded credentials are permitted for update metadata and installers.
+ */
+export function isSafeUpdateUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.trim()) return false
+  let parsed: URL
+  try {
+    parsed = new URL(raw.trim())
+  } catch {
+    return false
+  }
+  if (parsed.username || parsed.password) return false
+  if (parsed.protocol === 'https:') return true
+  if (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return true
+  return false
+}
+
+export function decodeDigest(raw: unknown, expectedBytes: 32 | 64): Buffer | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+
+  const hexLen = expectedBytes * 2
+  if (trimmed.length === hexLen && /^[0-9a-fA-F]+$/.test(trimmed)) {
+    const buf = Buffer.from(trimmed, 'hex')
+    return buf.length === expectedBytes ? buf : null
+  }
+
+  // Canonical base64 (electron-builder emits base64 SHA-512 in latest.yml)
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed)) {
+    const buf = Buffer.from(trimmed, 'base64')
+    if (buf.length === expectedBytes && buf.toString('base64') === trimmed) {
+      return buf
+    }
+  }
+
+  return null
+}
+
+function sanitizeArtifactFilename(assetUrl: string, version: string): string {
+  try {
+    const parsed = new URL(assetUrl)
+    const base = path.posix.basename(parsed.pathname)
+    if (base && base !== '.' && base !== '..' && SAFE_FILENAME_RE.test(base) && !base.startsWith('.')) {
+      return base
+    }
+  } catch {
+    // fall through
+  }
+  const safeVer = version.replace(/[^0-9A-Za-z.-]/g, '')
+  return `Sentinel-Setup-${safeVer || 'update'}.exe`
+}
+
+function unquoteYaml(raw: string): string {
+  const s = raw.trim()
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1)
+  }
+  return s
+}
+
+/**
+ * Parse either a Sentinel JSON manifest or an electron-builder `latest.yml`
+ * document. Fails closed if the version is not valid semver, the download URL
+ * is unsafe, or no valid SHA-512 / SHA-256 integrity digest is declared.
+ */
+export function parseUpdateManifest(rawText: string, feedUrl: string): UpdateManifest | null {
+  if (typeof rawText !== 'string' || !rawText.trim()) return null
+  if (!isSafeUpdateUrl(feedUrl)) return null
+
+  let version = ''
+  let assetRef = ''
+  let sha512Raw: string | null = null
+  let sha256Raw: string | null = null
+  let size: number | null = null
+  let signature: string | null = null
+  let releaseNotes: string | null = null
+  let releaseDate: string | null = null
+
+  const trimmed = rawText.trim()
+  if (trimmed.startsWith('{')) {
+    let parsed: Record<string, unknown>
+    try {
+      const obj = JSON.parse(trimmed)
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null
+      parsed = obj as Record<string, unknown>
+    } catch {
+      return null
+    }
+    version = typeof parsed.version === 'string' ? parsed.version.trim() : ''
+    assetRef =
+      typeof parsed.url === 'string'
+        ? parsed.url.trim()
+        : typeof parsed.path === 'string'
+        ? parsed.path.trim()
+        : ''
+    sha512Raw = typeof parsed.sha512 === 'string' ? parsed.sha512.trim() : null
+    sha256Raw = typeof parsed.sha256 === 'string' ? parsed.sha256.trim() : null
+    if (typeof parsed.size === 'number' && Number.isFinite(parsed.size) && parsed.size > 0) {
+      size = Math.floor(parsed.size)
+    }
+    signature = typeof parsed.signature === 'string' && parsed.signature.trim() ? parsed.signature.trim() : null
+    releaseNotes =
+      typeof parsed.releaseNotes === 'string' && parsed.releaseNotes.trim()
+        ? parsed.releaseNotes.trim().slice(0, 2000)
+        : null
+    releaseDate =
+      typeof parsed.releaseDate === 'string' && parsed.releaseDate.trim() ? parsed.releaseDate.trim() : null
+  } else {
+    // Minimal strict parser for electron-builder `latest.yml`
+    const lines = trimmed.split(/\r?\n/)
+    let inFiles = false
+    let firstFileUrl = ''
+    let firstFileSha512 = ''
+    let firstFileSize: number | null = null
+
+    for (const line of lines) {
+      const clean = line.replace(/\s+#.*$/, '')
+      if (!clean.trim()) continue
+      if (/^files:\s*$/.test(clean)) {
+        inFiles = true
+        continue
+      }
+      if (!/^\s/.test(clean)) {
+        inFiles = false
+      }
+
+      if (inFiles) {
+        const urlMatch = /^\s*-\s*url:\s*(.+)$/.exec(clean) || /^\s+url:\s*(.+)$/.exec(clean)
+        if (urlMatch && !firstFileUrl) firstFileUrl = unquoteYaml(urlMatch[1])
+        const shaMatch = /^\s+sha512:\s*(.+)$/.exec(clean)
+        if (shaMatch && !firstFileSha512) firstFileSha512 = unquoteYaml(shaMatch[1])
+        const sizeMatch = /^\s+size:\s*(\d+)\s*$/.exec(clean)
+        if (sizeMatch && firstFileSize === null) firstFileSize = Number(sizeMatch[1])
+        continue
+      }
+
+      const kv = /^([A-Za-z0-9_]+):\s*(.+)$/.exec(clean)
+      if (!kv) continue
+      const key = kv[1]
+      const val = unquoteYaml(kv[2])
+      if (key === 'version') version = val
+      else if (key === 'path' || key === 'url') assetRef = val
+      else if (key === 'sha512') sha512Raw = val
+      else if (key === 'sha256') sha256Raw = val
+      else if (key === 'size' && /^\d+$/.test(val)) size = Number(val)
+      else if (key === 'signature') signature = val
+      else if (key === 'releaseDate') releaseDate = val
+      else if (key === 'releaseNotes') releaseNotes = val.slice(0, 2000)
+    }
+
+    if (!assetRef && firstFileUrl) assetRef = firstFileUrl
+    if (!sha512Raw && firstFileSha512) sha512Raw = firstFileSha512
+    if (size === null && firstFileSize !== null && firstFileSize > 0) size = firstFileSize
+  }
+
+  if (!parseSemver(version) || !assetRef) return null
+
+  let resolvedUrl: string
+  try {
+    resolvedUrl = new URL(assetRef, feedUrl).toString()
+  } catch {
+    return null
+  }
+  if (!isSafeUpdateUrl(resolvedUrl)) return null
+
+  // Require at least one valid cryptographic digest — never accept unhashed binaries.
+  const validSha512 = sha512Raw && decodeDigest(sha512Raw, 64) ? sha512Raw : null
+  const validSha256 = sha256Raw && decodeDigest(sha256Raw, 32) ? sha256Raw : null
+  if (!validSha512 && !validSha256) return null
+  if (sha512Raw && !validSha512) return null
+  if (sha256Raw && !validSha256) return null
+  if (size !== null && (size <= 0 || size > MAX_UPDATE_BYTES)) return null
+
+  return {
+    version: version.replace(/^v/i, ''),
+    url: resolvedUrl,
+    filename: sanitizeArtifactFilename(resolvedUrl, version),
+    sha512: validSha512,
+    sha256: validSha256,
+    size,
+    signature,
+    releaseNotes,
+    releaseDate,
+  }
+}
+
+/**
+ * Sign raw artifact bytes with a PEM private key (Ed25519, RSA, or EC).
+ * Exported for release tooling and unit tests to match `verifyArtifactSignature`.
+ */
+export function signUpdateArtifact(data: Buffer, privateKeyPem: string): string {
+  const key = crypto.createPrivateKey(privateKeyPem)
+  const alg = key.asymmetricKeyType === 'ed25519' || key.asymmetricKeyType === 'ed448' ? null : 'sha256'
+  return crypto.sign(alg, data, key).toString('base64')
+}
+
+/**
+ * Verify a detached base64 cryptographic signature against artifact bytes.
+ * Fails closed on malformed keys, malformed signatures, or mismatches.
+ */
+export function verifyArtifactSignature(
+  data: Buffer,
+  signatureBase64: string,
+  publicKeyPem: string
+): boolean {
+  try {
+    if (!signatureBase64 || !publicKeyPem) return false
+    const sig = Buffer.from(signatureBase64.trim(), 'base64')
+    if (sig.length === 0) return false
+    const key = crypto.createPublicKey(publicKeyPem)
+    const alg = key.asymmetricKeyType === 'ed25519' || key.asymmetricKeyType === 'ed448' ? null : 'sha256'
+    return crypto.verify(alg, data, key, sig)
+  } catch {
+    return false
+  }
+}
+
+function hashBuffer(data: Buffer, algorithm: 'sha512' | 'sha256'): Buffer {
+  return crypto.createHash(algorithm).update(data).digest()
+}
+
+function digestsEqual(actual: Buffer, expected: Buffer): boolean {
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected)
+}
+
+function isOfflineError(err: unknown): boolean {
+  if (!err) return false
+  const codes = new Set([
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'ENETUNREACH',
+    'EHOSTUNREACH',
+    'ENETDOWN',
+    'ERR_INTERNET_DISCONNECTED',
+    'ERR_NAME_NOT_RESOLVED',
+  ])
+  const obj = err as { code?: unknown; cause?: { code?: unknown; message?: unknown }; message?: unknown }
+  const code = typeof obj.code === 'string' ? obj.code : ''
+  const causeCode = typeof obj.cause?.code === 'string' ? obj.cause.code : ''
+  if (codes.has(code) || codes.has(causeCode)) return true
+
+  const msg = `${typeof obj.message === 'string' ? obj.message : ''} ${
+    typeof obj.cause?.message === 'string' ? obj.cause.message : ''
+  }`
+  return /ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ERR_INTERNET_DISCONNECTED|offline|network is unreachable|no internet/i.test(
+    msg
+  )
+}
+
+function formatErrorMessage(code: UpdateErrorCode): string {
+  switch (code) {
+    case 'offline':
+      return 'No internet connection — Sentinel will check for updates again later.'
+    case 'network-error':
+      return 'Could not reach the update server. Your current version is unaffected.'
+    case 'invalid-manifest':
+      return 'Update metadata was invalid or missing integrity checksums. Ignored safely.'
+    case 'download-corrupted':
+      return 'The update download was interrupted or corrupted. Partial files were discarded and your current install was not changed.'
+    case 'integrity-failed':
+      return 'Update checksum verification failed. The downloaded file was deleted and your current install is intact.'
+    case 'signature-failed':
+      return 'Update signature verification failed. The file was rejected and your current install is intact.'
+    case 'apply-failed':
+      return 'Could not start the update installer. Your current version is still running normally.'
+  }
+}
+
+function safeUnlink(filePath: string): void {
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+function safeRmDir(dirPath: string): void {
+  try {
+    if (fs.existsSync(dirPath)) fs.rmSync(dirPath, { recursive: true, force: true })
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8')
+  fs.renameSync(tmpPath, filePath)
+}
+
+export class AutoUpdater {
+  private readonly currentVersion: string
+  private readonly storageDir: string
+  private readonly stagingDir: string
+  private readonly readyDir: string
+  private readonly readyMetaPath: string
+  private readonly deferPath: string
+  private readonly feedUrl: string
+  private readonly publicKeyPem: string | null
+  private readonly requireSignature: boolean
+  private readonly verifyAuthenticode?: (filePath: string) => Promise<AuthenticodeResult> | AuthenticodeResult
+  private readonly fetchImpl: typeof fetch
+  private readonly isOnline?: () => boolean
+  private readonly launchInstaller?: (stagedFilePath: string) => Promise<boolean> | boolean
+  private readonly quitApp?: () => void
+  private readonly onStateChange?: (snapshot: UpdateSnapshot) => void
+  private readonly startupDelayMs: number
+  private readonly checkIntervalMs: number
+  private readonly deferDurationMs: number
+  private readonly manifestTimeoutMs: number
+  private readonly downloadTimeoutMs: number
+  private readonly maxDownloadBytes: number
+  private readonly now: () => number
+
+  private state: UpdateSnapshot
+  private deferral: PersistedDeferral | null = null
+  private stagedMeta: StagedReadyMetadata | null = null
+  private startupTimer: ReturnType<typeof setTimeout> | null = null
+  private periodicTimer: ReturnType<typeof setInterval> | null = null
+  private inFlightCheck: Promise<UpdateSnapshot> | null = null
+  private activeAbort: AbortController | null = null
+  private stopped = false
+
+  constructor(options: AutoUpdaterOptions) {
+    this.currentVersion = options.currentVersion.replace(/^v/i, '')
+    this.storageDir = path.resolve(options.storageDir)
+    this.stagingDir = path.join(this.storageDir, 'staging')
+    this.readyDir = path.join(this.storageDir, 'ready')
+    this.readyMetaPath = path.join(this.readyDir, 'ready.json')
+    this.deferPath = path.join(this.storageDir, 'defer.json')
+    this.feedUrl = options.feedUrl || DEFAULT_UPDATE_FEED_URL
+    this.publicKeyPem = options.publicKeyPem ?? null
+    this.requireSignature = options.requireSignature === true || Boolean(options.publicKeyPem)
+    this.verifyAuthenticode = options.verifyAuthenticode
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis)
+    this.isOnline = options.isOnline
+    this.launchInstaller = options.launchInstaller
+    this.quitApp = options.quitApp
+    this.onStateChange = options.onStateChange
+    this.startupDelayMs = options.startupDelayMs ?? DEFAULT_STARTUP_CHECK_DELAY_MS
+    this.checkIntervalMs = options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS
+    this.deferDurationMs = options.deferDurationMs ?? DEFAULT_DEFER_MS
+    this.manifestTimeoutMs = options.manifestTimeoutMs ?? 15_000
+    this.downloadTimeoutMs = options.downloadTimeoutMs ?? 10 * 60_000
+    this.maxDownloadBytes = options.maxDownloadBytes ?? MAX_UPDATE_BYTES
+    this.now = options.now ?? (() => Date.now())
+
+    this.state = createInitialUpdateSnapshot(this.currentVersion)
+    this.bootstrapDiskState()
+  }
+
+  /** Returns a shallow clone of the current update state snapshot. */
+  getState(): UpdateSnapshot {
+    return {
+      ...this.state,
+      progress: this.state.progress ? { ...this.state.progress } : null,
+      error: this.state.error ? { ...this.state.error } : null,
+    }
+  }
+
+  /**
+   * Start background checks: one after `startupDelayMs`, then every `checkIntervalMs`.
+   * Idempotent — calling `start()` twice will not create duplicate timers.
+   */
+  start(): void {
+    this.stopped = false
+    if (this.startupTimer === null && this.startupDelayMs >= 0) {
+      this.startupTimer = setTimeout(() => {
+        this.startupTimer = null
+        if (!this.stopped) void this.checkForUpdates()
+      }, this.startupDelayMs)
+    }
+    if (this.periodicTimer === null && this.checkIntervalMs > 0) {
+      this.periodicTimer = setInterval(() => {
+        if (!this.stopped) void this.checkForUpdates()
+      }, this.checkIntervalMs)
+    }
+  }
+
+  /** Stop all scheduled checks and abort any in-progress download cleanly. */
+  stop(): void {
+    this.stopped = true
+    if (this.startupTimer !== null) {
+      clearTimeout(this.startupTimer)
+      this.startupTimer = null
+    }
+    if (this.periodicTimer !== null) {
+      clearInterval(this.periodicTimer)
+      this.periodicTimer = null
+    }
+    if (this.activeAbort) {
+      this.activeAbort.abort()
+      this.activeAbort = null
+    }
+  }
+
+  /**
+   * Defer prompting the user for the currently ready update for `durationMs`
+   * (default 24 hours). Persisted to disk so restarts and periodic checks never
+   * nag the user again until the deferral window expires or a newer release arrives.
+   */
+  deferUpdate(durationMs: number = this.deferDurationMs): UpdateSnapshot {
+    const version = this.state.availableVersion ?? this.stagedMeta?.version
+    if (!version) return this.getState()
+
+    const nowMs = this.now()
+    const safeDuration = Number.isFinite(durationMs) && durationMs > 0 ? Math.floor(durationMs) : this.deferDurationMs
+    const record: PersistedDeferral = {
+      version,
+      deferredAt: nowMs,
+      deferUntil: nowMs + safeDuration,
+    }
+    this.deferral = record
+    try {
+      writeJsonAtomic(this.deferPath, record)
+    } catch {
+      // keep in-memory deferral even if disk write fails
+    }
+
+    this.updateState({
+      promptVisible: false,
+      deferredVersion: record.version,
+      deferredUntil: record.deferUntil,
+    })
+    return this.getState()
+  }
+
+  /**
+   * Check for a new release and, if one exists, download & verify it silently in
+   * the background. Coalesces concurrent callers so two checks never race.
+   */
+  checkForUpdates(): Promise<UpdateSnapshot> {
+    if (this.inFlightCheck) return this.inFlightCheck
+    const run = this.runCheckCycle().finally(() => {
+      if (this.inFlightCheck === run) this.inFlightCheck = null
+    })
+    this.inFlightCheck = run
+    return run
+  }
+
+  /**
+   * Re-verify the staged artifact on disk (size, cryptographic hash, and
+   * signature) and launch the installer only after all checks pass.
+   * Never runs automatically — only when explicitly requested by the user.
+   */
+  async applyUpdate(): Promise<UpdateApplyResult> {
+    if (!this.stagedMeta) {
+      const err = this.makeError('apply-failed', 'No verified update is currently staged.')
+      this.updateState({ status: 'error', error: err, stagedReady: false, promptVisible: false })
+      return { ok: false, error: err }
+    }
+
+    const stagedPath = this.stagedFilePath(this.stagedMeta)
+    const verification = await this.verifyStagedArtifact(stagedPath, {
+      version: this.stagedMeta.version,
+      sha512: this.stagedMeta.sha512,
+      sha256: this.stagedMeta.sha256,
+      size: this.stagedMeta.size,
+      signature: this.stagedMeta.signature,
+    })
+
+    if (!verification.ok) {
+      // Disk tampering or post-download corruption: discard the bad stage and keep current app running!
+      this.clearStagedReady()
+      const err = this.makeError(verification.code, verification.detail)
+      this.updateState({
+        status: 'error',
+        error: err,
+        stagedReady: false,
+        promptVisible: false,
+        progress: null,
+      })
+      return { ok: false, error: err }
+    }
+
+    this.updateState({ status: 'applying', promptVisible: false, error: null })
+
+    try {
+      const launched = this.launchInstaller ? await this.launchInstaller(stagedPath) : false
+      if (!launched) {
+        const err = this.makeError('apply-failed', 'Installer process failed to start.')
+        this.updateState({
+          status: 'error',
+          error: err,
+          stagedReady: true,
+          promptVisible: false,
+        })
+        return { ok: false, error: err }
+      }
+      this.quitApp?.()
+      return { ok: true }
+    } catch (e) {
+      const err = this.makeError('apply-failed', e instanceof Error ? e.message : String(e))
+      this.updateState({
+        status: 'error',
+        error: err,
+        stagedReady: true,
+        promptVisible: false,
+      })
+      return { ok: false, error: err }
+    }
+  }
+
+  // --- Internal lifecycle -----------------------------------------------
+
+  private bootstrapDiskState(): void {
+    // 1. Clean up any incomplete `.part` files left in staging/ by a prior crash.
+    safeRmDir(this.stagingDir)
+
+    // 2. Load persisted deferral (if valid).
+    try {
+      if (fs.existsSync(this.deferPath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.deferPath, 'utf8')) as Partial<PersistedDeferral>
+        if (
+          parsed &&
+          typeof parsed.version === 'string' &&
+          parseSemver(parsed.version) &&
+          typeof parsed.deferUntil === 'number' &&
+          Number.isFinite(parsed.deferUntil)
+        ) {
+          this.deferral = {
+            version: parsed.version.replace(/^v/i, ''),
+            deferredAt: typeof parsed.deferredAt === 'number' ? parsed.deferredAt : 0,
+            deferUntil: parsed.deferUntil,
+          }
+        }
+      }
+    } catch {
+      safeUnlink(this.deferPath)
+    }
+
+    // 3. Check for a previously verified staged update in ready/.
+    try {
+      if (!fs.existsSync(this.readyMetaPath)) return
+      const meta = JSON.parse(fs.readFileSync(this.readyMetaPath, 'utf8')) as Partial<StagedReadyMetadata>
+      if (
+        !meta ||
+        typeof meta.version !== 'string' ||
+        !parseSemver(meta.version) ||
+        typeof meta.filename !== 'string' ||
+        !SAFE_FILENAME_RE.test(meta.filename) ||
+        typeof meta.size !== 'number' ||
+        meta.size <= 0
+      ) {
+        this.clearStagedReady()
+        return
+      }
+
+      // If the user is already running this version or newer, clean up the old installer.
+      if (!isNewerVersion(meta.version, this.currentVersion)) {
+        this.clearStagedReady()
+        if (this.deferral && !isNewerVersion(this.deferral.version, this.currentVersion)) {
+          this.clearDeferral()
+        }
+        return
+      }
+
+      const candidatePath = path.join(this.readyDir, meta.version, meta.filename)
+      if (!fs.existsSync(candidatePath)) {
+        this.clearStagedReady()
+        return
+      }
+
+      const fullMeta: StagedReadyMetadata = {
+        version: meta.version.replace(/^v/i, ''),
+        filename: meta.filename,
+        sha512: typeof meta.sha512 === 'string' ? meta.sha512 : null,
+        sha256: typeof meta.sha256 === 'string' ? meta.sha256 : null,
+        size: meta.size,
+        signature: typeof meta.signature === 'string' ? meta.signature : null,
+        releaseNotes: typeof meta.releaseNotes === 'string' ? meta.releaseNotes : null,
+        releaseDate: typeof meta.releaseDate === 'string' ? meta.releaseDate : null,
+        verifiedAt: typeof meta.verifiedAt === 'number' ? meta.verifiedAt : this.now(),
+      }
+
+      // Synchronous integrity + signature check on startup so a tampered ready file is never exposed as ready.
+      const quickCheck = this.verifyStagedArtifactSync(candidatePath, fullMeta)
+      if (!quickCheck.ok) {
+        this.clearStagedReady()
+        return
+      }
+
+      this.stagedMeta = fullMeta
+      const suppressed = this.isVersionDeferred(fullMeta.version)
+      this.state = {
+        ...this.state,
+        status: 'ready',
+        availableVersion: fullMeta.version,
+        releaseNotes: fullMeta.releaseNotes,
+        releaseDate: fullMeta.releaseDate,
+        stagedReady: true,
+        promptVisible: !suppressed,
+        deferredVersion: suppressed ? this.deferral!.version : null,
+        deferredUntil: suppressed ? this.deferral!.deferUntil : null,
+      }
+    } catch {
+      this.clearStagedReady()
+    }
+  }
+
+  private stagedFilePath(meta: StagedReadyMetadata): string {
+    return path.join(this.readyDir, meta.version, meta.filename)
+  }
+
+  private clearStagedReady(): void {
+    this.stagedMeta = null
+    safeRmDir(this.readyDir)
+  }
+
+  private clearDeferral(): void {
+    this.deferral = null
+    safeUnlink(this.deferPath)
+  }
+
+  private isVersionDeferred(version: string): boolean {
+    if (!this.deferral) return false
+    if (this.deferral.version !== version) return false
+    return this.now() < this.deferral.deferUntil
+  }
+
+  private makeError(code: UpdateErrorCode, detail?: string): UpdateError {
+    return {
+      code,
+      message: formatErrorMessage(code),
+      ...(detail ? { detail: detail.slice(0, 240) } : {}),
+      occurredAt: this.now(),
+    }
+  }
+
+  private updateState(patch: Partial<UpdateSnapshot>): void {
+    this.state = { ...this.state, ...patch }
+    try {
+      this.onStateChange?.(this.getState())
+    } catch {
+      // listener errors must never break updater state transitions
+    }
+  }
+
+  private async runCheckCycle(): Promise<UpdateSnapshot> {
+    const previousReady = this.stagedMeta
+
+    if (this.isOnline && !this.isOnline()) {
+      return this.handleNonFatalError('offline', 'Device reported offline.', previousReady)
+    }
+
+    if (!isSafeUpdateUrl(this.feedUrl)) {
+      return this.handleNonFatalError('invalid-manifest', 'Configured update feed URL is unsafe.', previousReady)
+    }
+
+    this.updateState({
+      status: 'checking',
+      error: null,
+      progress: null,
+    })
+
+    // 1. Fetch release manifest with timeout.
+    let manifestText: string
+    try {
+      manifestText = await this.fetchTextWithTimeout(this.feedUrl, this.manifestTimeoutMs)
+    } catch (err) {
+      const code: UpdateErrorCode = isOfflineError(err) ? 'offline' : 'network-error'
+      const detail = err instanceof Error ? err.message : String(err)
+      return this.handleNonFatalError(code, detail, previousReady)
+    }
+
+    const checkedAt = this.now()
+    const manifest = parseUpdateManifest(manifestText, this.feedUrl)
+    if (!manifest) {
+      return this.handleNonFatalError(
+        'invalid-manifest',
+        'Manifest missing valid semver version, safe URL, or SHA-512/SHA-256 digest.',
+        previousReady,
+        checkedAt
+      )
+    }
+
+    // 2. Compare versions — never downgrade or re-install the same version.
+    if (!isNewerVersion(manifest.version, this.currentVersion)) {
+      if (this.stagedMeta) this.clearStagedReady()
+      this.updateState({
+        status: 'up-to-date',
+        availableVersion: null,
+        releaseNotes: null,
+        releaseDate: null,
+        progress: null,
+        lastCheckedAt: checkedAt,
+        promptVisible: false,
+        deferredVersion: null,
+        deferredUntil: null,
+        error: null,
+        stagedReady: false,
+      })
+      return this.getState()
+    }
+
+    // 3. Already have THIS exact version verified & staged on disk? Do not re-download and respect deferral!
+    if (
+      this.stagedMeta &&
+      this.stagedMeta.version === manifest.version &&
+      this.stagedMeta.sha512 === manifest.sha512 &&
+      this.stagedMeta.sha256 === manifest.sha256
+    ) {
+      const stagedPath = this.stagedFilePath(this.stagedMeta)
+      const stillValid = await this.verifyStagedArtifact(stagedPath, this.stagedMeta)
+      if (stillValid.ok) {
+        const suppressed = this.isVersionDeferred(manifest.version)
+        this.updateState({
+          status: 'ready',
+          availableVersion: manifest.version,
+          releaseNotes: manifest.releaseNotes ?? this.stagedMeta.releaseNotes,
+          releaseDate: manifest.releaseDate ?? this.stagedMeta.releaseDate,
+          progress: null,
+          lastCheckedAt: checkedAt,
+          promptVisible: !suppressed,
+          deferredVersion: suppressed ? this.deferral!.version : null,
+          deferredUntil: suppressed ? this.deferral!.deferUntil : null,
+          error: null,
+          stagedReady: true,
+        })
+        return this.getState()
+      }
+      // Existing staged copy was corrupted on disk — discard it and re-download fresh.
+      this.clearStagedReady()
+    }
+
+    // 4. Download the newer release in the background into staging/ without touching ready/ or the app install.
+    this.updateState({
+      status: 'available',
+      availableVersion: manifest.version,
+      releaseNotes: manifest.releaseNotes,
+      releaseDate: manifest.releaseDate,
+      lastCheckedAt: checkedAt,
+      progress: { bytesReceived: 0, totalBytes: manifest.size, percent: 0 },
+      error: null,
+    })
+
+    return this.downloadAndVerify(manifest, checkedAt)
+  }
+
+  private handleNonFatalError(
+    code: UpdateErrorCode,
+    detail: string,
+    previousReady: StagedReadyMetadata | null,
+    checkedAt?: number
+  ): UpdateSnapshot {
+    const err = this.makeError(code, detail)
+    // If a verified update was already staged on disk, keep `stagedReady: true` intact
+    // while clearly reporting the error on the failed check.
+    this.updateState({
+      status: 'error',
+      error: err,
+      progress: null,
+      ...(checkedAt !== undefined ? { lastCheckedAt: checkedAt } : {}),
+      stagedReady: Boolean(previousReady && fs.existsSync(this.stagedFilePath(previousReady))),
+      promptVisible: false,
+    })
+    return this.getState()
+  }
+
+  private async fetchTextWithTimeout(url: string, timeoutMs: number): Promise<string> {
+    const controller = new AbortController()
+    this.activeAbort = controller
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const res = await this.fetchImpl(url, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: { Accept: 'application/json, text/yaml, text/plain, */*' },
+      })
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} fetching update manifest`)
+      }
+      const text = await res.text()
+      if (text.length > 512 * 1024) {
+        throw new Error('Update manifest exceeded 512 KB size cap')
+      }
+      return text
+    } finally {
+      clearTimeout(timer)
+      if (this.activeAbort === controller) this.activeAbort = null
+    }
+  }
+
+  private async downloadAndVerify(manifest: UpdateManifest, checkedAt: number): Promise<UpdateSnapshot> {
+    fs.mkdirSync(this.stagingDir, { recursive: true })
+    const partName = `${manifest.version}-${crypto.randomBytes(6).toString('hex')}.part`
+    const partPath = path.join(this.stagingDir, partName)
+
+    const controller = new AbortController()
+    this.activeAbort = controller
+    const timer = setTimeout(() => controller.abort(), this.downloadTimeoutMs)
+
+    let fh: fs.promises.FileHandle | null = null
+    try {
+      const res = await this.fetchImpl(manifest.url, {
+        method: 'GET',
+        signal: controller.signal,
+      })
+      if (!res.ok) {
+        const err = this.makeError('network-error', `HTTP ${res.status} downloading update`)
+        this.updateState({
+          status: 'error',
+          error: err,
+          progress: null,
+          lastCheckedAt: checkedAt,
+          promptVisible: false,
+        })
+        return this.getState()
+      }
+
+      const contentLengthHeader = res.headers?.get?.('content-length')
+      const headerBytes =
+        contentLengthHeader && /^\d+$/.test(contentLengthHeader.trim())
+          ? Number(contentLengthHeader.trim())
+          : null
+      const expectedTotal = manifest.size ?? headerBytes
+
+      if (expectedTotal !== null && expectedTotal > this.maxDownloadBytes) {
+        const err = this.makeError('download-corrupted', 'Advertised update size exceeds safety cap.')
+        this.updateState({
+          status: 'error',
+          error: err,
+          progress: null,
+          lastCheckedAt: checkedAt,
+          promptVisible: false,
+        })
+        return this.getState()
+      }
+
+      this.updateState({
+        status: 'downloading',
+        progress: { bytesReceived: 0, totalBytes: expectedTotal, percent: expectedTotal ? 0 : null },
+      })
+
+      fh = await fs.promises.open(partPath, 'wx')
+      const sha512Hash = manifest.sha512 ? crypto.createHash('sha512') : null
+      const sha256Hash = manifest.sha256 ? crypto.createHash('sha256') : null
+      let bytesReceived = 0
+      let lastReportedPct = -1
+
+      const writeChunk = async (chunk: Buffer): Promise<void> => {
+        if (chunk.length === 0) return
+        bytesReceived += chunk.length
+        if (bytesReceived > this.maxDownloadBytes) {
+          throw new Error('DOWNLOAD_SIZE_EXCEEDED')
+        }
+        sha512Hash?.update(chunk)
+        sha256Hash?.update(chunk)
+        let offset = 0
+        while (offset < chunk.length) {
+          const { bytesWritten } = await fh!.write(chunk, offset, chunk.length - offset)
+          if (bytesWritten <= 0) throw new Error('Short write while staging update')
+          offset += bytesWritten
+        }
+        const pct =
+          expectedTotal && expectedTotal > 0
+            ? Math.min(100, Math.round((bytesReceived / expectedTotal) * 100))
+            : null
+        if (pct === null || pct !== lastReportedPct) {
+          lastReportedPct = pct ?? -1
+          this.updateState({
+            status: 'downloading',
+            progress: { bytesReceived, totalBytes: expectedTotal, percent: pct },
+          })
+        }
+      }
+
+      if (res.body && typeof (res.body as ReadableStream<Uint8Array>).getReader === 'function') {
+        const reader = (res.body as ReadableStream<Uint8Array>).getReader()
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (value) await writeChunk(Buffer.from(value))
+        }
+      } else {
+        const buf = Buffer.from(await res.arrayBuffer())
+        await writeChunk(buf)
+      }
+
+      await fh.close()
+      fh = null
+
+      // 1. Verify non-empty and exact byte length against Content-Length and manifest.size.
+      if (bytesReceived <= 0) {
+        return this.failAndDiscardPart(partPath, 'download-corrupted', 'Downloaded update file was empty.', checkedAt)
+      }
+      if (manifest.size !== null && bytesReceived !== manifest.size) {
+        return this.failAndDiscardPart(
+          partPath,
+          'download-corrupted',
+          `Expected ${manifest.size} bytes, received ${bytesReceived} bytes.`,
+          checkedAt
+        )
+      }
+      if (headerBytes !== null && bytesReceived !== headerBytes) {
+        return this.failAndDiscardPart(
+          partPath,
+          'download-corrupted',
+          `Truncated stream: Content-Length was ${headerBytes}, received ${bytesReceived}.`,
+          checkedAt
+        )
+      }
+
+      // 2. Verify cryptographic digest(s) with constant-time comparison.
+      if (manifest.sha512 && sha512Hash) {
+        const expected = decodeDigest(manifest.sha512, 64)!
+        const actual = sha512Hash.digest()
+        if (!digestsEqual(actual, expected)) {
+          return this.failAndDiscardPart(partPath, 'integrity-failed', 'SHA-512 digest mismatch.', checkedAt)
+        }
+      }
+      if (manifest.sha256 && sha256Hash) {
+        const expected = decodeDigest(manifest.sha256, 32)!
+        const actual = sha256Hash.digest()
+        if (!digestsEqual(actual, expected)) {
+          return this.failAndDiscardPart(partPath, 'integrity-failed', 'SHA-256 digest mismatch.', checkedAt)
+        }
+      }
+
+      // 3. Verify cryptographic signature (detached Ed25519/RSA + optional Authenticode).
+      const sigResult = await this.verifySignatureChecks(partPath, manifest.signature)
+      if (!sigResult.ok) {
+        return this.failAndDiscardPart(partPath, 'signature-failed', sigResult.detail, checkedAt)
+      }
+
+      // 4. Promote verified artifact atomically into `ready/<version>/<filename>`.
+      const versionDir = path.join(this.readyDir, manifest.version)
+      fs.mkdirSync(versionDir, { recursive: true })
+      const finalPath = path.join(versionDir, manifest.filename)
+      safeUnlink(finalPath)
+      fs.renameSync(partPath, finalPath)
+
+      // Prune older staged version directories so disk usage stays bounded.
+      this.pruneOldReadyVersions(manifest.version)
+
+      const nextMeta: StagedReadyMetadata = {
+        version: manifest.version,
+        filename: manifest.filename,
+        sha512: manifest.sha512,
+        sha256: manifest.sha256,
+        size: bytesReceived,
+        signature: manifest.signature,
+        releaseNotes: manifest.releaseNotes,
+        releaseDate: manifest.releaseDate,
+        verifiedAt: this.now(),
+      }
+      writeJsonAtomic(this.readyMetaPath, nextMeta)
+      this.stagedMeta = nextMeta
+
+      const suppressed = this.isVersionDeferred(manifest.version)
+      this.updateState({
+        status: 'ready',
+        availableVersion: manifest.version,
+        releaseNotes: manifest.releaseNotes,
+        releaseDate: manifest.releaseDate,
+        progress: { bytesReceived, totalBytes: bytesReceived, percent: 100 },
+        lastCheckedAt: checkedAt,
+        promptVisible: !suppressed,
+        deferredVersion: suppressed ? this.deferral!.version : null,
+        deferredUntil: suppressed ? this.deferral!.deferUntil : null,
+        error: null,
+        stagedReady: true,
+      })
+      return this.getState()
+    } catch (err) {
+      if (fh) {
+        try {
+          await fh.close()
+        } catch {
+          // ignore
+        }
+        fh = null
+      }
+      safeUnlink(partPath)
+
+      const code: UpdateErrorCode = isOfflineError(err) ? 'offline' : 'download-corrupted'
+      const detail = err instanceof Error ? err.message : String(err)
+      const updateErr = this.makeError(code, detail)
+      this.updateState({
+        status: 'error',
+        error: updateErr,
+        progress: null,
+        lastCheckedAt: checkedAt,
+        promptVisible: false,
+        stagedReady: Boolean(this.stagedMeta && fs.existsSync(this.stagedFilePath(this.stagedMeta))),
+      })
+      return this.getState()
+    } finally {
+      clearTimeout(timer)
+      if (this.activeAbort === controller) this.activeAbort = null
+      if (fh) {
+        try {
+          await fh.close()
+        } catch {
+          // ignore
+        }
+        fh = null
+      }
+      safeUnlink(partPath)
+    }
+  }
+
+  private failAndDiscardPart(
+    partPath: string,
+    code: UpdateErrorCode,
+    detail: string,
+    checkedAt: number
+  ): UpdateSnapshot {
+    safeUnlink(partPath)
+    const err = this.makeError(code, detail)
+    this.updateState({
+      status: 'error',
+      error: err,
+      progress: null,
+      lastCheckedAt: checkedAt,
+      promptVisible: false,
+      stagedReady: Boolean(this.stagedMeta && fs.existsSync(this.stagedFilePath(this.stagedMeta))),
+    })
+    return this.getState()
+  }
+
+  private pruneOldReadyVersions(keepVersion: string): void {
+    try {
+      const entries = fs.readdirSync(this.readyDir, { withFileTypes: true })
+      for (const entry of entries) {
+        if (entry.isDirectory() && entry.name !== keepVersion) {
+          safeRmDir(path.join(this.readyDir, entry.name))
+        }
+      }
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+
+  private verifySignatureChecksSync(
+    filePath: string,
+    signature: string | null
+  ): { ok: true } | { ok: false; detail: string } {
+    if (this.requireSignature) {
+      if (!this.publicKeyPem) {
+        return { ok: false, detail: 'Signature required but no release public key is configured.' }
+      }
+      if (!signature) {
+        return { ok: false, detail: 'Release manifest is missing a cryptographic signature.' }
+      }
+      const bytes = fs.readFileSync(filePath)
+      if (!verifyArtifactSignature(bytes, signature, this.publicKeyPem)) {
+        return { ok: false, detail: 'Detached release signature did not match the downloaded binary.' }
+      }
+    }
+    return { ok: true }
+  }
+
+  private async verifySignatureChecks(
+    filePath: string,
+    signature: string | null
+  ): Promise<{ ok: true } | { ok: false; detail: string }> {
+    const cryptoCheck = this.verifySignatureChecksSync(filePath, signature)
+    if (!cryptoCheck.ok) return cryptoCheck
+
+    if (this.verifyAuthenticode) {
+      try {
+        const auth = await this.verifyAuthenticode(filePath)
+        if (!auth?.valid) {
+          return { ok: false, detail: auth?.reason || 'OS code signature verification failed.' }
+        }
+      } catch (e) {
+        return { ok: false, detail: e instanceof Error ? e.message : 'Authenticode verification threw an error.' }
+      }
+    }
+
+    return { ok: true }
+  }
+
+  private verifyStagedArtifactSync(
+    filePath: string,
+    expected: {
+      version: string
+      sha512: string | null
+      sha256: string | null
+      size: number
+      signature: string | null
+    }
+  ): { ok: true } | { ok: false; code: UpdateErrorCode; detail: string } {
+    try {
+      if (!fs.existsSync(filePath)) {
+        return { ok: false, code: 'download-corrupted', detail: 'Staged installer file is missing.' }
+      }
+      const stat = fs.statSync(filePath)
+      if (!stat.isFile() || stat.size !== expected.size || stat.size <= 0) {
+        return { ok: false, code: 'download-corrupted', detail: 'Staged installer file size mismatch.' }
+      }
+      const bytes = fs.readFileSync(filePath)
+      if (expected.sha512) {
+        const want = decodeDigest(expected.sha512, 64)
+        if (!want || !digestsEqual(hashBuffer(bytes, 'sha512'), want)) {
+          return { ok: false, code: 'integrity-failed', detail: 'Staged SHA-512 checksum mismatch.' }
+        }
+      }
+      if (expected.sha256) {
+        const want = decodeDigest(expected.sha256, 32)
+        if (!want || !digestsEqual(hashBuffer(bytes, 'sha256'), want)) {
+          return { ok: false, code: 'integrity-failed', detail: 'Staged SHA-256 checksum mismatch.' }
+        }
+      }
+      const sig = this.verifySignatureChecksSync(filePath, expected.signature)
+      if (!sig.ok) {
+        return { ok: false, code: 'signature-failed', detail: sig.detail }
+      }
+      return { ok: true }
+    } catch (e) {
+      return {
+        ok: false,
+        code: 'integrity-failed',
+        detail: e instanceof Error ? e.message : 'Could not verify staged update.',
+      }
+    }
+  }
+
+  private async verifyStagedArtifact(
+    filePath: string,
+    expected: {
+      version: string
+      sha512: string | null
+      sha256: string | null
+      size: number
+      signature: string | null
+    }
+  ): Promise<{ ok: true } | { ok: false; code: UpdateErrorCode; detail: string }> {
+    const syncRes = this.verifyStagedArtifactSync(filePath, expected)
+    if (!syncRes.ok) return syncRes
+
+    if (this.verifyAuthenticode) {
+      try {
+        const auth = await this.verifyAuthenticode(filePath)
+        if (!auth?.valid) {
+          return {
+            ok: false,
+            code: 'signature-failed',
+            detail: auth?.reason || 'OS code signature verification failed.',
+          }
+        }
+      } catch (e) {
+        return {
+          ok: false,
+          code: 'signature-failed',
+          detail: e instanceof Error ? e.message : 'Authenticode verification threw an error.',
+        }
+      }
+    }
+
+    return { ok: true }
+  }
+}

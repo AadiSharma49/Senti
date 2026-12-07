@@ -1,0 +1,194 @@
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createInitialUpdateSnapshot, type UpdateSnapshot } from '../../shared/updateTypes'
+import UpdateReadyBanner from '../src/components/assistant/UpdateReadyBanner'
+import UpdateSection from '../src/components/common/UpdateSection'
+import { useActionConfirmStore } from '../src/state/actionConfirmStore'
+import { useUiStore } from '../src/state/uiStore'
+import { useUpdateStore } from '../src/state/updateStore'
+import { useWakeStore } from '../src/state/wakeStore'
+
+/**
+ * Sync Zustand's SSR snapshot (`getInitialState`) to client `getState()` for
+ * `renderToStaticMarkup` assertions, restoring cleanly afterwards.
+ */
+function renderClientMarkup(element: React.ReactElement): string {
+  const stores = [useUpdateStore, useWakeStore, useActionConfirmStore, useUiStore]
+  const saved = stores.map((store) => {
+    const init = store.getInitialState() as unknown as Record<string, unknown>
+    const backup = { ...init }
+    const current = store.getState() as unknown as Record<string, unknown>
+    for (const key of Object.keys(init)) delete init[key]
+    Object.assign(init, current)
+    return { init, backup }
+  })
+  try {
+    return renderToStaticMarkup(element)
+  } finally {
+    for (const { init, backup } of saved) {
+      for (const key of Object.keys(init)) delete init[key]
+      Object.assign(init, backup)
+    }
+  }
+}
+
+describe('Settings update indicator & non-interrupting restart prompt', () => {
+  let stateListeners: ((snap: UpdateSnapshot) => void)[]
+  let sentiMocks: {
+    updateGetState: ReturnType<typeof vi.fn>
+    updateCheck: ReturnType<typeof vi.fn>
+    updateApply: ReturnType<typeof vi.fn>
+    updateDefer: ReturnType<typeof vi.fn>
+    onUpdateState: ReturnType<typeof vi.fn>
+    setHudInteractive: ReturnType<typeof vi.fn>
+  }
+
+  beforeEach(() => {
+    stateListeners = []
+    const base = createInitialUpdateSnapshot('0.2.0')
+    sentiMocks = {
+      updateGetState: vi.fn().mockResolvedValue(base),
+      updateCheck: vi.fn().mockResolvedValue({ ...base, status: 'up-to-date', lastCheckedAt: Date.now() }),
+      updateApply: vi.fn().mockResolvedValue({ ok: true }),
+      updateDefer: vi.fn().mockImplementation(async (durationMs?: number) => {
+        const cur = useUpdateStore.getState().snapshot
+        return {
+          ...cur,
+          promptVisible: false,
+          deferredVersion: cur.availableVersion,
+          deferredUntil: Date.now() + (durationMs ?? 86_400_000),
+        }
+      }),
+      onUpdateState: vi.fn((cb: (snap: UpdateSnapshot) => void) => {
+        stateListeners.push(cb)
+        return () => {
+          stateListeners = stateListeners.filter((l) => l !== cb)
+        }
+      }),
+      setHudInteractive: vi.fn().mockResolvedValue(true),
+    }
+
+    vi.stubGlobal('window', {
+      senti: sentiMocks,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })
+
+    useUpdateStore.getState().reset()
+    useWakeStore.setState({ state: 'listening', detail: '' })
+    useUiStore.setState({ settingsOpen: false })
+    useActionConfirmStore.getState().resetConfirmations()
+  })
+
+  afterEach(() => {
+    useUpdateStore.getState().reset()
+    vi.unstubAllGlobals()
+  })
+
+  it('renders clear Checking for updates / Up to date / Downloading / Update ready / Error indicators in Settings', () => {
+    const base = createInitialUpdateSnapshot('0.2.0')
+
+    // 1. Checking for updates
+    useUpdateStore.getState().setSnapshot({ ...base, status: 'checking' })
+    const checkingHtml = renderClientMarkup(React.createElement(UpdateSection))
+    expect(checkingHtml).toContain('Checking for updates')
+    expect(checkingHtml).toContain('v0.2.0')
+
+    // 2. Up to date
+    useUpdateStore.getState().setSnapshot({
+      ...base,
+      status: 'up-to-date',
+      lastCheckedAt: Date.now(),
+    })
+    const upToDateHtml = renderClientMarkup(React.createElement(UpdateSection))
+    expect(upToDateHtml).toContain('Up to date')
+    expect(upToDateHtml).toContain('Check for updates')
+
+    // 3. Downloading in background
+    useUpdateStore.getState().setSnapshot({
+      ...base,
+      status: 'downloading',
+      availableVersion: '0.3.0',
+      progress: { bytesReceived: 5 * 1024 * 1024, totalBytes: 10 * 1024 * 1024, percent: 50 },
+    })
+    const downloadingHtml = renderClientMarkup(React.createElement(UpdateSection))
+    expect(downloadingHtml).toContain('Downloading update')
+    expect(downloadingHtml).toContain('v0.3.0')
+    expect(downloadingHtml).toContain('50%')
+
+    // 4. Update ready
+    useUpdateStore.getState().setSnapshot({
+      ...base,
+      status: 'ready',
+      availableVersion: '0.3.0',
+      stagedReady: true,
+      promptVisible: true,
+      releaseNotes: 'Performance and security improvements.',
+    })
+    const readyHtml = renderClientMarkup(React.createElement(UpdateSection))
+    expect(readyHtml).toContain('Update ready')
+    expect(readyHtml).toContain('Sentinel v0.3.0 is ready to install')
+    expect(readyHtml).toContain('Restart &amp; update')
+    expect(readyHtml).toContain('Later')
+    expect(readyHtml).toContain('Performance and security improvements.')
+
+    // 5. Explicit error states (offline, corrupted download, checksum mismatch, signature rejected)
+    const errorCases = [
+      { code: 'offline' as const, badge: 'Offline', msg: 'No internet connection' },
+      { code: 'download-corrupted' as const, badge: 'Corrupted download', msg: 'interrupted or corrupted' },
+      { code: 'integrity-failed' as const, badge: 'Checksum mismatch', msg: 'checksum verification failed' },
+      { code: 'signature-failed' as const, badge: 'Signature rejected', msg: 'signature verification failed' },
+    ]
+    for (const c of errorCases) {
+      useUpdateStore.getState().setSnapshot({
+        ...base,
+        status: 'error',
+        error: { code: c.code, message: c.msg, occurredAt: Date.now() },
+      })
+      const errHtml = renderClientMarkup(React.createElement(UpdateSection))
+      expect(errHtml).toContain(c.badge)
+      expect(errHtml).toContain(c.msg)
+      expect(errHtml).toContain('Retry check')
+    }
+  })
+
+  it('shows UpdateReadyBanner only when ready & idle, and hides it after user defers without re-prompting', async () => {
+    const off = useUpdateStore.getState().init()
+    const readySnap: UpdateSnapshot = {
+      ...createInitialUpdateSnapshot('0.2.0'),
+      status: 'ready',
+      availableVersion: '0.3.0',
+      stagedReady: true,
+      promptVisible: true,
+    }
+    stateListeners.forEach((cb) => cb(readySnap))
+
+    // Hidden while Sentinel is mid-voice turn (never interrupts mid-task)
+    useWakeStore.setState({ state: 'working', detail: 'Working…' })
+    expect(renderClientMarkup(React.createElement(UpdateReadyBanner))).toBe('')
+
+    // Visible once Sentinel is idle
+    useWakeStore.setState({ state: 'listening', detail: '' })
+    const bannerHtml = renderClientMarkup(React.createElement(UpdateReadyBanner))
+    expect(bannerHtml).toContain('Update ready')
+    expect(bannerHtml).toContain('Sentinel v0.3.0 is ready to install')
+    expect(bannerHtml).toContain('Restart &amp; update')
+    expect(bannerHtml).toContain('Later')
+
+    // User defers the update
+    const afterDefer = await useUpdateStore.getState().deferUpdate()
+    expect(sentiMocks.updateDefer).toHaveBeenCalledTimes(1)
+    expect(afterDefer.promptVisible).toBe(false)
+    expect(afterDefer.deferredVersion).toBe('0.3.0')
+
+    // Banner stays hidden after deferral, while Settings still shows "Update ready" + deferred notice
+    expect(renderClientMarkup(React.createElement(UpdateReadyBanner))).toBe('')
+    const settingsHtml = renderClientMarkup(React.createElement(UpdateSection))
+    expect(settingsHtml).toContain('Update ready')
+    expect(settingsHtml).toContain('Prompt deferred until')
+    expect(settingsHtml).toContain('Restart &amp; update')
+
+    off()
+  })
+})

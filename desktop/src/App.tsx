@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import SetupWizard from './components/onboarding/SetupWizard'
 import WakeHud from './components/assistant/WakeHud'
 import ActionConfirmationModal from './components/assistant/ActionConfirmationModal'
+import UpdateReadyBanner from './components/assistant/UpdateReadyBanner'
 import ScreenShareIndicator from './components/assistant/ScreenShareIndicator'
 import ControlledBanner from './components/remote/ControlledBanner'
 import SettingsPanel from './components/common/SettingsPanel'
@@ -9,6 +10,7 @@ import { useSettingsStore } from './state/settingsStore'
 import { useWakeStore } from './state/wakeStore'
 import { useUiStore } from './state/uiStore'
 import { useGreetingStore } from './state/greetingStore'
+import { useUpdateStore } from './state/updateStore'
 import { startReporting, stopReporting } from './services/statusReporter'
 import { startCommandPolling, stopCommandPolling } from './services/commandPoller'
 import { startClipboardSync, stopClipboardSync } from './services/clipboardSync'
@@ -51,6 +53,11 @@ function App() {
   useEffect(() => {
     const off = window.senti?.onTalk?.(() => useWakeStore.getState().engage())
     return () => off?.()
+  }, [])
+
+  // Subscribe to background auto-updater state from main.
+  useEffect(() => {
+    return useUpdateStore.getState().init()
   }, [])
 
   // Greet once, when Senti comes online.
@@ -155,6 +162,7 @@ function App() {
         </button>
       )}
       <ActionConfirmationModal />
+      <UpdateReadyBanner />
       <ScreenShareIndicator />
       <ControlledBanner />
       <SettingsPanel />

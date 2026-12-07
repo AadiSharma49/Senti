@@ -22,6 +22,8 @@ import RemoteFiles from '../remote/RemoteFiles'
 import CodeBridgeSettings from './CodeBridgeSettings'
 import ScreenContextHistory from './ScreenContextHistory'
 import DesktopActionLog from './DesktopActionLog'
+import UpdateSection from './UpdateSection'
+import { useUpdateStore } from '../../state/updateStore'
 
 /**
  * Control Center — local permissions, microphone & language diagnostics,
@@ -37,6 +39,7 @@ export default function SettingsPanel() {
   const setShowWork = useSettingsStore((s) => s.setShowWork)
   const confirmActions = useSettingsStore((s) => s.confirmActions)
   const setConfirmActions = useSettingsStore((s) => s.setConfirmActions)
+  const updateSnapshot = useUpdateStore((s) => s.snapshot)
   const lastHeard = useWakeStore((s) => s.lastHeard)
   const wakeStatus = useWakeStore((s) => s.status)
   const micLevel = useWakeStore((s) => s.micLevel)
@@ -366,12 +369,44 @@ export default function SettingsPanel() {
             <div className="text-[0.6rem] uppercase tracking-[0.3em] text-accent/80">Control Center</div>
           </div>
         </div>
-        <button
-          onClick={close}
-          className="rounded-full border border-white/10 px-4 py-1.5 text-sm text-white/80 transition hover:bg-white/10"
-        >
-          Done
-        </button>
+        <div className="flex items-center gap-2.5">
+          {(updateSnapshot.status === 'checking' ||
+            updateSnapshot.status === 'up-to-date' ||
+            updateSnapshot.status === 'downloading' ||
+            updateSnapshot.status === 'ready') && (
+            <span
+              data-testid="settings-header-update-pill"
+              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[0.65rem] font-medium sm:inline-flex ${
+                updateSnapshot.status === 'ready'
+                  ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                  : updateSnapshot.status === 'up-to-date'
+                  ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-300/90'
+                  : 'border-accent/40 bg-accent/10 text-accent'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  updateSnapshot.status === 'ready' || updateSnapshot.status === 'up-to-date'
+                    ? 'bg-emerald-400'
+                    : 'animate-pulse bg-accent'
+                }`}
+              />
+              {updateSnapshot.status === 'checking'
+                ? 'Checking for updates'
+                : updateSnapshot.status === 'downloading'
+                ? `Downloading v${updateSnapshot.availableVersion}`
+                : updateSnapshot.status === 'ready'
+                ? `Update ready · v${updateSnapshot.availableVersion}`
+                : 'Up to date'}
+            </span>
+          )}
+          <button
+            onClick={close}
+            className="rounded-full border border-white/10 px-4 py-1.5 text-sm text-white/80 transition hover:bg-white/10"
+          >
+            Done
+          </button>
+        </div>
       </div>
 
       <div className="mx-auto w-full max-w-2xl flex-1 space-y-5 overflow-auto px-7 py-7 scrollbar-thin scrollbar-thumb-cyan-500/40 scrollbar-track-slate-900/50">
@@ -1062,6 +1097,10 @@ export default function SettingsPanel() {
               </div>
             )}
           </div>
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <UpdateSection />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">

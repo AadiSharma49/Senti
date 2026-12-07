@@ -7,7 +7,7 @@ import http from 'http'
 import os from 'os'
 import electron from 'electron'
 import type { BrowserWindow as BrowserWindowType, Display, IpcMainInvokeEvent } from 'electron'
-const { app, BrowserWindow, screen, ipcMain, globalShortcut, safeStorage, session, shell, Tray, Menu, nativeImage, powerSaveBlocker, desktopCapturer, clipboard, dialog } = electron
+const { app, BrowserWindow, screen, ipcMain, globalShortcut, safeStorage, session, shell, Tray, Menu, nativeImage, powerSaveBlocker, desktopCapturer, clipboard, dialog, net } = electron
 import { randomBytes } from 'node:crypto'
 import { CodeBridgeServer, type CodeBridgeResult } from './codeBridge'
 import path from 'path'
@@ -38,6 +38,12 @@ import { installNavigationGuards } from './navigationGuard'
 import { InputOrder, RemoteKeyboard, type InputEvent } from './remoteKeyboard'
 import { drainInjector } from './drainInjector'
 import { BATTERY_PS, VOLUME_LEVEL_PS, parseBatteryOutput, parseVolumeOutput } from './localReads'
+import { AutoUpdater, type AuthenticodeResult } from './autoUpdater'
+import {
+  createInitialUpdateSnapshot,
+  DEFAULT_UPDATE_FEED_URL,
+  type UpdateSnapshot,
+} from '../../shared/updateTypes'
 
 // ESM compatibility: Define __dirname and __filename
 const __filename = fileURLToPath(import.meta.url)
@@ -1987,6 +1993,11 @@ app.whenReady().then(async () => {
   if (process.platform === 'win32' && app.isPackaged) {
     app.setLoginItemSettings({ openAtLogin: true, args: [] })
   }
+
+  // Background auto-updater: checks on startup (after a short delay) and
+  // periodically while running, downloads & verifies silently, and only prompts
+  // once ready.
+  initAutoUpdater()
 })
 
 app.on('activate', () => {
@@ -2009,6 +2020,7 @@ app.on('window-all-closed', () => {
 let waitingForShutdown = false
 app.on('before-quit', (event) => {
   quitting = true
+  updater?.stop()
   pairing?.abort()
   const bridgeDrain = stopBridge()
   if (!bridgeDrain && !inputProc && !inputDrain) return
@@ -2549,6 +2561,22 @@ function buildTray(): void {
 function updateTrayMenu(): void {
   if (!tray) return
   const isHidden = mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()
+  const upd = updater?.getState()
+  const updateItem: Electron.MenuItemConstructorOptions =
+    upd?.status === 'ready' && upd.availableVersion
+      ? {
+          label: `Update ready (v${upd.availableVersion}) — Restart to apply`,
+          click: () => {
+            void updater?.applyUpdate()
+          },
+        }
+      : {
+          label: upd?.status === 'checking' ? 'Checking for updates…' : 'Check for updates',
+          enabled: upd?.status !== 'checking' && upd?.status !== 'downloading' && upd?.status !== 'applying',
+          click: () => {
+            void updater?.checkForUpdates()
+          },
+        }
   const template: Electron.MenuItemConstructorOptions[] = [
     {
       label: isHidden ? 'Show Sentinel' : 'Hide Sentinel',
@@ -2558,6 +2586,7 @@ function updateTrayMenu(): void {
       },
     },
     { type: 'separator' },
+    updateItem,
     {
       label: 'Settings',
       click: () => openSettingsWindow(),
@@ -2571,7 +2600,13 @@ function updateTrayMenu(): void {
     },
   ]
   tray.setContextMenu(Menu.buildFromTemplate(template))
-  tray.setToolTip(isHidden ? 'Sentinel — hidden, listening' : 'Sentinel — listening for you')
+  tray.setToolTip(
+    upd?.status === 'ready' && upd.availableVersion
+      ? `Sentinel — update v${upd.availableVersion} ready`
+      : isHidden
+      ? 'Sentinel — hidden, listening'
+      : 'Sentinel — listening for you'
+  )
 }
 
 function hideWindowFromTray(): void {
@@ -2658,4 +2693,149 @@ ipcMain.handle('senti:restore-window', () => {
 ipcMain.handle('senti:quit', () => {
   app.quit()
   return true
+})
+
+// --- Background auto-updater -----------------------------------------
+//
+// Checks for releases on startup and periodically while running, downloads to
+// an isolated staging folder, verifies size + SHA-512/SHA-256 + optional
+// cryptographic / Authenticode signature, and only restarts when the user
+// explicitly chooses "Restart & update".
+
+const AUTHENTICODE_PS = `
+$ErrorActionPreference = 'Stop'
+$sig = Get-AuthenticodeSignature -FilePath $env:SENTI_AUTH_FILE
+if ($sig.Status -eq 'Valid') {
+  [Console]::Out.Write('{"valid":true}')
+} else {
+  $reason = if ($sig.StatusMessage) { [string]$sig.StatusMessage } else { [string]$sig.Status }
+  [Console]::Out.Write((ConvertTo-Json @{ valid = $false; reason = $reason } -Compress))
+}
+`
+
+function verifyWindowsAuthenticode(filePath: string): Promise<AuthenticodeResult> {
+  if (process.platform !== 'win32') return Promise.resolve({ valid: true })
+  const psExe = powershellPath()
+  if (!psExe) return Promise.resolve({ valid: false, reason: 'PowerShell unavailable for Authenticode verification.' })
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        psExe,
+        ['-NoProfile', '-NonInteractive', '-Command', AUTHENTICODE_PS],
+        {
+          timeout: 15_000,
+          windowsHide: true,
+          env: { ...process.env, SENTI_AUTH_FILE: filePath },
+        },
+        (err, stdout) => {
+          if (err && !stdout) {
+            resolve({ valid: false, reason: 'Failed to inspect Windows code signature.' })
+            return
+          }
+          try {
+            const parsed = JSON.parse(String(stdout ?? '').trim()) as { valid?: unknown; reason?: unknown }
+            if (parsed.valid === true) resolve({ valid: true })
+            else resolve({ valid: false, reason: typeof parsed.reason === 'string' ? parsed.reason : 'Invalid signature.' })
+          } catch {
+            resolve({ valid: false, reason: 'Unreadable Authenticode verification result.' })
+          }
+        }
+      )
+    } catch {
+      resolve({ valid: false, reason: 'Failed to start Authenticode verification.' })
+    }
+  })
+}
+
+function launchVerifiedInstaller(stagedFilePath: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const child = spawn(stagedFilePath, [], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+        shell: false,
+      })
+      let settled = false
+      child.once('error', () => {
+        if (!settled) {
+          settled = true
+          resolve(false)
+        }
+      })
+      child.once('spawn', () => {
+        child.unref()
+        if (!settled) {
+          settled = true
+          resolve(true)
+        }
+      })
+    } catch {
+      resolve(false)
+    }
+  })
+}
+
+let updater: AutoUpdater | null = null
+
+function broadcastUpdateState(snapshot: UpdateSnapshot): void {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('senti:update-state', snapshot)
+    }
+  } catch {
+    // ignore if renderer is not ready yet
+  }
+  updateTrayMenu()
+}
+
+function initAutoUpdater(): void {
+  if (updater) return
+  const publicKeyPem = process.env.SENTI_UPDATE_PUBLIC_KEY?.trim() || null
+  const verifyAuth = process.env.SENTI_VERIFY_AUTHENTICODE === '1'
+  updater = new AutoUpdater({
+    currentVersion: app.getVersion(),
+    storageDir: path.join(app.getPath('userData'), 'updates'),
+    feedUrl: process.env.SENTI_UPDATE_FEED_URL?.trim() || DEFAULT_UPDATE_FEED_URL,
+    publicKeyPem,
+    requireSignature: Boolean(publicKeyPem) || process.env.SENTI_UPDATE_REQUIRE_SIGNATURE === '1',
+    verifyAuthenticode: verifyAuth ? verifyWindowsAuthenticode : undefined,
+    isOnline: () => (typeof net?.isOnline === 'function' ? net.isOnline() : true),
+    launchInstaller: launchVerifiedInstaller,
+    quitApp: () => {
+      quitting = true
+      app.quit()
+    },
+    onStateChange: broadcastUpdateState,
+  })
+  updater.start()
+}
+
+ipcMain.handle('senti:update-get-state', () => {
+  return updater ? updater.getState() : createInitialUpdateSnapshot(app.getVersion())
+})
+
+ipcMain.handle('senti:update-check', () => {
+  if (!updater) initAutoUpdater()
+  return updater!.checkForUpdates()
+})
+
+ipcMain.handle('senti:update-apply', () => {
+  if (!updater) {
+    return {
+      ok: false,
+      error: {
+        code: 'apply-failed',
+        message: 'Updater is not initialized.',
+        occurredAt: Date.now(),
+      },
+    }
+  }
+  return updater.applyUpdate()
+})
+
+ipcMain.handle('senti:update-defer', (_e: unknown, durationMs: unknown) => {
+  if (!updater) initAutoUpdater()
+  const ms = typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0 ? durationMs : undefined
+  return updater!.deferUpdate(ms)
 })
