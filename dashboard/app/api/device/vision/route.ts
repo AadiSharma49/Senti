@@ -52,6 +52,7 @@ export async function POST(req: Request) {
   const question = typeof body.question === 'string' ? body.question.slice(0, 400) : ''
   const language = typeof body.language === 'string' ? body.language.slice(0, 20) : 'en-US'
   const isContext = body.context === true
+  const wantTts = body.tts !== false
 
   if (!isImageDataUri(image) || image.length > MAX_IMAGE_CHARS)
     return NextResponse.json({ error: 'Bad image' }, { status: 400, headers: NO_STORE })
@@ -78,8 +79,14 @@ export async function POST(req: Request) {
   const answer = await describeImage(image, question || 'What am I looking at, and what should I do?', language)
   if (!answer) {
     const spoken = "I couldn't get a look at your screen just now — my eyes are busy. Try me again in a moment."
-    return NextResponse.json({ reply: spoken, audio: await generateSpeech(spoken) }, { headers: NO_STORE })
+    return NextResponse.json(
+      { reply: spoken, audio: wantTts ? await generateSpeech(spoken) : null },
+      { headers: NO_STORE }
+    )
   }
 
-  return NextResponse.json({ reply: answer, audio: await generateSpeech(answer) }, { headers: NO_STORE })
+  return NextResponse.json(
+    { reply: answer, audio: wantTts ? await generateSpeech(answer) : null },
+    { headers: NO_STORE }
+  )
 }

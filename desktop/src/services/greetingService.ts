@@ -1,11 +1,25 @@
 import { api } from './api'
+import { useSettingsStore } from '../state/settingsStore'
+import {
+  DEFAULT_VOICE_PITCH,
+  DEFAULT_VOICE_RATE,
+  PREVIEW_SAMPLE_TEXT,
+  checkSavedVoiceAvailability,
+  clampPitch,
+  clampRate,
+  findInstalledVoice,
+  pickDefaultVoice,
+  resolveVoice,
+  wantsServerAudio,
+  type CustomVoiceSlot,
+  type VoiceNotice,
+} from './voiceChoice'
 
 /**
- * greetingService - fetches the AI greeting to play on unlock and speaks it
- * aloud with the browser's built-in text-to-speech, choosing the best
- * available natural voice (a calmer, deeper "assistant" delivery). The
- * greeting is composed server-side (dashboard) in the device's language when
- * linked; otherwise a varied local greeting is used. No API key on the device.
+ * greetingService - fetches the AI greeting to play on unlock and speaks all
+ * assistant replies aloud using the user's chosen voice (Automatic/ElevenLabs,
+ * any installed system TTS voice, or the user's custom voice slot), falling
+ * back cleanly with a visible notice if a saved voice becomes unavailable.
  */
 const GREETING_PATH = '/api/device/greeting'
 
@@ -91,8 +105,10 @@ export interface Greeting {
 
 /** Get a greeting: from the account (in the device's language) if linked, else local. */
 export async function fetchGreeting(lang: string): Promise<Greeting> {
+  const wantAudio = wantsServerAudio(useSettingsStore.getState().voice)
+  const ttsParam = wantAudio ? '' : '&tts=0'
   const res = await api<{ greeting?: string; audio?: string }>(
-    `${GREETING_PATH}?lang=${encodeURIComponent(lang)}`
+    `${GREETING_PATH}?lang=${encodeURIComponent(lang)}${ttsParam}`
   )
   // Unlinked, offline, or rate limited — never block an unlock on the network.
   if (!res.ok) return { text: localGreeting(), audio: null }
@@ -104,116 +120,359 @@ export async function fetchGreeting(lang: string): Promise<Greeting> {
   return { text, audio }
 }
 
-/** Play pre-generated human-voice audio. Resolves when it ends (or times out). */
+// --- Voice fallback notice state -------------------------------------------
+
+let voiceNotice: VoiceNotice | null = null
+const voiceNoticeListeners = new Set<(notice: VoiceNotice | null) => void>()
+
+export function getVoiceNotice(): VoiceNotice | null {
+  return voiceNotice
+}
+
+export function onVoiceNotice(cb: (notice: VoiceNotice | null) => void): () => void {
+  voiceNoticeListeners.add(cb)
+  cb(voiceNotice)
+  return () => voiceNoticeListeners.delete(cb)
+}
+
+export function dismissVoiceNotice(): void {
+  setVoiceNotice(null)
+}
+
+function setVoiceNotice(next: VoiceNotice | null): void {
+  if (
+    voiceNotice?.kind === next?.kind &&
+    voiceNotice?.missingLabel === next?.missingLabel &&
+    voiceNotice?.fallbackLabel === next?.fallbackLabel &&
+    voiceNotice?.message === next?.message
+  ) {
+    return
+  }
+  voiceNotice = next
+  for (const cb of voiceNoticeListeners) cb(voiceNotice)
+}
+
+// --- Active playback tracking (safe cancellation across voice switches) -----
+
+interface ActivePlayback {
+  id: number
+  cancel: () => void
+}
+
+let playbackSeq = 0
+let activePlayback: ActivePlayback | null = null
+
+/** Cleanly stop any in-progress speech or preview, resolving its Promise without error. */
+export function stopSpeaking(): void {
+  playbackSeq++
+  const current = activePlayback
+  activePlayback = null
+  current?.cancel()
+}
+
+/** Play pre-generated human-voice audio. Resolves when it ends, is cancelled, or times out. */
 function playAudio(dataUri: string): Promise<void> {
+  const myId = ++playbackSeq
+  activePlayback?.cancel()
+  activePlayback = null
+
   return new Promise((resolve) => {
-    try {
-      const audio = new Audio(dataUri)
-      let done = false
-      const finish = () => {
-        if (done) return
-        done = true
-        resolve()
+    let done = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let audio: HTMLAudioElement | null = null
+
+    const finish = (stopElement: boolean) => {
+      if (done) return
+      done = true
+      if (timer !== null) clearTimeout(timer)
+      if (activePlayback?.id === myId) activePlayback = null
+      if (audio) {
+        audio.onended = null
+        audio.onerror = null
+        if (stopElement) {
+          try {
+            audio.pause()
+          } catch {
+            // ignore
+          }
+        }
       }
-      audio.onended = finish
-      audio.onerror = finish
-      audio.play().catch(finish)
-      setTimeout(finish, 12000)
-    } catch {
       resolve()
+    }
+
+    try {
+      audio = new Audio(dataUri)
+      activePlayback = { id: myId, cancel: () => finish(true) }
+      audio.onended = () => finish(false)
+      audio.onerror = () => finish(false)
+      timer = setTimeout(() => finish(true), 12000)
+      const p = audio.play()
+      if (p && typeof p.catch === 'function') p.catch(() => finish(false))
+    } catch {
+      finish(false)
     }
   })
 }
 
-// --- Voice selection ------------------------------------------------
+// --- Live system voice discovery -------------------------------------------
 
-let cachedVoices: SpeechSynthesisVoice[] | null = null
+function getSpeechSynthesis(): SpeechSynthesis | undefined {
+  return typeof window !== 'undefined' ? window.speechSynthesis : undefined
+}
 
-function loadVoices(): Promise<SpeechSynthesisVoice[]> {
+/** Synchronously read whatever system TTS voices are already loaded right now. */
+export function getSystemVoicesSync(): SpeechSynthesisVoice[] {
+  const synth = getSpeechSynthesis()
+  if (!synth || typeof synth.getVoices !== 'function') return []
+  try {
+    return synth.getVoices()
+  } catch {
+    return []
+  }
+}
+
+/** Query currently installed system TTS voices (always live, never permanently stale). */
+export function listSystemVoices(): Promise<SpeechSynthesisVoice[]> {
   return new Promise((resolve) => {
-    const synth = window.speechSynthesis
-    if (!synth) return resolve([])
-    const now = synth.getVoices()
-    if (now.length) return resolve(now)
-    // Voices load asynchronously on first use
+    const synth = getSpeechSynthesis()
+    if (!synth || typeof synth.getVoices !== 'function') return resolve([])
+    try {
+      const now = synth.getVoices()
+      if (now.length) return resolve(now)
+    } catch {
+      return resolve([])
+    }
+    // Voices load asynchronously on first use in Chromium/Electron.
     let done = false
+    let timer: ReturnType<typeof setTimeout> | null = null
     const finish = () => {
       if (done) return
       done = true
-      resolve(synth.getVoices())
+      if (timer !== null) clearTimeout(timer)
+      try {
+        resolve(synth.getVoices())
+      } catch {
+        resolve([])
+      }
     }
-    synth.addEventListener('voiceschanged', finish, { once: true })
-    setTimeout(finish, 1500)
+    if (typeof synth.addEventListener === 'function') {
+      synth.addEventListener('voiceschanged', finish, { once: true })
+    }
+    timer = setTimeout(finish, 1500)
   })
 }
 
-/** Score voices to prefer natural/neural, assistant-like ones matching the language. */
-function pickVoice(voices: SpeechSynthesisVoice[], lang: string): SpeechSynthesisVoice | null {
-  if (!voices.length) return null
-  const base = lang.split('-')[0].toLowerCase()
-  // Preferred voice names for a calm, deep "Jarvis" feel (Windows/Edge neural).
-  const preferredNames = ['guy', 'ryan', 'davis', 'tony', 'christopher', 'brian', 'george', 'david']
-
-  const score = (v: SpeechSynthesisVoice): number => {
-    let s = 0
-    const name = v.name.toLowerCase()
-    const vlang = v.lang.toLowerCase()
-    if (vlang.startsWith(lang.toLowerCase())) s += 100
-    else if (vlang.startsWith(base)) s += 60
-    if (/natural|neural|online/.test(name)) s += 40
-    if (preferredNames.some((n) => name.includes(n))) s += 25
-    if (!v.localService) s += 5 // cloud voices are usually higher quality
-    return s
+/** Subscribe to OS voice install/uninstall changes. Returns an unsubscribe function. */
+export function onSystemVoicesChanged(cb: () => void): () => void {
+  const synth = getSpeechSynthesis()
+  if (!synth || typeof synth.addEventListener !== 'function') return () => {}
+  synth.addEventListener('voiceschanged', cb)
+  return () => {
+    try {
+      synth.removeEventListener?.('voiceschanged', cb)
+    } catch {
+      // ignore
+    }
   }
-
-  const ranked = [...voices].sort((a, b) => score(b) - score(a))
-  // Only accept if it at least matches the language family; else null (fallback to default).
-  const top = ranked[0]
-  return top && top.lang.toLowerCase().startsWith(base) ? top : ranked.find((v) => v.lang.toLowerCase().startsWith('en')) || top
 }
 
 /**
- * Speak a greeting: play the human-voice audio when available, otherwise
- * fall back to the browser's built-in voice.
+ * Verify the saved voice against currently installed system voices and update
+ * the visible fallback notice (e.g. on boot or when voices change).
+ */
+export async function verifySavedVoice(lang = deviceLang()): Promise<VoiceNotice | null> {
+  const settings = useSettingsStore.getState().voice
+  if (settings.selection.kind === 'auto') {
+    setVoiceNotice(null)
+    return null
+  }
+  const voices = await listSystemVoices()
+  const notice = checkSavedVoiceAvailability(settings, voices, lang)
+  setVoiceNotice(notice)
+  return notice
+}
+
+function speakUtterance(
+  synth: SpeechSynthesis,
+  myId: number,
+  text: string,
+  voice: SpeechSynthesisVoice | null,
+  lang: string,
+  rate: number,
+  pitch: number,
+  localOnly: boolean
+): Promise<void> {
+  if (myId !== playbackSeq) return Promise.resolve()
+
+  return new Promise<void>((resolve) => {
+    let done = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let utter: SpeechSynthesisUtterance | null = null
+
+    const finish = (cancelSynth: boolean) => {
+      if (done) return
+      done = true
+      if (timer !== null) clearTimeout(timer)
+      if (activePlayback?.id === myId) activePlayback = null
+      if (utter) {
+        utter.onend = null
+        utter.onerror = null
+      }
+      if (cancelSynth) {
+        try {
+          synth.cancel()
+        } catch {
+          // ignore
+        }
+      }
+      resolve()
+    }
+
+    try {
+      utter = new SpeechSynthesisUtterance(text)
+      if (voice) utter.voice = voice
+      utter.lang = voice?.lang || lang
+      utter.rate = clampRate(rate)
+      utter.pitch = clampPitch(pitch)
+      utter.volume = 1
+      activePlayback = { id: myId, cancel: () => finish(true) }
+      try {
+        synth.cancel()
+      } catch {
+        // ignore
+      }
+      timer = setTimeout(() => finish(localOnly), localOnly ? 35_000 : 9000)
+      utter.onend = () => finish(false)
+      utter.onerror = () => finish(false)
+      synth.speak(utter)
+    } catch {
+      finish(false)
+    }
+  })
+}
+
+/**
+ * Speak a greeting or reply: play server-rendered human-voice audio only when
+ * the user is on Automatic mode (and not localOnly), otherwise speak with the
+ * configured system or custom voice (with automatic fallback + visible notice).
  */
 export async function say(greeting: Greeting, lang: string): Promise<void> {
-  if (!greeting.localOnly && greeting.audio) {
+  const settings = useSettingsStore.getState().voice
+  if (!greeting.localOnly && greeting.audio && wantsServerAudio(settings)) {
+    setVoiceNotice(null)
     await playAudio(greeting.audio)
     return
   }
   // A full source file or test log is not useful as a minutes-long utterance.
   // Keep the actual result on the HUD and voice a clearly bounded preview.
-  const text = greeting.localOnly && greeting.text.length > 320
-    ? `${greeting.text.slice(0, 320)}… End of preview.` : greeting.text
+  const text =
+    greeting.localOnly && greeting.text.length > 320
+      ? `${greeting.text.slice(0, 320)}… End of preview.`
+      : greeting.text
   await speak(text, lang, greeting.localOnly)
 }
 
-/** Speak text aloud with the browser voice. Resolves when speech ends (or times out). */
+/** Speak text aloud with the chosen (or fallback) system voice. Resolves when speech ends. */
 export async function speak(text: string, lang: string, localOnly = false): Promise<void> {
-  const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+  const synth = getSpeechSynthesis()
   if (!synth) return
+  const myId = ++playbackSeq
+  activePlayback?.cancel()
+  activePlayback = null
+
   try {
-    if (!cachedVoices?.length) cachedVoices = await loadVoices()
-    const voice = pickVoice(localOnly ? cachedVoices.filter(v => v.localService) : cachedVoices, lang)
+    const voices = await listSystemVoices()
+    if (myId !== playbackSeq) return
+
+    const settings = useSettingsStore.getState().voice
+    const resolved = resolveVoice(settings, voices, lang, localOnly)
+
+    if (resolved.fellBack && resolved.notice) {
+      setVoiceNotice(resolved.notice)
+    } else if (!localOnly) {
+      setVoiceNotice(null)
+    }
+
     // An unspecified/default voice can also be online. When there is no offline
     // voice, speak only this non-sensitive notice and leave the result on screen.
-    const utter = new SpeechSynthesisUtterance(localOnly && !voice ? 'The editor result is on screen. No offline voice is available.' : text)
-    if (voice) utter.voice = voice
-    utter.lang = voice?.lang || lang
-    utter.rate = 0.96
-    utter.pitch = 0.9
-    utter.volume = 1
-    synth.cancel()
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        if (localOnly) synth.cancel() // don't resume recording over private speech
-        resolve()
-      }, localOnly ? 35_000 : 9000)
-      utter.onend = utter.onerror = () => { clearTimeout(timer); resolve() }
-      synth.speak(utter)
-    })
+    const spokenText = resolved.noOfflineVoice
+      ? 'The editor result is on screen. No offline voice is available.'
+      : text
+
+    await speakUtterance(
+      synth,
+      myId,
+      spokenText,
+      resolved.voice,
+      lang,
+      resolved.rate,
+      resolved.pitch,
+      localOnly
+    )
   } catch {
     // No audio device/voice — the outcome is still shown locally.
   }
 }
 
+// --- Live voice preview (used by Settings panel) ----------------------------
+
+export type VoicePreviewTarget =
+  | { kind: 'auto' }
+  | { kind: 'system'; voiceURI: string; voiceName?: string; lang?: string; rate?: number; pitch?: number }
+  | { kind: 'custom'; slot: CustomVoiceSlot }
+
+/**
+ * Play a short live sample in a specific voice without changing the user's
+ * saved selection or mutating fallback notices.
+ */
+export async function previewVoice(
+  target: VoicePreviewTarget,
+  lang = deviceLang(),
+  sampleText = PREVIEW_SAMPLE_TEXT
+): Promise<{ ok: boolean; error?: string }> {
+  const synth = getSpeechSynthesis()
+  if (!synth) return { ok: false, error: 'System text-to-speech is unavailable on this device.' }
+
+  const myId = ++playbackSeq
+  activePlayback?.cancel()
+  activePlayback = null
+
+  try {
+    const voices = await listSystemVoices()
+    if (myId !== playbackSeq) return { ok: true }
+
+    let voice: SpeechSynthesisVoice | null = null
+    let rate = DEFAULT_VOICE_RATE
+    let pitch = DEFAULT_VOICE_PITCH
+
+    if (target.kind === 'auto') {
+      voice = pickDefaultVoice(voices, lang)
+    } else if (target.kind === 'system') {
+      voice = findInstalledVoice(voices, target.voiceURI, target.voiceName, target.lang)
+      if (!voice) {
+        return { ok: false, error: 'That voice is no longer installed on this PC.' }
+      }
+      rate = clampRate(target.rate)
+      pitch = clampPitch(target.pitch)
+    } else {
+      voice = findInstalledVoice(voices, target.slot.voiceURI, target.slot.voiceName, target.slot.lang)
+      if (!voice) {
+        return {
+          ok: false,
+          error: `Backing voice "${target.slot.voiceName}" is not installed on this PC.`,
+        }
+      }
+      rate = clampRate(target.slot.rate)
+      pitch = clampPitch(target.slot.pitch)
+    }
+
+    await speakUtterance(synth, myId, sampleText, voice, lang, rate, pitch, false)
+    return { ok: true }
+  } catch {
+    return { ok: false, error: "Couldn't play a preview right now." }
+  }
+}
+
+export function stopVoicePreview(): void {
+  stopSpeaking()
+}

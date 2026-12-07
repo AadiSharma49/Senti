@@ -51,6 +51,9 @@ interface SentinelAPI {
   /** Setup-completion flag read from a file at boot (survives port changes). */
   setupCompletedAtBoot: boolean
   persistSetupCompleted: (done: boolean) => Promise<boolean>
+  /** Saved assistant voice settings read from a file at boot (survives port changes). */
+  voiceSettingsAtBoot?: unknown
+  persistVoiceSettings?: (settings: unknown) => Promise<boolean>
   /** Configured backend server read from main at boot. */
   serverAtBoot: { baseUrl: string; override: string } | null
   /** Persist a new backend server origin in main (unlinks any old server's token). */

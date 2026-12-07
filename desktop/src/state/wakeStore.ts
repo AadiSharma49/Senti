@@ -537,6 +537,8 @@ function installMicWatch(): void {
 /** Hide Senti completely — window disappears, mic stays open, listening continues. */
 function dismissSenti(): void {
   clearConversation()
+  recorder?.stop() // A fresh wake must not include audio captured before dismissal.
+  resumeRecorder()
   useWakeStore.setState({ hidden: true, talking: false, ...restingState() })
   setHud(false)
   void window.senti?.hideWindow?.()

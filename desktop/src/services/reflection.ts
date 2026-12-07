@@ -98,7 +98,7 @@ export async function reflect(force = false): Promise<string[]> {
     `If nothing new is genuinely supported, reply with exactly: NONE]`
 
   const turns: ChatTurn[] = [{ role: 'user', content: prompt }]
-  const reply = await askSenti(turns, 'en-US', null)
+  const reply = await askSenti(turns, 'en-US', null, null, false, true)
   const text = (reply.text || '').trim()
   if (!text || /^none\b/i.test(text)) return []
 

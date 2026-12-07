@@ -17,7 +17,8 @@ export async function lookAtScreen(question: string): Promise<string> {
 
   const res = await api<{ reply?: string }>(VISION_PATH, {
     method: 'POST',
-    body: { image, question, language: deviceLang() },
+    // Spoken locally by wakeStore through say() using the user's chosen voice.
+    body: { image, question, language: deviceLang(), tts: false },
   })
 
   if (!res.ok || !res.data?.reply) {

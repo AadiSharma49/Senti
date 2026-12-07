@@ -141,4 +141,16 @@ describe('voice chat route → local action dispatcher', () => {
     expect(await runAction(action)).toBe('Approval cancelled in VS Code.')
     expect(await runAction(action)).toMatch(/no response/i)
   })
+
+  it('skips server TTS generation when the desktop requests tts: false (local/custom voice selected)', async () => {
+    model.mockResolvedValueOnce({ text: 'Hello from local voice.', toolCall: null })
+    const res = await POST(
+      new Request('http://localhost/api/device/chat', {
+        method: 'POST',
+        body: JSON.stringify({ messages: question, tts: false }),
+      })
+    )
+    expect(await res.json()).toMatchObject({ reply: 'Hello from local voice.', audio: null })
+    expect(speech).not.toHaveBeenCalled()
+  })
 })

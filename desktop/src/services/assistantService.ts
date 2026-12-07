@@ -1,6 +1,8 @@
 import { CODE_BRIDGE_VERSION } from '../../../shared/codeBridgeActions'
 import { api } from './api'
 import { rankMemories } from './memoryRecall'
+import { useSettingsStore } from '../state/settingsStore'
+import { wantsServerAudio } from './voiceChoice'
 
 /**
  * assistantService — sends the running conversation to Senti's brain
@@ -51,14 +53,36 @@ export async function askSenti(
   /** Live screen context from the background watcher. */
   screenContext?: Record<string, unknown> | null,
   /** Direct voice turn; a callback also checks conversation ownership before sending. */
-  voiceTurn: boolean | (() => boolean) = false
+  voiceTurn: boolean | (() => boolean) = false,
+  /** When true (e.g. internal reflection), never ask the server for TTS audio. */
+  silent = false,
+  /** When true, marks this as an explicit "about what's on screen right now" query requiring live screen context. */
+  screenQuestion = false
 ): Promise<Reply> {
   // Rank against the newest user turn — that's what the reply must serve.
   const latest = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
-  const memories = await loadMemories(latest)
-  if (typeof voiceTurn === 'function' && !voiceTurn()) {
-    throw new DOMException('Voice turn no longer owns the conversation', 'AbortError')
+  const { watchScreen, seeScreen } = useSettingsStore.getState().permissions
+  let sendScreen = !!screenContext && watchScreen && seeScreen
+  if (screenQuestion && !sendScreen) {
+    throw new DOMException('Screen context permission is not active for on-screen question', 'AbortError')
   }
+  // Restoring access allows future snapshots, not the one waiting on recall.
+  const unsubscribe = sendScreen ? useSettingsStore.subscribe(({ permissions }) => {
+    if (!permissions.watchScreen || !permissions.seeScreen) sendScreen = false
+  }) : undefined
+  let memories: string[]
+  try {
+    memories = await loadMemories(latest)
+    if (typeof voiceTurn === 'function' && !voiceTurn()) {
+      throw new DOMException('Voice turn no longer owns the conversation', 'AbortError')
+    }
+    if (screenQuestion && !sendScreen) {
+      throw new DOMException('Screen context permission was revoked before sending', 'AbortError')
+    }
+  } finally {
+    unsubscribe?.()
+  }
+  const wantAudio = !silent && wantsServerAudio(useSettingsStore.getState().voice)
   const res = await api<{
     reply?: string
     audio?: string
@@ -67,7 +91,10 @@ export async function askSenti(
   }>(CHAT_PATH, {
     method: 'POST',
     body: {
-      messages, language: lang, system: system || undefined, memories, screenContext,
+      messages, language: lang, system: system || undefined, memories,
+      ...(sendScreen ? { screenContext } : {}),
+      ...(screenQuestion ? { screenQuestion: true } : {}),
+      tts: wantAudio ? undefined : false,
       codeBridgeVersion: voiceTurn && typeof window.senti?.codeBridgeRequest === 'function' ? CODE_BRIDGE_VERSION : undefined,
     },
   })

@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { clearScreenContext } from '../../services/screenContext'
 import { SCREEN_CONTEXT_HISTORY_LIMIT, useScreenContextStore } from '../../state/screenContextStore'
 
 const capturedAt = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' })
@@ -6,7 +7,6 @@ const capturedAt = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', time
 function ScreenContextHistory() {
   const history = useScreenContextStore((s) => s.history)
   const watching = useScreenContextStore((s) => s.watching)
-  const clearHistory = useScreenContextStore((s) => s.clearHistory)
 
   return (
     <section aria-labelledby="screen-history-title" className="mt-4 border-t border-white/10 pt-4">
@@ -19,7 +19,7 @@ function ScreenContextHistory() {
         </div>
         <button
           type="button"
-          onClick={clearHistory}
+          onClick={clearScreenContext}
           disabled={history.length === 0}
           aria-label="Clear history of screen summaries"
           className="rounded-full border border-red-400/30 px-3 py-1 text-xs text-red-300 hover:bg-red-500/10 disabled:cursor-not-allowed disabled:border-white/10 disabled:text-white/40 disabled:hover:bg-transparent"

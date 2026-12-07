@@ -365,6 +365,33 @@ function writeSetupFlag(done: boolean): void {
   }
 }
 
+// --- Voice settings (main-process backed so port changes don't reset it) ---
+const voiceSettingsFile = () => path.join(app.getPath('userData'), 'voice.json')
+const MAX_VOICE_SETTINGS_BYTES = 4096
+
+function readVoiceSettings(): unknown {
+  try {
+    if (!existsSync(voiceSettingsFile())) return null
+    const parsed = JSON.parse(readFileSync(voiceSettingsFile(), 'utf8'))
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function writeVoiceSettings(data: unknown): boolean {
+  try {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false
+    const encoded = JSON.stringify(data)
+    if (Buffer.byteLength(encoded, 'utf8') > MAX_VOICE_SETTINGS_BYTES) return false
+    mkdirSync(path.dirname(voiceSettingsFile()), { recursive: true })
+    writeFileSync(voiceSettingsFile(), encoded)
+    return true
+  } catch {
+    return false
+  }
+}
+
 // --- Configured backend server (main-process owned) -------------------
 //
 // Stored in userData rather than renderer localStorage for two reasons:
@@ -2136,6 +2163,12 @@ ipcMain.handle('senti:set-setup', (_e: unknown, done: unknown) => {
   writeSetupFlag(!!done)
   return true
 })
+
+// Voice settings: read synchronously at boot (origin-independent), saved via invoke.
+ipcMain.on('senti:get-voice-settings', (e: { returnValue: unknown }) => {
+  e.returnValue = readVoiceSettings()
+})
+ipcMain.handle('senti:set-voice-settings', (_e: unknown, data: unknown) => writeVoiceSettings(data))
 
 // Configured server URL: read synchronously at boot; changing the server origin
 // unlinks any stored device token before persisting so an existing token can

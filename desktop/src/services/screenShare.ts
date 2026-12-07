@@ -52,20 +52,21 @@ export const QUALITY: Record<QualityPreset, { width: number; height: number; fps
   balanced: { width: 1920, height: 1080, fps: 30, bitrate: 8_000_000, label: '1080p30 — balanced' },
   sharp: { width: 1920, height: 1080, fps: 60, bitrate: 12_000_000, label: '1080p60 — sharpest' },
 }
-let quality: QualityPreset = 'balanced'
-export function getQuality(): QualityPreset { return quality }
+type VideoMode = Readonly<{ preset: QualityPreset; fps: number }>
+function interactiveMode(preset: QualityPreset): VideoMode { return { preset, fps: QUALITY[preset].fps } }
+// A changed selection gets a new identity, even if an older apply is still pending.
+let selectedMode = interactiveMode('balanced')
+export function getQuality(): QualityPreset { return selectedMode.preset }
 
-type VideoMode = { preset: QualityPreset; fps: number }
-function interactiveMode(): VideoMode { return { preset: quality, fps: QUALITY[quality].fps } }
 function desiredMode(): VideoMode {
-  return lowResource && context && !owners.manual && !owners.remote ? { preset: quality, fps: 1 } : interactiveMode()
+  return lowResource && context && !owners.manual && !owners.remote ? { ...selectedMode, fps: 1 } : selectedMode
 }
 function constraints({ preset, fps }: VideoMode): MediaTrackConstraints {
   const q = QUALITY[preset]
   return { width: { ideal: q.width, max: q.width }, height: { ideal: q.height, max: q.height }, frameRate: { ideal: fps, max: fps } }
 }
 export async function setQuality(next: QualityPreset): Promise<void> {
-  quality = next
+  if (next !== selectedMode.preset) selectedMode = interactiveMode(next)
   if (capture) await syncMode(capture)
 }
 
@@ -74,8 +75,8 @@ export async function setQuality(next: QualityPreset): Promise<void> {
 // must not start a 5fps JPEG upload alongside the real-time stream.
 type Capture = {
   stream: MediaStream; video: HTMLVideoElement; canvas: HTMLCanvasElement
-  requested: VideoMode; updating: Promise<void>
-  promotionFailed?: boolean; fixedRate?: boolean
+  audio: boolean; requested: VideoMode; updating: Promise<void>
+  promotionFailed?: boolean; backgroundCapUnsupported?: boolean; rejectedInteractive?: VideoMode
 }
 let capture: Capture | null = null
 let opening: Promise<Capture | null> | null = null
@@ -137,6 +138,9 @@ function hasRateCap(track: MediaStreamTrack): boolean {
   const rate = track.getConstraints?.()?.frameRate
   return typeof rate === 'number' ? rate <= 1 : (rate?.max ?? Infinity) <= 1 || (rate?.exact ?? Infinity) <= 1
 }
+function aboveBackgroundRate(track: MediaStreamTrack): boolean {
+  return (track.getSettings?.()?.frameRate ?? 0) > 1
+}
 function stillCapped(track: MediaStreamTrack): boolean {
   // A negotiated 15 fps on a 30 fps request is fine.
   return (track.getSettings?.()?.frameRate ?? Infinity) <= 1 || hasRateCap(track)
@@ -150,32 +154,42 @@ function syncMode(c: Capture): Promise<void> {
     const [track] = c.stream.getVideoTracks() // getDisplayMedia has one video track
     if (!track) return
     const mode = desiredMode()
-    if (hasRateCap(track)) c.requested.fps = 1
+    if (hasRateCap(track) && !(c.backgroundCapUnsupported && aboveBackgroundRate(track))) c.requested = { ...c.requested, fps: 1 }
     const liftingCap = c.requested.fps === 1 && mode.fps !== 1
     if (!track.applyConstraints) {
       if (liftingCap) c.promotionFailed = true
       return
     }
-    if (mode.fps === 1 && c.fixedRate) return
+    if (mode.fps === 1 && c.backgroundCapUnsupported) return
+    // A fixed interactive source can keep serving stills at its old quality.
+    // Its rejected selection must not suppress promotion out of a real cap.
+    if (!liftingCap && mode === c.rejectedInteractive) return
     if (c.requested.preset === mode.preset && c.requested.fps === mode.fps) return
     try {
       await track.applyConstraints(constraints(mode))
+      if (mode.fps === 1 && aboveBackgroundRate(track)) {
+        // Some drivers acknowledge (even echo) the cap but stay at their opening rate.
+        // Keep the interactive source and let the slower JPEG sampler save work instead.
+        c.backgroundCapUnsupported = true
+        return
+      }
       if (!liftingCap || !stillCapped(track)) {
         c.requested = mode
         if (liftingCap) c.promotionFailed = false
         return
       }
     } catch {
-      if (mode.fps === 1 && c.requested.fps !== 1) c.fixedRate = true
+      if (mode.fps === 1) c.backgroundCapUnsupported = true
+      else if (!liftingCap && aboveBackgroundRate(track)) c.rejectedInteractive = mode
     }
     if (!liftingCap || c !== capture) return
     let cleared = false
     try { await track.applyConstraints(); cleared = true } catch { /* some sources are fixed at open */ }
     // If even clearing was rejected, require positive readback: a fixed-rate
     // source may have ignored the downgrade and retained its full initial rate.
-    if (!stillCapped(track) && (cleared || (track.getSettings?.()?.frameRate ?? 0) > 1)) {
+    if (!stillCapped(track) && (cleared || aboveBackgroundRate(track))) {
       c.requested = mode
-      c.fixedRate = !cleared
+      if (!cleared) c.backgroundCapUnsupported = true
       c.promotionFailed = false
     } else c.promotionFailed = true
   })
@@ -189,15 +203,17 @@ function dispose(c: Capture): void {
 async function open(gen: number, retry?: { source: Capture; authorized: () => boolean }): Promise<Capture | null> {
   // Some drivers fix their ceiling at acquisition. Cap only the live track,
   // never the user's source selection. A recovery picker gets exactly one try.
-  let requested = interactiveMode()
-  const getDisplay = (audio: boolean) => navigator.mediaDevices.getDisplayMedia({ video: constraints(requested), audio })
+  let requested = selectedMode
+  let audio = retry?.source.audio ?? true
+  const getDisplay = () => navigator.mediaDevices.getDisplayMedia({ video: constraints(requested), audio })
   let stream: MediaStream
   try {
-    stream = await getDisplay(true)
+    stream = await getDisplay()
   } catch (err) {
     if (gen !== generation || retry || (err instanceof Error && ['NotAllowedError', 'AbortError'].includes(err.name))) return null
-    requested = interactiveMode()
-    try { stream = await getDisplay(false) } catch { return null }
+    requested = selectedMode
+    audio = false
+    try { stream = await getDisplay() } catch { return null }
   }
   const [track] = stream.getVideoTracks()
   if (gen !== generation || !track || (retry && (retry.source !== capture || !retry.authorized() ||
@@ -210,7 +226,7 @@ async function open(gen: number, retry?: { source: Capture; authorized: () => bo
   el.muted = true
   el.srcObject = stream
   void el.play().catch(() => {})
-  const c: Capture = { video: el, stream, canvas: document.createElement('canvas'), requested, updating: Promise.resolve() }
+  const c: Capture = { video: el, stream, canvas: document.createElement('canvas'), audio, requested, updating: Promise.resolve() }
   capture = c
   if (retry) dispose(retry.source)
   track.addEventListener('ended', () => {

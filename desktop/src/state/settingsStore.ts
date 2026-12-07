@@ -1,4 +1,13 @@
 import { create } from 'zustand'
+import {
+  DEFAULT_VOICE_SETTINGS,
+  VOICE_SETTINGS_KEY,
+  normalizeCustomVoice,
+  normalizeVoiceSettings,
+  type CustomVoiceSlot,
+  type StoredVoiceSettings,
+  type VoiceSelection,
+} from '../services/voiceChoice'
 
 export interface SettingsState {
   setupCompleted: boolean
@@ -20,9 +29,12 @@ export interface SettingsState {
   }
 
   showWork: boolean
+  voice: StoredVoiceSettings
 
   setPermissions: (p: Partial<SettingsState['permissions']>) => void
   setShowWork: (on: boolean) => void
+  setVoiceSelection: (selection: VoiceSelection) => void
+  setCustomVoice: (slot: CustomVoiceSlot | null, activate?: boolean) => void
   setSetupCompleted: (completed: boolean) => void
   resetConfiguration: () => void
 }
@@ -51,6 +63,29 @@ const loadSetupCompleted = (): boolean => {
     // not in Electron — fall through
   }
   return safe('senti:setupCompleted', false)
+}
+
+export const loadVoiceSettings = (): StoredVoiceSettings => {
+  try {
+    const fromMain = window.senti?.voiceSettingsAtBoot
+    if (fromMain && typeof fromMain === 'object') {
+      const normalized = normalizeVoiceSettings(fromMain)
+      persist(VOICE_SETTINGS_KEY, normalized)
+      return normalized
+    }
+  } catch {
+    // not in Electron — fall through
+  }
+  return normalizeVoiceSettings(safe<unknown>(VOICE_SETTINGS_KEY, DEFAULT_VOICE_SETTINGS))
+}
+
+const persistVoiceSettings = (next: StoredVoiceSettings) => {
+  persist(VOICE_SETTINGS_KEY, next)
+  try {
+    void window.senti?.persistVoiceSettings?.(next)
+  } catch {
+    // not in Electron — localStorage still holds it
+  }
 }
 
 const PERMISSIONS_KEY = 'senti:permissions'
@@ -108,10 +143,38 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   setupCompleted: loadSetupCompleted(),
   showWork: safe<boolean>('senti:showWork', true),
+  voice: loadVoiceSettings(),
 
   setShowWork: (on) => {
     persist('senti:showWork', on)
     set({ showWork: on })
+  },
+
+  setVoiceSelection: (selection) => {
+    const next = normalizeVoiceSettings({
+      selection,
+      customVoice: get().voice.customVoice,
+    })
+    persistVoiceSettings(next)
+    set({ voice: next })
+  },
+
+  setCustomVoice: (slot, activate = true) => {
+    const normalizedSlot = slot ? normalizeCustomVoice(slot) : null
+    const currentSel = get().voice.selection
+    let nextSelection: VoiceSelection
+    if (normalizedSlot) {
+      nextSelection = activate ? { kind: 'custom' } : currentSel
+    } else {
+      // Removing the custom slot while it is active falls back to Automatic.
+      nextSelection = currentSel.kind === 'custom' ? { kind: 'auto' } : currentSel
+    }
+    const next: StoredVoiceSettings = {
+      selection: nextSelection,
+      customVoice: normalizedSlot,
+    }
+    persistVoiceSettings(next)
+    set({ voice: next })
   },
 
   setPermissions: (p) => {

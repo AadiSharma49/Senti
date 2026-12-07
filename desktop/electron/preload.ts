@@ -55,6 +55,18 @@ contextBridge.exposeInMainWorld('senti', {
   })(),
   persistSetupCompleted: (done: boolean) => ipcRenderer.invoke('senti:set-setup', done),
 
+  // Assistant voice settings, persisted to a FILE in main so they survive restarts
+  // even when packaged builds bind a new ephemeral localhost port.
+  voiceSettingsAtBoot: (() => {
+    try {
+      return ipcRenderer.sendSync('senti:get-voice-settings') ?? null
+    } catch {
+      return null
+    }
+  })(),
+  persistVoiceSettings: (settings: unknown) =>
+    ipcRenderer.invoke('senti:set-voice-settings', settings) as Promise<boolean>,
+
   // Configured backend server, owned by main so outbound authenticated calls
   // are pinned there rather than trusting a renderer-supplied baseUrl.
   serverAtBoot: (() => {

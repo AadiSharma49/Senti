@@ -3,6 +3,7 @@ import { getPerformanceProfile, type PerformanceProfile } from './services/perfo
 import SetupWizard from './components/onboarding/SetupWizard'
 import WakeHud from './components/assistant/WakeHud'
 import ScreenShareIndicator from './components/assistant/ScreenShareIndicator'
+import VoiceFallbackNotice from './components/assistant/VoiceFallbackNotice'
 import ControlledBanner from './components/remote/ControlledBanner'
 import SettingsPanel from './components/common/SettingsPanel'
 import { useSettingsStore } from './state/settingsStore'
@@ -18,6 +19,7 @@ import { startFileHost, stopFileHost } from './services/fileHost'
 import { startScreenContext, stopScreenContext } from './services/screenContext'
 import { AudioCapture } from './services/audioCapture'
 import { shouldPromptForMic } from './services/micChoice'
+import { deviceLang, verifySavedVoice } from './services/greetingService'
 
 function App() {
   const settings = useSettingsStore((s) => s)
@@ -59,9 +61,10 @@ function App() {
     return () => off?.()
   }, [])
 
-  // Greet once, when Senti comes online.
+  // Greet once, when Senti comes online, and verify the saved voice is still available.
   useEffect(() => {
     if (!signedIn) return
+    void verifySavedVoice(deviceLang())
     void useGreetingStore.getState().greet()
     return () => useGreetingStore.getState().reset()
   }, [signedIn])
@@ -152,6 +155,7 @@ function App() {
     <div className="relative h-full w-full overflow-hidden">
       {!settingsOpen && <WakeHud staticIdle={profile?.lowResource ?? true} />}
       <ScreenShareIndicator />
+      <VoiceFallbackNotice />
       <ControlledBanner />
       <SettingsPanel lowResource={profile?.lowResource} />
     </div>

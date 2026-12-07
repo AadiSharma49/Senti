@@ -319,9 +319,9 @@ function memoryContext(memories: string[]): string {
   )
 }
 
-function screenContextPrompt(ctx: unknown): string {
+function screenContextPrompt(ctx: unknown, screenQuestion = false): string {
   if (!ctx || typeof ctx !== 'object') return ''
-  const c = ctx as { summary?: string; apps?: string[]; activity?: string; label?: string }
+  const c = ctx as { summary?: string; apps?: string[]; activity?: string; label?: string; capturedAt?: string }
   // Cap every field: this is a summary, not a data dump, and it goes straight
   // into the prompt. An unbounded `summary` was a token-bill / injection surface.
   const summary = typeof c.summary === 'string' ? c.summary.slice(0, 1200) : ''
@@ -330,21 +330,29 @@ function screenContextPrompt(ctx: unknown): string {
     : []
   const activity = typeof c.activity === 'string' ? c.activity.slice(0, 200) : ''
   const label = typeof c.label === 'string' ? c.label.slice(0, 100) : ''
+  const capturedAt = typeof c.capturedAt === 'string' ? c.capturedAt.slice(0, 40) : ''
 
   if (!summary && !apps.length) return ''
 
   const appList = apps.length ? `\nApps open: ${apps.join(', ')}` : ''
   const activityLine = activity ? `\nActivity: ${activity}` : ''
   const labelLine = label ? `\nCurrent view: ${label}` : ''
+  const capturedLine = capturedAt ? `\nCaptured at: ${capturedAt}` : ''
 
-  return (
+  const base =
     '\n\nWHAT SENTI SEES ON SCREEN RIGHT NOW (this is live, from seconds ago — use it ' +
     'as if you are looking over their shoulder):\n' +
-    `${summary || '(no description)'}${appList}${activityLine}${labelLine}` +
+    `${summary || '(no description)'}${appList}${activityLine}${labelLine}${capturedLine}` +
     '\nUse what you see. If they are coding, comment on their code. If they are playing a ' +
     'game, say what you notice. If they are stuck on something, help with what is actually ' +
     'on screen. Never say you can\'t see the screen — you can, this is live context. ' +
     'If the context is old or the screen is blank, just say what you see and ask what they need.'
+
+  if (!screenQuestion) return base
+  return (
+    base +
+    '\nEXPLICIT ON-SCREEN QUESTION: The user specifically asked about what is on their screen right now. ' +
+    'Ground your reply directly in the live screen context above — refer to the visible apps, view, and details rather than giving a generic chat answer.'
   )
 }
 
@@ -393,10 +401,11 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response
   const { device } = auth
 
-  let body: { messages?: ChatMsg[]; language?: unknown; system?: string; memories?: unknown; screenContext?: unknown; codeBridgeVersion?: unknown }
+  let body: { messages?: ChatMsg[]; language?: unknown; system?: string; memories?: unknown; screenContext?: unknown; screenQuestion?: unknown; codeBridgeVersion?: unknown; tts?: unknown }
   const read = await readJson(req, MAX_BODY)
   if (!read.ok) return read.response
   body = (read.body && typeof read.body === 'object' ? read.body : {}) as typeof body
+  const wantTts = body.tts !== false
 
   // Keep only the last ~12 turns to bound the prompt, and drop empties. Also
   // cap each turn: an unbounded message is a way to burn tokens on our bill.
@@ -440,10 +449,18 @@ export async function POST(req: Request) {
   // Live screen context from the background watcher — tells the LLM what the
   // user is doing RIGHT NOW so it can help without being asked.
   const screenCtx = body.screenContext
+  const screenQuestion = body.screenQuestion === true
+  const screenBlock = screenContextPrompt(screenCtx, screenQuestion)
+  if (screenQuestion && !screenBlock) {
+    return NextResponse.json(
+      { error: 'Screen context is required for an on-screen question' },
+      { status: 400, headers: NO_STORE }
+    )
+  }
   const devicesBlock = await deviceContext(device)
 
   const result = await llmChatRich({
-    system: persona(name, language) + systemContext(system) + memoryContext(memories) + devicesBlock + screenContextPrompt(screenCtx) +
+    system: persona(name, language) + systemContext(system) + memoryContext(memories) + devicesBlock + screenBlock +
       (supportsEditor ? '\nFor explicit editor/workspace requests, use the corresponding VS Code tool, not open_app, OS file search, a screenshot, or web search. Never claim an editor result yourself. If the complete write will not fit, ask for a smaller change.' : ''),
     messages,
     search: true,
@@ -516,7 +533,7 @@ export async function POST(req: Request) {
     const spoken =
       answer ||
       "I can't reach the web right now, so I'd only be guessing — and I'd rather not."
-    const audio = await generateSpeech(spoken)
+    const audio = wantTts ? await generateSpeech(spoken) : null
     return NextResponse.json({ reply: spoken, audio, action: null }, { headers: NO_STORE })
   }
 
@@ -590,7 +607,7 @@ export async function POST(req: Request) {
         : "I'm here — what do you need?"
   }
 
-  const audio = await generateSpeech(reply)
+  const audio = wantTts ? await generateSpeech(reply) : null
 
   return NextResponse.json({ reply, audio, action }, { headers: NO_STORE })
 }

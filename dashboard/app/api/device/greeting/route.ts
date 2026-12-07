@@ -22,11 +22,14 @@ export async function GET(req: Request) {
 
   const user = await prisma.user.findUnique({ where: { id: device.userId } })
   const name = user?.name || user?.email?.split('@')[0] || null
-  const language = languageTag(new URL(req.url).searchParams.get('lang'))
+  const url = new URL(req.url)
+  const language = languageTag(url.searchParams.get('lang'))
+  const ttsParam = url.searchParams.get('tts')
+  const wantTts = ttsParam !== '0' && ttsParam !== 'false'
 
   const greeting = await generateGreeting({ name, deviceName: device.name, language })
-  // Human voice (ElevenLabs) if configured; null → desktop uses browser TTS.
-  const audio = await generateSpeech(greeting)
+  // Human voice (ElevenLabs) if configured and requested; null → desktop uses its chosen system voice.
+  const audio = wantTts ? await generateSpeech(greeting) : null
 
   return NextResponse.json({ greeting, audio }, { headers: NO_STORE })
 }

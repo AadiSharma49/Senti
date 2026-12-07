@@ -95,7 +95,7 @@ it('reconciles a pending context grant, and serializes an in-flight downgrade be
   expect(apply).toHaveBeenLastCalledWith(videoAt(60))
 
   let finish!: () => void
-  apply.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  apply.mockImplementationOnce(() => new Promise(resolve => { finish = () => { track.fps = 1; resolve() } }))
   share.releaseRemoteScreen()
   await vi.advanceTimersByTimeAsync(0)
   expect(apply).toHaveBeenLastCalledWith(videoAt(1))
@@ -206,36 +206,85 @@ it('keeps an interactive share when a quality change is rejected', async () => {
   expect(display).toHaveBeenCalledTimes(1)
 })
 
-it.each(['reject', 'ignore'] as const)('preserves the selected source and preset on a fixed-at-open driver (%s)', async behavior => {
-  const apply = vi.spyOn(track, 'applyConstraints')
-  if (behavior === 'reject') apply.mockRejectedValue(new Error('fixed at open'))
-  else apply.mockResolvedValue(undefined)
-  await share.setQuality('sharp')
+it('does not retry a viewer’s rejected sharp preset on manual-share context stills', async () => {
+  const apply = vi.spyOn(track, 'applyConstraints').mockRejectedValue(new Error('fixed at open'))
+  expect(await share.startScreenShare()).toBe(true)
   share.setContextCapture(true)
   expect(await share.contextStill()).toBe('jpeg')
-  expect(apply).toHaveBeenCalledWith(videoAt(1))
   expect(await share.getScreenStream()).toBe(stream)
-  expect(await share.startScreenShare()).toBe(true)
-  expect(track.getSettings().frameRate).toBe(60)
+  await share.setQuality('sharp')
+  expect(apply).toHaveBeenCalledWith(videoAt(60))
+  share.releaseRemoteScreen()
+
+  expect(await share.contextStill()).toBe('jpeg')
+  expect(await share.contextStill()).toBe('jpeg')
+  await share.setQuality('sharp') // re-announcing the same selection isn't a retry
+  expect(apply).toHaveBeenCalledTimes(1)
+  expect(track.fps).toBe(30)
+  expect(display).toHaveBeenCalledTimes(1)
+
+  await share.setQuality('balanced') // already the track’s opening mode
+  await share.setQuality('sharp')
+  expect(apply).toHaveBeenNthCalledWith(2, videoAt(60))
+  expect(await share.contextStill()).toBe('jpeg')
+  expect(apply).toHaveBeenCalledTimes(2)
+})
+
+it('still attempts promotion when a real background cap follows a rejected quality change', async () => {
+  expect(await share.getScreenStream()).toBe(stream)
+  share.setContextCapture(true)
+  const apply = vi.spyOn(track, 'applyConstraints').mockRejectedValueOnce(new Error('unsupported sharp preset'))
+  await share.setQuality('sharp')
+  share.releaseRemoteScreen()
+  expect(await share.contextStill()).toBe('jpeg')
+  expect(track.fps).toBe(1)
+
+  apply.mockRejectedValue(new Error('locked at 1 fps'))
+  expect(await share.getScreenStream()).toBeNull()
+  expect(apply).toHaveBeenNthCalledWith(3, videoAt(60))
+  expect(apply).toHaveBeenNthCalledWith(4) // also tried clearing the cap
+  expect(await share.contextStill()).toBe('jpeg')
   expect(display).toHaveBeenCalledTimes(1)
 })
 
-async function lockContextSource(): Promise<void> {
+it.each(['reject', 'ignore', 'echo'] as const)('keeps sampling without renegotiating a fixed-at-open source (%s)', async behavior => {
+  const apply = vi.spyOn(track, 'applyConstraints')
+  if (behavior === 'reject') apply.mockRejectedValue(new Error('fixed at open'))
+  else apply.mockResolvedValue(undefined)
+  if (behavior === 'echo') vi.spyOn(track, 'getConstraints').mockImplementation(() => apply.mock.lastCall?.[0] ?? {})
+  await share.setQuality('sharp')
+  share.setContextCapture(true)
+  expect(await share.contextStill()).toBe('jpeg')
+  expect(await share.contextStill()).toBe('jpeg')
+  expect(apply).toHaveBeenCalledWith(videoAt(1))
+  expect(track.getSettings().frameRate).toBe(60)
+  expect(await share.getScreenStream()).toBe(stream)
+  share.releaseRemoteScreen()
+  expect(await share.contextStill()).toBe('jpeg')
+  expect(await share.startScreenShare()).toBe(true)
+  expect(apply).toHaveBeenCalledTimes(1) // neither another cap nor a spurious promotion
+  expect(display).toHaveBeenCalledTimes(1)
+})
+
+async function lockContextSource(initialCalls = 1): Promise<void> {
   share.setContextCapture(true)
   expect(await share.contextStill()).toBe('jpeg')
   expect(track.fps).toBe(1)
   vi.spyOn(track, 'applyConstraints').mockRejectedValue(new Error('rate locked after downgrade'))
   expect(await share.getScreenStream()).toBeNull()
   expect(await share.contextStill()).toBe('jpeg')
-  expect(display).toHaveBeenCalledTimes(1) // no background picker, even after failed promotion
+  expect(display).toHaveBeenCalledTimes(initialCalls) // no background picker, even after failed promotion
 }
 
-it('retains the original on denial, then installs one fresh authorized interactive grant', async () => {
-  await lockContextSource()
+it.each([true, false])('retains the original on denial and recovers with its successful audio flag (%s)', async audio => {
+  if (!audio) display.mockRejectedValueOnce(new DOMException('Audio unsupported', 'NotSupportedError'))
+  const initialCalls = audio ? 1 : 2
+  await lockContextSource(initialCalls)
+  expect(display).toHaveBeenLastCalledWith({ video: videoAt(30), audio })
   const ended = track.addEventListener.mock.calls[0][1]
   display.mockRejectedValueOnce(new DOMException('Picker canceled', 'NotAllowedError'))
   expect(await share.startScreenShare()).toBe(false)
-  expect(display).toHaveBeenCalledTimes(2) // denial is not retried without audio
+  expect(display).toHaveBeenCalledTimes(initialCalls + 1) // never retry a denial
   expect(track.stop).not.toHaveBeenCalled()
   expect(await share.contextStill()).toBe('jpeg')
 
@@ -245,8 +294,8 @@ it('retains the original on denial, then installs one fresh authorized interacti
   const [rtc, manual] = await Promise.all([share.getScreenStream(), share.startScreenShare()])
   expect(rtc).toBe(fresh)
   expect(manual).toBe(true)
-  expect(display).toHaveBeenLastCalledWith({ video: videoAt(30), audio: true })
-  expect(display).toHaveBeenCalledTimes(3)
+  expect(display).toHaveBeenLastCalledWith({ video: videoAt(30), audio })
+  expect(display).toHaveBeenCalledTimes(initialCalls + 2)
   expect(track.stop).toHaveBeenCalledOnce()
   ended() // stale OS event cannot end the newly authorized session
   expect(freshTrack.stop).not.toHaveBeenCalled()

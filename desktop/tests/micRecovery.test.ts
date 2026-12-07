@@ -229,6 +229,24 @@ it.each([1, 18])('hotkey drops %i pre-press PCM frames but keeps every post-pres
   reply({ text: 'Late answer.', audio: null })
 })
 
+it.each([1, 18])('dismiss discards %i buffered speech frames and listens for a fresh wake', async frames => {
+  await wake().start()
+  wake().engage()
+  transcribe.mockResolvedValue('hey Senti, send this stale question')
+  feed(-0.5, frames)
+  wake().dismiss()
+  if (frames > 1) feed(0, 25) // finish any pre-dismiss utterance; no new speech
+  await vi.advanceTimersByTimeAsync(0)
+  expect(transcribe).not.toHaveBeenCalled()
+  expect(ask).not.toHaveBeenCalled()
+  expect(wake()).toMatchObject({ hidden: true, talking: false })
+
+  await hear('hey Senti, answer this fresh question')
+  expect(transcribe.mock.calls[0][0].samples.includes(-0.5)).toBe(false)
+  expect(wake()).toMatchObject({ hidden: false, talking: true })
+  expect(ask.mock.calls[0][0]).toEqual([{ role: 'user', content: 'answer this fresh question' }])
+})
+
 it.each(['failure', 'timeout'])('a passive inventory %s does not interrupt a healthy microphone', async failure => {
   await wake().start()
   const mic = latest()

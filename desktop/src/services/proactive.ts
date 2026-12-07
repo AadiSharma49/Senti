@@ -1,7 +1,7 @@
 import { askSenti, type ChatTurn } from './assistantService'
 import { getSystemSnapshot, describeSystem } from './systemInfo'
 import { say, deviceLang } from './greetingService'
-import { useWakeStore } from '../state/wakeStore'
+import { useWakeStore, type WakeStore } from '../state/wakeStore'
 import { useSettingsStore } from '../state/settingsStore'
 import { reflect } from './reflection'
 import { noteVisit, noteDwell, looksStuck, type Attention } from './stuckSignal'
@@ -43,9 +43,11 @@ interface Focus {
   since: number
 }
 
+// Each tick guards its speech start, follow-up, and delayed HUD hide.
+interface Tick { speech?: string; hudShown?: boolean }
+let active: Tick | null = null
 let timer: number | null = null
-let running = false
-let busy = false
+let unsubscribeWake: (() => void) | undefined
 let startedAt = 0
 let lastSpokeAt = 0
 let current: Focus | null = null
@@ -69,19 +71,44 @@ function keyOf(f: Focus): string {
 }
 
 
+function ownsWake(owner: Tick, wake: WakeStore): boolean {
+  return !wake.hidden && !wake.talking && (owner.speech !== undefined
+    ? wake.state === 'speaking' && wake.detail === owner.speech
+    : wake.state === 'listening' || wake.state === 'off')
+}
+
+function mayContinue(owner: Tick): boolean {
+  return active === owner && useSettingsStore.getState().permissions.proactive && ownsWake(owner, useWakeStore.getState())
+}
+
+function rest(wake: WakeStore): void {
+  useWakeStore.setState({ state: wake.enabled && wake.micNotice?.kind !== 'paused' ? 'listening' : 'off', detail: '' })
+}
+
+function release(owner: Tick): void {
+  if (active !== owner) return
+  // Invalidate the continuation, not global audio: another speaker may already own it.
+  active = null
+  const wake = useWakeStore.getState()
+  if (!ownsWake(owner, wake)) return
+  if (owner.hudShown) void window.senti?.hudHide?.()
+  if (owner.speech !== undefined) rest(wake)
+}
+
 async function tick(): Promise<void> {
-  if (busy || !running) return
-  busy = true
+  if (timer === null || active) return
+  const owner: Tick = {}
+  active = owner
   try {
     const now = Date.now()
-    if (now - startedAt < WARMUP_MS) return
+    if (now - startedAt < WARMUP_MS || !mayContinue(owner)) return
 
     // Reflect on the journal now and then — this is Senti forming its own
     // sense of you rather than waiting to be told things.
     void reflect().catch(() => {})
 
     const win = await window.senti?.activeWindow?.()
-    if (!win || isBoring(win)) return
+    if (!mayContinue(owner) || !win || isBoring(win)) return
 
     // Every tick you stay put is time spent on that app; fold it in.
     if (current && current.title === win.title && current.process === win.process) {
@@ -99,10 +126,6 @@ async function tick(): Promise<void> {
     }
 
     if (now - lastSpokeAt < COOLDOWN_MS) return
-    // Don't talk over an actual conversation.
-    const state = useWakeStore.getState().state
-    if (state !== 'listening' && state !== 'off') return
-    if (useWakeStore.getState().talking) return
 
     const key = keyOf(current)
     if (mentioned.has(key)) return
@@ -118,17 +141,18 @@ async function tick(): Promise<void> {
     mentioned.add(key)
     if (mentioned.size > 200) mentioned.clear()
     lastSpokeAt = now
-    await speakAbout(current, dwell, stuck)
+    await speakAbout(owner, current, dwell, stuck)
   } catch {
     // Never let an unprompted remark break anything.
   } finally {
-    busy = false
+    release(owner)
   }
 }
 
-async function speakAbout(focus: Focus, dwellMs: number, stuck: boolean): Promise<void> {
+async function speakAbout(owner: Tick, focus: Focus, dwellMs: number, stuck: boolean): Promise<void> {
   const lang = deviceLang()
   const snap = await getSystemSnapshot()
+  if (!mayContinue(owner)) return
   const minutes = Math.round(dwellMs / 60_000)
 
   // When it looks like you're stuck, offer something concrete. Phrased as a
@@ -151,34 +175,41 @@ async function speakAbout(focus: Focus, dwellMs: number, stuck: boolean): Promis
   const reply = await askSenti(turns, lang, snap ? describeSystem(snap) : null)
   // Unprompted means unprompted: never let it trigger an action.
   const text = reply.text?.trim()
-  if (!text) return
+  if (!text || !mayContinue(owner)) return
 
+  owner.speech = text
   useWakeStore.setState({ state: 'speaking', detail: text })
+  if (!mayContinue(owner)) return
+  owner.hudShown = true
   try {
     void window.senti?.hudShow?.()
   } catch {
     // no bridge outside Electron
   }
+  if (!mayContinue(owner)) return
   await say({ text, audio: reply.audio }, lang)
+  if (!mayContinue(owner)) return
+  owner.speech = undefined
 
   // Having just ASKED you something, Senti has to be ready for the answer.
   // Making you say "hey Senti" first to reply to its own question is exactly
   // the kind of seam that makes an assistant feel like software.
   if (stuck) {
     useWakeStore.getState().engage()
-    return
+    if (active !== owner) return // the conversation took over the HUD
   }
 
-  useWakeStore.setState({ state: 'listening', detail: '' })
-  window.setTimeout(() => {
-    if (useWakeStore.getState().state === 'listening') void window.senti?.hudHide?.()
-  }, 1200)
+  rest(useWakeStore.getState())
+  await new Promise(resolve => window.setTimeout(resolve, 1200))
 }
 
 export function startProactive(): void {
-  if (running) return
-  if (!useSettingsStore.getState().permissions.proactive) return
-  running = true
+  if (timer !== null || !useSettingsStore.getState().permissions.proactive) return
+  // A dismiss/restore (or a whole conversation) can happen within one await.
+  // Revoke ownership at the transition, even if wake looks idle again later.
+  unsubscribeWake = useWakeStore.subscribe(wake => {
+    if (active && !ownsWake(active, wake)) release(active)
+  })
   startedAt = Date.now()
   lastSpokeAt = 0
   current = null
@@ -188,7 +219,9 @@ export function startProactive(): void {
 }
 
 export function stopProactive(): void {
-  running = false
+  unsubscribeWake?.()
+  unsubscribeWake = undefined
+  if (active) release(active)
   if (timer !== null) {
     clearInterval(timer)
     timer = null

@@ -21,6 +21,8 @@ import RemoteControlWindow from '../remote/RemoteControlWindow'
 import RemoteFiles from '../remote/RemoteFiles'
 import CodeBridgeSettings from './CodeBridgeSettings'
 import ScreenContextHistory from './ScreenContextHistory'
+import ScreenContextPanel from './ScreenContextPanel'
+import VoiceSettings from './VoiceSettings'
 
 /**
  * Control Center — local permissions, microphone & language diagnostics,
@@ -76,27 +78,29 @@ export default function SettingsPanel({ lowResource = false }: { lowResource?: b
   // Microphone choice. Windows' default input is frequently the wrong device,
   // and that — not the wake word — is usually why Sentinel "can't hear you".
   const [lang, setLangState] = useState(savedLang())
-  const [micInventory, setMicInventory] = useState<MicInventory>({ inputs: [], windowsDefault: null })
+  const [micInventory, setMicInventory] = useState<MicInventory>({ inputs: [], windowsDefault: null, unavailable: true })
   const [savedMic, setSavedMic] = useState(AudioCapture.savedMic())
   useEffect(() => {
     if (!open) return
-    let alive = true
+    let generation = 0
     const refresh = async () => {
+      const request = ++generation
       const inv = await AudioCapture.inventory()
-      if (!alive) return
-      setMicInventory(inv)
+      if (request !== generation) return
+      // Cached options stay selectable, but only a successful listing can confirm absence.
+      setMicInventory((cached) => inv.unavailable ? { ...cached, unavailable: true } : inv)
       setSavedMic(AudioCapture.savedMic())
     }
     void refresh()
     const md = navigator.mediaDevices
     md?.addEventListener?.('devicechange', refresh)
     return () => {
-      alive = false
+      generation++
       md?.removeEventListener?.('devicechange', refresh)
     }
   }, [open])
   const micId = savedMic.id === 'default' ? '' : savedMic.id
-  const micMissing = !!micId && micId !== 'communications' && !micInventory.inputs.some((m) => m.id === micId)
+  const savedMicUnlisted = !!micId && micId !== 'communications' && !micInventory.inputs.some((m) => m.id === micId)
 
   const changeMic = async (id: string) => {
     AudioCapture.chooseMic(id, micInventory.inputs.find((m) => m.id === id)?.label ?? '')
@@ -392,6 +396,8 @@ export default function SettingsPanel({ lowResource = false }: { lowResource?: b
           </motion.section>
         )}
 
+        <ScreenContextPanel />
+
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <h4 className="section-title">What Sentinel can do</h4>
           <p className="section-sub mb-3">
@@ -470,8 +476,10 @@ export default function SettingsPanel({ lowResource = false }: { lowResource?: b
                       >
                         <option value="">{defaultOptionLabel(micInventory)}</option>
                         {micId === 'communications' && <option value="communications">Windows communications device</option>}
-                        {micMissing && (
-                          <option value={micId}>{savedMic.label || 'Your chosen microphone'} — not connected</option>
+                        {savedMicUnlisted && (
+                          <option value={micId}>
+                            {savedMic.label || 'Your chosen microphone'} — {micInventory.unavailable ? 'availability unknown' : 'not connected'}
+                          </option>
                         )}
                         {micInventory.inputs.map((m) => (
                           <option key={m.id} value={m.id}>
@@ -577,6 +585,8 @@ export default function SettingsPanel({ lowResource = false }: { lowResource?: b
             ))}
           </div>
         </motion.section>
+
+        <VoiceSettings language={lang || undefined} />
 
         <CodeBridgeSettings />
 
