@@ -1,4 +1,5 @@
 import { api } from './api'
+import { getPerformanceProfile, NORMAL_PROFILE } from './performanceProfile'
 import { contextStill, setContextCapture } from './screenShare'
 import { useSettingsStore } from '../state/settingsStore'
 import { useScreenContextStore, type ScreenContext } from '../state/screenContextStore'
@@ -10,10 +11,10 @@ const VISION_CONTEXT_PATH = '/api/device/vision'
  *
  * Disabled by default (`permissions.watchScreen === false`). When the user
  * explicitly enables it in Settings alongside `seeScreen`, Sentinel samples a
- * downscaled still every 3 seconds while the screen is changing and shows the
- * red capture badge the entire time.
+ * downscaled still at the startup profile's cadence and sends changed frames
+ * for analysis. The red capture badge stays visible the entire time.
  */
-export const WATCH_INTERVAL_MS = 3000
+export const WATCH_INTERVAL_MS = NORMAL_PROFILE.screenSampleMs
 
 const MIN_CHANGE_RATIO = 0.03
 const MAX_ERRORS_BEFORE_PAUSE = 5
@@ -49,10 +50,10 @@ function clearScheduledTimer(): void {
   }
 }
 
-export function backoffDelay(errors: number): number {
-  if (errors <= 0) return WATCH_INTERVAL_MS
+export function backoffDelay(errors: number, intervalMs = WATCH_INTERVAL_MS): number {
+  if (errors <= 0) return intervalMs
   if (errors >= MAX_ERRORS_BEFORE_PAUSE) return MAX_BACKOFF_MS
-  return Math.min(MAX_BACKOFF_MS, WATCH_INTERVAL_MS * 2 ** errors)
+  return Math.min(MAX_BACKOFF_MS, intervalMs * 2 ** errors)
 }
 
 /**
@@ -62,35 +63,26 @@ export function backoffDelay(errors: number): number {
 export function startScreenContext(): void {
   if (running) return
   running = true
-  consecutiveErrors = 0
-  lastDataUrl = null
-  const gen = ++generation
-
-  let enabled = isAllowed()
-  setContextCapture(enabled)
-  if (enabled) {
-    useScreenContextStore.getState().startWatching()
-    schedule(gen, WATCH_INTERVAL_MS)
-  } else {
-    useScreenContextStore.getState().reset()
-  }
-
-  unsubscribe = useSettingsStore.subscribe(() => {
+  let enabled: boolean | undefined
+  const syncPermissions = () => {
     const nextAllowed = isAllowed()
     if (enabled === nextAllowed) return
     enabled = nextAllowed
+    // Invalidate pending profile reads and observations, including off/on flips.
+    const gen = ++generation
+    consecutiveErrors = 0
+    lastDataUrl = null
     setContextCapture(enabled)
     if (enabled) {
-      consecutiveErrors = 0
-      lastDataUrl = null
       useScreenContextStore.getState().startWatching()
-      schedule(gen, WATCH_INTERVAL_MS)
+      void getPerformanceProfile().then(({ screenSampleMs }) => schedule(gen, screenSampleMs))
     } else {
       clearScheduledTimer()
-      lastDataUrl = null
       useScreenContextStore.getState().reset()
     }
-  })
+  }
+  syncPermissions()
+  unsubscribe = useSettingsStore.subscribe(syncPermissions)
 }
 
 export function stopScreenContext(): void {
@@ -105,18 +97,18 @@ export function stopScreenContext(): void {
   useScreenContextStore.getState().reset()
 }
 
-function schedule(gen: number, delay: number): void {
+function schedule(gen: number, intervalMs: number, delay = intervalMs): void {
   if (gen !== generation || !running || !isAllowed()) return
   clearScheduledTimer()
   timer = window.setTimeout(() => {
     timer = null
-    void observe(gen)
+    void observe(gen, intervalMs)
   }, delay)
 }
 
-async function observe(gen: number): Promise<void> {
+async function observe(gen: number, intervalMs: number): Promise<void> {
   if (gen !== generation || !running || !isAllowed()) return
-  let next = WATCH_INTERVAL_MS
+  let next = intervalMs
   try {
     const dataUrl = await contextStill()
     if (gen !== generation || !running || !isAllowed()) return
@@ -150,13 +142,14 @@ async function observe(gen: number): Promise<void> {
       }
     } else {
       consecutiveErrors++
-      next = backoffDelay(consecutiveErrors)
+      next = backoffDelay(consecutiveErrors, intervalMs)
     }
   } catch {
+    if (gen !== generation) return
     consecutiveErrors++
-    next = backoffDelay(consecutiveErrors)
+    next = backoffDelay(consecutiveErrors, intervalMs)
   } finally {
-    schedule(gen, next)
+    schedule(gen, intervalMs, next)
   }
 }
 

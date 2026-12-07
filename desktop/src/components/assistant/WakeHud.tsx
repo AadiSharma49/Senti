@@ -45,7 +45,22 @@ function Ticks({ r, count, len, width, opacity }: { r: number; count: number; le
   )
 }
 
-export default function WakeHud() {
+export default function WakeHud({ staticIdle }: { staticIdle: boolean }) {
+  const notice = useWakeStore((s) => s.micNotice)
+  return (
+    <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center gap-1 px-1">
+      <WakeOrb staticIdle={staticIdle} compact={!!notice} />
+      {notice && (
+        <div role="status" className="max-w-full rounded-md bg-neutral-950/95 px-2 py-0.5 text-center text-[11px] leading-[14px] text-amber-100">
+          <strong>{notice.kind === 'fallback' ? 'Temporary mic' : 'Mic paused'}</strong>
+          {notice.kind === 'fallback' && <div className="line-clamp-2 break-words">{notice.label}</div>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function WakeOrb({ staticIdle, compact }: { staticIdle: boolean; compact: boolean }) {
   const state = useWakeStore((s) => s.state)
   const detail = useWakeStore((s) => s.detail)
   const active = state === 'heard' || state === 'working' || state === 'speaking'
@@ -60,14 +75,30 @@ export default function WakeHud() {
   // (so you can tell at a glance whether it can hear you).
   if (!active) {
     const listening = state === 'listening'
+    const idleClass = listening ? 'text-accent' : 'text-white/30'
+    const size = compact ? 76 : 112
+    if (staticIdle) {
+      // Plain SVG: no Framer Motion components, animation frames, or CSS loops at rest.
+      return (
+        <div className={idleClass}>
+          <svg width={size} height={size} viewBox="0 0 112 112">
+            <g fill="none" stroke="currentColor" strokeLinecap="round">
+              <circle cx="56" cy="56" r="44" strokeWidth="1.5" strokeDasharray="70 40" opacity="0.7" />
+              <circle cx="56" cy="56" r="30" strokeDasharray="30 30" opacity="0.45" />
+            </g>
+            <circle cx="56" cy="56" r="7" fill="currentColor" opacity={listening ? 0.9 : 0.5} />
+          </svg>
+        </div>
+      )
+    }
     return (
-      <div className={`pointer-events-none fixed inset-0 flex items-center justify-center ${listening ? 'text-accent' : 'text-white/30'}`}>
+      <div className={idleClass}>
         <motion.div
           className="relative"
           animate={{ y: [0, -4, 0] }}
           transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
         >
-          <svg width="112" height="112" viewBox="0 0 112 112" className="relative">
+          <svg width={size} height={size} viewBox="0 0 112 112" className="relative">
             <motion.circle
               cx="56" cy="56" r="44" fill="none" stroke="currentColor" strokeWidth="1.5"
               strokeLinecap="round" strokeDasharray="70 40" opacity="0.7"
@@ -95,7 +126,7 @@ export default function WakeHud() {
     <AnimatePresence>
       {active && (
         <motion.div
-          className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center"
+          className="flex max-w-full flex-col items-center justify-center"
           initial={{ opacity: 0, scale: 0.86 }}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.9 }}
@@ -107,7 +138,7 @@ export default function WakeHud() {
             animate={{ y: [0, -7, 0] }}
             transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
           >
-            <svg width="300" height="300" viewBox="0 0 300 300" className="relative text-accent">
+            <svg width={compact ? 260 : 300} height={compact ? 260 : 300} viewBox="0 0 300 300" className="relative text-accent">
               {/* Outer ring, turning slowly */}
               <motion.g
                 style={{ originX: '150px', originY: '150px' }}

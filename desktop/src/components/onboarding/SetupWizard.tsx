@@ -1,10 +1,25 @@
 import React, { useMemo, useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { motion, AnimatePresence, useIsPresent } from 'framer-motion'
 import { useSettingsStore } from '../../state/settingsStore'
 import AccountStep from './AccountStep'
 import MicPicker from '../common/MicPicker'
 import { useDeviceStore } from '../../state/deviceStore'
 import { AudioCapture } from '../../services/audioCapture'
+
+function MicrophoneStep({ confirmed, onChosen }: { confirmed: boolean; onChosen: (label: string) => void }) {
+  // AnimatePresence keeps exiting steps mounted; release audio as soon as we leave.
+  const isPresent = useIsPresent()
+  return (
+    <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -16 }} transition={{ duration: 0.35 }}>
+      <p className="text-sm text-secondary mb-4">
+        {confirmed
+          ? 'Keep your saved microphone, or choose an input below to test it.'
+          : 'Speak at your usual volume throughout the test so Sentinel can suggest a microphone. This test checks sound levels only on this PC. No audio is saved or uploaded.'}
+      </p>
+      {isPresent && <MicPicker onboarding onChosen={onChosen} />}
+    </motion.div>
+  )
+}
 
 export default function SetupWizard() {
   const setSetupCompleted = useSettingsStore((s) => s.setSetupCompleted)
@@ -43,7 +58,7 @@ export default function SetupWizard() {
 
   return (
     <motion.div className="relative w-full h-full flex items-center justify-center overflow-hidden">
-      <div className="glass-strong border border-white/10 z-10 w-full max-w-3xl p-8 md:p-12 rounded-[32px] backdrop-blur-xl text-white">
+      <div className="glass-strong border border-white/10 z-10 w-full max-w-3xl max-h-full overflow-y-auto p-8 md:p-12 rounded-[32px] backdrop-blur-xl text-white">
         <div className="flex flex-col gap-6">
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-4">
@@ -69,19 +84,14 @@ export default function SetupWizard() {
                 )}
 
                 {step === 1 && (
-                  <motion.div key="microphone" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -16 }} transition={{ duration: 0.35 }}>
-                    <p className="text-sm text-secondary mb-4">
-                      Which microphone should Sentinel listen on? Windows&apos; default is often a
-                      webcam or a headset you&apos;re not wearing. Pick one and say something to check
-                      it hears you.
-                    </p>
-                    <MicPicker
-                      onChosen={(label) => {
-                        setMicChoice(label)
-                        setStep(2)
-                      }}
-                    />
-                  </motion.div>
+                  <MicrophoneStep
+                    key="microphone"
+                    confirmed={micChoice !== null}
+                    onChosen={(label) => {
+                      setMicChoice(label)
+                      setStep(2)
+                    }}
+                  />
                 )}
 
                 {step === 2 && (
@@ -146,7 +156,7 @@ export default function SetupWizard() {
                     }}
                     className="rounded-2xl border border-white/10 px-4 py-2 text-sm text-white/70 hover:bg-white/5 transition"
                   >
-                    {micChoice === null ? 'Skip for now' : 'Next'}
+                    {micChoice === null ? 'Skip (use Windows default for now)' : 'Keep saved choice'}
                   </button>
                 )}
                 {step === 2 && (

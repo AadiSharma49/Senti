@@ -26,7 +26,7 @@ import ScreenContextHistory from './ScreenContextHistory'
  * Control Center — local permissions, microphone & language diagnostics,
  * memories, remote peer control, and server/account linking.
  */
-export default function SettingsPanel() {
+export default function SettingsPanel({ lowResource = false }: { lowResource?: boolean }) {
   const open = useUiStore((s) => s.settingsOpen)
   const close = useUiStore((s) => s.closeSettings)
 
@@ -355,6 +355,7 @@ export default function SettingsPanel() {
           <div>
             <div className="font-display text-lg font-semibold tracking-[0.14em] text-white">SENTINEL</div>
             <div className="text-[0.6rem] uppercase tracking-[0.3em] text-accent/80">Control Center</div>
+            {lowResource && <div className="text-xs text-secondary">Low-resource mode · slower background checks</div>}
           </div>
         </div>
         <button
@@ -404,7 +405,7 @@ export default function SettingsPanel() {
               { key: 'openApps', title: 'Open apps and websites', hint: '“Open Chrome”, “pull up YouTube”.' },
               { key: 'files', title: 'Open files and folders', hint: '“Open my downloads”, “find my resume”. Opens them — never edits or deletes.' },
               { key: 'seeScreen', title: 'Look at my screen when I ask', hint: '“Take a screenshot”, “help me with this”, “what does this error mean”. Captures one frame only when you ask.' },
-              { key: 'watchScreen', title: 'Watch my screen in the background', hint: 'Samples your screen every ~3 seconds when it changes so Sentinel already has context before you ask. Shows a red stop badge the whole time. Off by default.' },
+              { key: 'watchScreen', title: 'Watch my screen in the background', hint: 'Samples your screen for changes so Sentinel already has context before you ask. Shows a red stop badge the whole time. Off by default.' },
               { key: 'screenShare', title: 'Share screen to my devices', hint: 'Stream this PC live to your own phone/laptop. Shows a red badge while active.' },
               { key: 'clipboardSync', title: 'Sync clipboard between my devices', hint: 'Copy on this PC, paste on your laptop (and back). Text only — uploads everything you copy (including passwords) while enabled. Off by default.' },
               { key: 'remoteControl', title: 'Allow remote control of this PC', hint: 'Let another of your devices drive this mouse and keyboard. Needs a remote PIN below. A banner shows the whole time, and you can stop it instantly.' },

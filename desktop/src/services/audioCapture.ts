@@ -59,6 +59,19 @@ function openMic(deviceId: string): Promise<MediaStream> {
   })
 }
 
+const NO_FRAMES_MS = 5_000
+const SUSTAINED_MUTE_MS = 5_000
+// getUserMedia (and even AudioContext.resume) may remain pending indefinitely.
+// Bound the entire attempt, including inventory and any saved-device fallback.
+const OPEN_TIMEOUT_MS = 15_000
+// Recovery and the picker also enumerate without an enclosing stream-open timeout.
+const INVENTORY_TIMEOUT_MS = 3_000
+
+function permissionDenied(err: unknown): boolean {
+  const name = (err as { name?: string } | null)?.name
+  return name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError'
+}
+
 const DEFAULT_CONFIG: Required<AudioCaptureConfig> = {
   sampleRate: 44100,
   fftSize: 2048,        // processor buffer size: 2048 samples ≈ 46ms per frame at 44.1kHz
@@ -74,6 +87,8 @@ export class AudioCapture {
   /** Label of the chosen mic we couldn't open, while on the Windows default instead. */
   private fallbackFrom: string | null = null
 
+  private session: AbortController | null = null
+  private frameTimer: ReturnType<typeof setTimeout> | null = null
   private stream: MediaStream | null = null
   private systemStream: MediaStream | null = null
   private audioContext: AudioContext | null = null
@@ -83,6 +98,7 @@ export class AudioCapture {
   private frameCallbacks: Set<AudioFrameCallback> = new Set()
   private statusCallbacks: Set<AudioStatusCallback> = new Set()
   private deviceLostCallbacks: Set<() => void> = new Set()
+  private sourceMutedCallbacks = new Set<(muted: boolean) => void>()
 
   constructor(config?: AudioCaptureConfig) {
     this.config = { ...DEFAULT_CONFIG, ...config }
@@ -127,10 +143,17 @@ export class AudioCapture {
 
   /** What's plugged in, for the picker. Labels need permission to have been given. */
   static async inventory(): Promise<MicInventory> {
+    let timer!: ReturnType<typeof setTimeout>
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out listing microphones')), INVENTORY_TIMEOUT_MS)
+    })
     try {
-      return buildInventory(await navigator.mediaDevices.enumerateDevices())
+      const devices = await Promise.race([navigator.mediaDevices.enumerateDevices(), deadline])
+      return buildInventory(devices)
     } catch {
       return { inputs: [], windowsDefault: null }
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -143,15 +166,11 @@ export class AudioCapture {
 
   /** Request microphone permission without starting capture */
   async requestPermission(): Promise<boolean> {
+    if (this.isRecording()) return true
     try {
-      this.setState('requesting')
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      // Stop the test stream immediately - we only needed permission
-      stream.getTracks().forEach((t) => t.stop())
-      this.setState('idle')
+      await this.runOpening(async (signal) => { await this.acquireMic('', signal) }, 'idle')
       return true
-    } catch (err) {
-      this.handleError(err)
+    } catch {
       return false
     }
   }
@@ -160,8 +179,8 @@ export class AudioCapture {
    * Start capturing audio from the microphone.
    *
    * By default opens the user's saved choice, falling back to the Windows
-   * default ONLY when that device isn't connected — and recording that it did
-   * (see `getStatus().fallbackFrom`), so the UI can say so instead of
+   * default only if that device can't be opened (never on permission denial),
+   * and recording that it did (see `getStatus().fallbackFrom`), so the UI can say so instead of
    * listening to the wrong mic in silence.
    *
    * `{ deviceId }` opens exactly that device with no fallback ('' = Windows
@@ -171,50 +190,75 @@ export class AudioCapture {
   async start(opts?: { deviceId?: string }): Promise<void> {
     if (this.state === 'active') return
 
-    try {
-      this.setState('requesting')
-      this.fallbackFrom = null
+    await this.runOpening(async (signal) => {
+      const stream = opts?.deviceId !== undefined
+        ? await this.acquireMic(opts.deviceId, signal)
+        : await this.openSavedMic(signal)
+      signal.throwIfAborted()
+      const track = stream.getAudioTracks()[0]
+      if (!track) throw new Error('No microphone track available')
+      this.deviceLabel = track.label || null
 
-      if (opts?.deviceId !== undefined) {
-        this.stream = await openMic(opts.deviceId)
-      } else {
-        this.stream = await this.openSavedMic()
+      const lost = () => {
+        if (signal.aborted || this.state !== 'active') return
+        this.releaseResources() // invalidates BOTH loss signals before notifying anyone
+        this.handleError(new Error('Microphone stopped delivering audio'))
+        this.deviceLostCallbacks.forEach((cb) => {
+          try { cb() } catch { /* a broken subscriber must not block the others */ }
+        })
       }
-      const track = this.stream.getAudioTracks()[0]
-      this.deviceLabel = track?.label || null
-      // Unplugging the device ends the track — and without this, capture
-      // just goes silent forever. Tell whoever owns the capture so it can
-      // reopen on whatever is still connected.
-      if (track) {
-        track.onended = () => {
-          if (this.stream?.getAudioTracks()[0] !== track) return
-          this.deviceLostCallbacks.forEach((cb) => {
-            try {
-              cb()
-            } catch {
-              // a broken subscriber must not block the others
-            }
+      let lastFrameAt: number
+      let mutedSince: number | null = null
+      let reportedMuted = false
+      const checkTrack = () => {
+        if (signal.aborted) return
+        if (track.readyState === 'ended') return lost()
+        const now = performance.now()
+        let delay = NO_FRAMES_MS
+        let sustainedMute = false
+        if (track.muted) {
+          mutedSince ??= now
+          const remaining = SUSTAINED_MUTE_MS - (now - mutedSince)
+          sustainedMute = remaining <= 0
+          if (!sustainedMute) delay = remaining
+        } else {
+          // Give a returning source time to deliver its first frame. A disabled
+          // track isn't a frame stall either, but it isn't a source mute.
+          if (mutedSince !== null || track.enabled === false) lastFrameAt = now
+          mutedSince = null
+          delay -= now - lastFrameAt
+          if (delay <= 0) return lost()
+        }
+        if (this.frameTimer !== null) clearTimeout(this.frameTimer)
+        this.frameTimer = setTimeout(checkTrack, Math.ceil(delay))
+        if (sustainedMute !== reportedMuted) {
+          reportedMuted = sustainedMute
+          this.sourceMutedCallbacks.forEach((cb) => {
+            if (!signal.aborted) try { cb(sustainedMute) } catch { /* isolate subscribers */ }
           })
         }
       }
 
       this.audioContext = new AudioContext({ sampleRate: this.config.sampleRate })
-      this.source = this.audioContext.createMediaStreamSource(this.stream)
+      this.source = this.audioContext.createMediaStreamSource(stream)
       this.processor = this.audioContext.createScriptProcessor(this.config.fftSize, 1, 1)
-      this.processor.onaudioprocess = (event) => this.handleAudioProcess(event)
-
+      this.processor.onaudioprocess = (event) => {
+        if (signal.aborted || this.state !== 'active' || event.inputBuffer.length === 0) return
+        // Even an entirely silent buffer is proof of frame delivery.
+        lastFrameAt = performance.now()
+        if (Boolean(track.muted) !== (mutedSince !== null)) checkTrack()
+        this.handleAudioProcess(event, lastFrameAt)
+      }
       this.source.connect(this.processor)
       this.processor.connect(this.audioContext.destination)
-
-      if (this.audioContext.state === 'suspended') {
-        await this.audioContext.resume()
-      }
-
-      this.setState('active')
-    } catch (err) {
-      this.handleError(err)
-      throw err
-    }
+      if (this.audioContext.state === 'suspended') await this.audioContext.resume()
+      signal.throwIfAborted()
+      if (track.readyState === 'ended') throw new Error('Microphone disconnected while opening')
+      track.onended = lost
+      track.onmute = track.onunmute = checkTrack
+      lastFrameAt = performance.now()
+      checkTrack()
+    }, 'active')
   }
 
   /** Capture system audio (speaker output) via getDisplayMedia loopback.
@@ -233,6 +277,15 @@ export class AudioCapture {
 
   /** Stop capturing audio and release resources */
   stop(): void {
+    this.releaseResources()
+    this.setState('idle')
+  }
+
+  private releaseResources(): void {
+    this.session?.abort()
+    this.session = null
+    if (this.frameTimer !== null) clearTimeout(this.frameTimer)
+    this.frameTimer = null
     if (this.systemStream) {
       this.systemStream.getTracks().forEach((t) => t.stop())
       this.systemStream = null
@@ -246,7 +299,7 @@ export class AudioCapture {
 
     if (this.stream) {
       this.stream.getTracks().forEach((t) => {
-        t.onended = null
+        t.onended = t.onmute = t.onunmute = null
         t.stop()
       })
       this.stream = null
@@ -264,7 +317,13 @@ export class AudioCapture {
     this.deviceLabel = null
     this.fallbackFrom = null
     this.error = null
-    this.setState('idle')
+    this.lastLevel = { rms: 0, peak: 0, clipped: false }
+  }
+
+  /** The input Chromium actually opened, not necessarily the saved choice. */
+  getActiveDeviceId(): string | null {
+    if (!this.isRecording()) return null
+    return this.stream?.getAudioTracks()[0]?.getSettings?.().deviceId || null
   }
 
   /** Check if microphone is currently recording */
@@ -288,12 +347,18 @@ export class AudioCapture {
     }
   }
 
-  /** Called when the open microphone disappears (unplugged, disabled). */
+  /** Called once when a live microphone ends or stops delivering frames. */
   onDeviceLost(callback: () => void): () => void {
     this.deviceLostCallbacks.add(callback)
     return () => {
       this.deviceLostCallbacks.delete(callback)
     }
+  }
+
+  /** Report a sustained source mute, then report recovery on unmute. */
+  onSourceMuted(callback: (muted: boolean) => void): () => void {
+    this.sourceMutedCallbacks.add(callback)
+    return () => { this.sourceMutedCallbacks.delete(callback) }
   }
 
   /** Subscribe to contiguous audio frames (one every ~46ms) */
@@ -318,44 +383,94 @@ export class AudioCapture {
     this.frameCallbacks.clear()
     this.statusCallbacks.clear()
     this.deviceLostCallbacks.clear()
+    this.sourceMutedCallbacks.clear()
   }
 
   // --- Private ------------------------------------------------------
 
-  /**
-   * Open the saved choice. Only the Windows default is ever substituted, and
-   * only when the chosen device can't be opened; `fallbackFrom` records it.
-   */
-  private async openSavedMic(): Promise<MediaStream> {
-    const stored = AudioCapture.savedMic()
-    let res = resolveMic(stored, await AudioCapture.inventory())
-    if (res.kind === 'default') return openMic('')
-
-    if (res.kind === 'relabeled') {
-      writeKey(MIC_ID_KEY, res.id)
-      return openMic(res.id)
-    }
-
+  /** A newer request or stop() immediately settles a pending caller. The browser
+   * operations themselves aren't abortable, so continuations also check ownership. */
+  private async runOpening(setup: (signal: AbortSignal) => Promise<void>, success: 'active' | 'idle'): Promise<void> {
+    this.releaseResources()
+    const session = new AbortController()
+    this.session = session
+    const { signal } = session
+    const timeout = setTimeout(() => session.abort(new Error('Timed out opening microphone')), OPEN_TIMEOUT_MS)
+    let onAbort!: () => void
+    const cancelled = new Promise<never>((_, reject) => {
+      onAbort = () => {
+        clearTimeout(timeout)
+        reject(signal.reason)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
     try {
-      // 'missing' is still tried once: before permission is granted the
-      // device list can come back blind, so "not listed" isn't proof.
-      return await openMic(stored.id)
+      this.setState('requesting')
+      await Promise.race([setup(signal), cancelled])
+      signal.throwIfAborted()
+      if (success === 'idle') this.releaseResources() // permission probe
+      this.setState(success)
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'NotAllowedError') throw err
+      if (this.session === session) {
+        this.releaseResources()
+        this.handleError(err)
+      }
+      throw err
+    } finally {
+      clearTimeout(timeout)
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  /** Take ownership as soon as getUserMedia resolves, even for a provisional
+   * fallback. Late streams from timed-out or superseded requests are stopped. */
+  private async acquireMic(id: string, signal: AbortSignal): Promise<MediaStream> {
+    signal.throwIfAborted()
+    const stream = await openMic(id)
+    if (signal.aborted) {
+      stream.getTracks().forEach((t) => t.stop())
+      signal.throwIfAborted()
+    }
+    this.stream?.getTracks().forEach((t) => t.stop())
+    this.stream = stream
+    return stream
+  }
+
+  /** Open the preferred device exactly, substituting only the Windows default. */
+  private async openSavedMic(signal: AbortSignal): Promise<MediaStream> {
+    const stored = AudioCapture.savedMic()
+    if (!stored.id || stored.id === 'default') return this.acquireMic('', signal)
+
+    const rememberRelabeled = (id: string) => {
+      if (AudioCapture.preferredDeviceId() === stored.id) writeKey(MIC_ID_KEY, id)
+    }
+    const res = resolveMic(stored, await AudioCapture.inventory())
+    // 'missing' is still tried once: before permission is granted the list can be blind.
+    const id = res.kind === 'relabeled' ? res.id : stored.id
+    try {
+      const stream = await this.acquireMic(id, signal)
+      signal.throwIfAborted()
+      if (res.kind === 'relabeled') rememberRelabeled(id)
+      return stream
+    } catch (err) {
+      signal.throwIfAborted()
+      if (permissionDenied(err)) throw err
     }
 
-    const fallback = await openMic('')
-    // Permission exists now, so the list has real labels. If the device is
-    // here under a new id after all, switch to it rather than settle.
-    res = resolveMic(stored, await AudioCapture.inventory())
-    if (res.kind === 'relabeled') {
+    const fallback = await this.acquireMic('', signal)
+    signal.throwIfAborted()
+    // Now that permission exists we may recognize a new device id by label.
+    const back = resolveMic(stored, await AudioCapture.inventory())
+    signal.throwIfAborted()
+    if (back.kind === 'relabeled' && back.id !== id) {
       try {
-        const exact = await openMic(res.id)
-        writeKey(MIC_ID_KEY, res.id)
-        fallback.getTracks().forEach((t) => t.stop())
+        const exact = await this.acquireMic(back.id, signal)
+        signal.throwIfAborted()
+        rememberRelabeled(back.id)
         return exact
-      } catch {
-        // stay on the fallback below
+      } catch (err) {
+        signal.throwIfAborted()
+        if (permissionDenied(err)) throw err
       }
     }
     this.fallbackFrom = stored.label || 'your chosen microphone'
@@ -371,7 +486,7 @@ export class AudioCapture {
 
   private handleError(err: unknown): void {
     const message =
-      err instanceof DOMException && err.name === 'NotAllowedError'
+      permissionDenied(err)
         ? 'Microphone permission denied'
         : err instanceof Error
         ? err.message
@@ -382,7 +497,9 @@ export class AudioCapture {
 
   private notifyStatus(): void {
     const status = this.getStatus()
-    this.statusCallbacks.forEach((cb) => cb(status))
+    this.statusCallbacks.forEach((cb) => {
+      try { cb(status) } catch { /* a broken subscriber must not block the others */ }
+    })
   }
 
   private computeLevel(data: Float32Array): AudioLevel {
@@ -397,7 +514,7 @@ export class AudioCapture {
     return { rms, peak, clipped: peak >= 1.0 }
   }
 
-  private handleAudioProcess(event: AudioProcessingEvent): void {
+  private handleAudioProcess(event: AudioProcessingEvent, timestamp: number): void {
     if (this.state !== 'active') return
 
     const input = event.inputBuffer.getChannelData(0)
@@ -409,7 +526,7 @@ export class AudioCapture {
       samples,
       sampleRate,
       channels: 1,
-      timestamp: performance.now(),
+      timestamp,
       duration: samples.length / sampleRate,
     }
 

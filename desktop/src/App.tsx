@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { getPerformanceProfile, type PerformanceProfile } from './services/performanceProfile'
 import SetupWizard from './components/onboarding/SetupWizard'
 import WakeHud from './components/assistant/WakeHud'
 import ScreenShareIndicator from './components/assistant/ScreenShareIndicator'
@@ -23,6 +24,12 @@ function App() {
   const settingsOpen = useUiStore((s) => s.settingsOpen)
   const wakeHidden = useWakeStore((s) => s.hidden)
   const needsSetup = !settings.setupCompleted
+  const [profile, setProfile] = useState<PerformanceProfile | null>(null)
+  useEffect(() => {
+    let mounted = true
+    void getPerformanceProfile().then((result) => { if (mounted) setProfile(result) })
+    return () => { mounted = false }
+  }, [])
 
   // Sentinel is NOT a lock screen: once first-time setup is done, you're in.
   const signedIn = !needsSetup
@@ -85,10 +92,10 @@ function App() {
 
   // Report live status, and watch for commands sent from your phone.
   useEffect(() => {
-    if (signedIn) {
-      startReporting()
-      startCommandPolling()
-    } else {
+    if (!signedIn) return
+    startReporting()
+    startCommandPolling()
+    return () => {
       stopReporting()
       stopCommandPolling()
     }
@@ -135,7 +142,7 @@ function App() {
     return (
       <div className="relative h-full w-full overflow-hidden">
         <SetupWizard />
-        <SettingsPanel />
+        <SettingsPanel lowResource={profile?.lowResource} />
       </div>
     )
   }
@@ -143,10 +150,10 @@ function App() {
   // Signed in: the orb (hidden while the control center is open), plus Settings.
   return (
     <div className="relative h-full w-full overflow-hidden">
-      {!settingsOpen && <WakeHud />}
+      {!settingsOpen && <WakeHud staticIdle={profile?.lowResource ?? true} />}
       <ScreenShareIndicator />
       <ControlledBanner />
-      <SettingsPanel />
+      <SettingsPanel lowResource={profile?.lowResource} />
     </div>
   )
 }

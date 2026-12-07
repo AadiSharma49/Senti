@@ -12,6 +12,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 contextBridge.exposeInMainWorld('senti', {
   platform: () => ipcRenderer.invoke('senti:get-platform'),
   deviceInfo: () => ipcRenderer.invoke('senti:device-info'),
+  lowResourceMode: () => ipcRenderer.invoke('senti:low-resource-mode') as Promise<boolean>,
   /** A fingerprint of the physical machine (survives reinstall) — used to stop one PC being linked to two different accounts. */
   hardwareId: () => ipcRenderer.invoke('senti:hardware-id'),
   quit: () => ipcRenderer.invoke('senti:quit'),

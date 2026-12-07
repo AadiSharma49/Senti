@@ -1,5 +1,6 @@
 import { api } from './api'
 import { runAction } from './actions'
+import { getPerformanceProfile } from './performanceProfile'
 import { useWakeStore } from '../state/wakeStore'
 
 /**
@@ -11,7 +12,7 @@ import { useWakeStore } from '../state/wakeStore'
  * phone shows what actually happened — not just "sent".
  */
 const COMMANDS_PATH = '/api/device/commands'
-const POLL_MS = 6000
+interface PollSession { timer?: number }
 
 interface RemoteCommand {
   id: string
@@ -19,7 +20,7 @@ interface RemoteCommand {
   args: Record<string, unknown>
 }
 
-let timer: number | null = null
+let session: PollSession | null = null
 let busy = false
 
 async function poll(): Promise<void> {
@@ -70,14 +71,17 @@ async function poll(): Promise<void> {
 }
 
 export function startCommandPolling(): void {
-  if (timer !== null) return
-  void poll()
-  timer = window.setInterval(() => void poll(), POLL_MS)
+  if (session) return
+  const current: PollSession = {}
+  session = current
+  void getPerformanceProfile().then(({ commandPollMs }) => {
+    if (session !== current) return // stopped while the startup IPC was pending
+    current.timer = window.setInterval(() => void poll(), commandPollMs)
+    void poll()
+  })
 }
 
 export function stopCommandPolling(): void {
-  if (timer !== null) {
-    clearInterval(timer)
-    timer = null
-  }
+  if (session?.timer !== undefined) clearInterval(session.timer)
+  session = null
 }

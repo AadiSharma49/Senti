@@ -26,6 +26,8 @@ export interface ApiResponse<T = unknown> {
 interface SentinelAPI {
   platform: () => Promise<string>
   deviceInfo: () => Promise<{ hostname: string; platform: string }>
+  /** Whether OS resources were low at startup; fixed until the app restarts. */
+  lowResourceMode: () => Promise<boolean>
   /** A fingerprint of the physical machine (survives reinstall) — used to stop one PC being linked to two different accounts. */
   hardwareId: () => Promise<string>
   quit: () => Promise<boolean>

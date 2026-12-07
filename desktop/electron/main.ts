@@ -24,6 +24,7 @@ import { buildContentSecurityPolicy, installSessionCsp } from './csp'
 import { installNavigationGuards } from './navigationGuard'
 import { InputOrder, RemoteKeyboard, type InputEvent } from './remoteKeyboard'
 import { drainInjector } from './drainInjector'
+import { sampleStartupResources } from './startupResources'
 
 // ESM compatibility: Define __dirname and __filename
 const __filename = fileURLToPath(import.meta.url)
@@ -1987,6 +1988,9 @@ app.on('web-contents-created', (_event, contents) => {
 })
 
 app.whenReady().then(async () => {
+  // Share the in-flight sample as well as its result across renderer reloads.
+  const startupResourceMode = sampleStartupResources()
+  ipcMain.handle('senti:low-resource-mode', () => startupResourceMode)
   installSessionCsp(session.defaultSession, currentContentSecurityPolicy)
 
   if (VITE_DEV_SERVER_URL) {
