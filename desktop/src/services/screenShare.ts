@@ -56,9 +56,9 @@ let quality: QualityPreset = 'balanced'
 export function getQuality(): QualityPreset { return quality }
 
 type VideoMode = { preset: QualityPreset; fps: number }
-function desiredMode(canRetune = true): VideoMode {
-  const background = canRetune && lowResource && context && !owners.manual && !owners.remote
-  return { preset: quality, fps: background ? 1 : QUALITY[quality].fps }
+function interactiveMode(): VideoMode { return { preset: quality, fps: QUALITY[quality].fps } }
+function desiredMode(): VideoMode {
+  return lowResource && context && !owners.manual && !owners.remote ? { preset: quality, fps: 1 } : interactiveMode()
 }
 function constraints({ preset, fps }: VideoMode): MediaTrackConstraints {
   const q = QUALITY[preset]
@@ -75,6 +75,7 @@ export async function setQuality(next: QualityPreset): Promise<void> {
 type Capture = {
   stream: MediaStream; video: HTMLVideoElement; canvas: HTMLCanvasElement
   requested: VideoMode; updating: Promise<void>
+  promotionFailed?: boolean; fixedRate?: boolean
 }
 let capture: Capture | null = null
 let opening: Promise<Capture | null> | null = null
@@ -132,13 +133,13 @@ function emit(): void {
   for (const cb of captureListeners) cb(!!capture)
 }
 
-function stillCapped(track: MediaStreamTrack): boolean {
-  // A negotiated 15 fps on a 30 fps request is fine. Only check whether
-  // we're still at the background rate, not whether the preset was met.
-  const fps = track.getSettings?.()?.frameRate
+function hasRateCap(track: MediaStreamTrack): boolean {
   const rate = track.getConstraints?.()?.frameRate
-  if (fps !== undefined && fps <= 1) return true
   return typeof rate === 'number' ? rate <= 1 : (rate?.max ?? Infinity) <= 1 || (rate?.exact ?? Infinity) <= 1
+}
+function stillCapped(track: MediaStreamTrack): boolean {
+  // A negotiated 15 fps on a 30 fps request is fine.
+  return (track.getSettings?.()?.frameRate ?? Infinity) <= 1 || hasRateCap(track)
 }
 
 // Serialize changes on this capture only. A late downgrade must not land after
@@ -147,52 +148,74 @@ function syncMode(c: Capture): Promise<void> {
   return c.updating = c.updating.then(async () => {
     if (c !== capture) return
     const [track] = c.stream.getVideoTracks() // getDisplayMedia has one video track
-    if (!track?.applyConstraints) return
+    if (!track) return
     const mode = desiredMode()
-    if (c.requested.preset === mode.preset && c.requested.fps === mode.fps) return
+    if (hasRateCap(track)) c.requested.fps = 1
     const liftingCap = c.requested.fps === 1 && mode.fps !== 1
+    if (!track.applyConstraints) {
+      if (liftingCap) c.promotionFailed = true
+      return
+    }
+    if (mode.fps === 1 && c.fixedRate) return
+    if (c.requested.preset === mode.preset && c.requested.fps === mode.fps) return
     try {
       await track.applyConstraints(constraints(mode))
       if (!liftingCap || !stillCapped(track)) {
         c.requested = mode
+        if (liftingCap) c.promotionFailed = false
         return
       }
-    } catch { /* some sources reject the full preset */ }
+    } catch {
+      if (mode.fps === 1 && c.requested.fps !== 1) c.fixedRate = true
+    }
     if (!liftingCap || c !== capture) return
-    try {
-      await track.applyConstraints()
-      if (!stillCapped(track)) c.requested = mode
-    } catch { /* leave the still mode in place so the next claim can retry */ }
+    let cleared = false
+    try { await track.applyConstraints(); cleared = true } catch { /* some sources are fixed at open */ }
+    // If even clearing was rejected, require positive readback: a fixed-rate
+    // source may have ignored the downgrade and retained its full initial rate.
+    if (!stillCapped(track) && (cleared || (track.getSettings?.()?.frameRate ?? 0) > 1)) {
+      c.requested = mode
+      c.fixedRate = !cleared
+      c.promotionFailed = false
+    } else c.promotionFailed = true
   })
 }
 
-async function open(gen: number): Promise<Capture | null> {
-  // Without live constraints we couldn't promote a 1 fps track for RTC.
-  const canRetune = typeof MediaStreamTrack !== 'undefined' && typeof MediaStreamTrack.prototype.applyConstraints === 'function'
-  let requested = desiredMode(canRetune)
+function dispose(c: Capture): void {
+  c.stream.getTracks().forEach(t => t.stop())
+  c.video.srcObject = null
+}
+
+async function open(gen: number, retry?: { source: Capture; authorized: () => boolean }): Promise<Capture | null> {
+  // Some drivers fix their ceiling at acquisition. Cap only the live track,
+  // never the user's source selection. A recovery picker gets exactly one try.
+  let requested = interactiveMode()
   const getDisplay = (audio: boolean) => navigator.mediaDevices.getDisplayMedia({ video: constraints(requested), audio })
   let stream: MediaStream
   try {
     stream = await getDisplay(true)
-  } catch {
-    if (gen !== generation) return null
-    requested = desiredMode(canRetune)
+  } catch (err) {
+    if (gen !== generation || retry || (err instanceof Error && ['NotAllowedError', 'AbortError'].includes(err.name))) return null
+    requested = interactiveMode()
     try { stream = await getDisplay(false) } catch { return null }
   }
-  if (gen !== generation || !stream.getVideoTracks().length) {
+  const [track] = stream.getVideoTracks()
+  if (gen !== generation || !track || (retry && (retry.source !== capture || !retry.authorized() ||
+    retry.source.requested.fps !== 1 || stillCapped(track)))) {
     stream.getTracks().forEach(t => t.stop())
     return null
   }
-  const track = stream.getVideoTracks()[0]
   track.contentHint = 'motion'
   const el = document.createElement('video')
   el.muted = true
   el.srcObject = stream
   void el.play().catch(() => {})
-  capture = { video: el, stream, canvas: document.createElement('canvas'), requested, updating: Promise.resolve() }
+  const c: Capture = { video: el, stream, canvas: document.createElement('canvas'), requested, updating: Promise.resolve() }
+  capture = c
+  if (retry) dispose(retry.source)
   track.addEventListener('ended', () => {
-    // Respect OS/user stop. Never reopen a lost display behind their back.
-    if (gen === generation) void stopScreenShare()
+    // Respect OS/user stop. An old source ending cannot stop its replacement.
+    if (capture === c) void stopScreenShare()
   }, { once: true })
   void window.senti?.keepAwake?.(true, 'screenShare')
   emit()
@@ -302,12 +325,28 @@ export function setFastFrames(value: boolean): void {
   fast = value
   scheduleUploads()
 }
+function acquireInteractive(kind: Owner, claim: Claim): Promise<Capture | null> {
+  // Only a new explicit claim after a failed promotion may ask for another
+  // grant. Overlapping claims share both the live retry and the one picker.
+  const other = kind === 'manual' ? owners.remote : owners.manual
+  if (other?.acquisition && !other.active) return other.acquisition
+  const c = capture
+  if (!c?.promotionFailed) return acquire()
+  return retryInteractive(c, () => Object.values(owners).some(owner => owner.acquisition === claim.acquisition))
+}
+async function retryInteractive(c: Capture, authorized: () => boolean): Promise<Capture | null> {
+  const current = await acquire() // prefer the user's current source if it's recoverable
+  if (current !== c || c.requested.fps !== 1 || !authorized()) return current
+  const fresh = await open(generation, { source: c, authorized })
+  if (fresh && fresh === capture) await syncMode(fresh)
+  return fresh ?? c
+}
 async function acquireShare(kind: Owner): Promise<MediaStream | null> {
   // Pending claims request interactive constraints but don't advertise a share
   // or start uploads until acquisition (including any promotion) succeeds.
   const claim: Claim = owners[kind] ??= { active: false }
   if (issue?.kind === 'stopped') setIssue(null)
-  const c = await (claim.acquisition ??= acquire())
+  const c = await (claim.acquisition ??= acquireInteractive(kind, claim))
   if (claim !== owners[kind]) return null // released or stopped while waiting
   if (!c || c !== capture || c.requested.fps === 1) {
     delete owners[kind]
@@ -383,8 +422,7 @@ async function stop(why: ScreenUploadIssue | null): Promise<void> {
   if (capture) {
     const old = capture
     capture = null
-    old.stream.getTracks().forEach(t => t.stop())
-    old.video.srcObject = null
+    dispose(old)
     void window.senti?.keepAwake?.(false, 'screenShare')
     emit()
   }

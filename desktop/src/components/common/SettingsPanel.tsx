@@ -36,6 +36,8 @@ export default function SettingsPanel({ lowResource = false }: { lowResource?: b
   const setShowWork = useSettingsStore((s) => s.setShowWork)
   const lastHeard = useWakeStore((s) => s.lastHeard)
   const wakeStatus = useWakeStore((s) => s.status)
+  const micFailed = useWakeStore((s) => !s.enabled && s.micNotice?.kind === 'paused')
+  const [retryingMic, setRetryingMic] = useState(false)
   const micLevel = useWakeStore((s) => s.micLevel)
   const micThreshold = useWakeStore((s) => s.micThreshold)
   const speaking = useWakeStore((s) => s.speaking)
@@ -477,6 +479,12 @@ export default function SettingsPanel({ lowResource = false }: { lowResource?: b
                           </option>
                         ))}
                       </select>
+                      {micFailed && <button type="button" disabled={retryingMic}
+                        className="shrink-0 rounded-lg border border-accent/40 px-3 py-1 text-accent disabled:opacity-50"
+                        onClick={async () => {
+                          setRetryingMic(true)
+                          try { await useWakeStore.getState().switchMic() } finally { setRetryingMic(false) }
+                        }}>{retryingMic ? 'Retrying…' : 'Retry microphone'}</button>}
                     </div>
 
                     {/* Speech is transcribed on-device and auto-detects the

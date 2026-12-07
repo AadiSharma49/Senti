@@ -67,7 +67,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
     let alive = true
     const refresh = async () => {
       const inv = await AudioCapture.inventory()
-      if (!alive) return
+      if (!alive || inv.unavailable) return
       setInventory(inv)
       if (listAfterGrant && inv.inputs.length) setLoaded(true)
     }
@@ -173,7 +173,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
     // names show up, so read the list again either way.
     const relist = async () => {
       const inv = await AudioCapture.inventory()
-      if (!alive) return
+      if (!alive || inv.unavailable) return
       setInventory(inv)
       setLoaded(true)
     }

@@ -50,12 +50,15 @@ export async function askSenti(
   system?: string | null,
   /** Live screen context from the background watcher. */
   screenContext?: Record<string, unknown> | null,
-  /** Only a direct voice turn can execute a local editor action. */
-  voiceTurn = false
+  /** Direct voice turn; a callback also checks conversation ownership before sending. */
+  voiceTurn: boolean | (() => boolean) = false
 ): Promise<Reply> {
   // Rank against the newest user turn — that's what the reply must serve.
   const latest = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
   const memories = await loadMemories(latest)
+  if (typeof voiceTurn === 'function' && !voiceTurn()) {
+    throw new DOMException('Voice turn no longer owns the conversation', 'AbortError')
+  }
   const res = await api<{
     reply?: string
     audio?: string

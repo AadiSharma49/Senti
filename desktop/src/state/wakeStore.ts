@@ -13,7 +13,7 @@ import { reportActivity } from '../services/statusReporter'
 import { useSettingsStore } from './settingsStore'
 import { useUiStore } from './uiStore'
 import { useScreenContextStore } from './screenContextStore'
-import { startScreenContext, stopScreenContext } from '../services/screenContext'
+import { stopScreenContext } from '../services/screenContext'
 import type { Utterance } from '../types/audio'
 
 /**
@@ -151,8 +151,8 @@ export interface WakeStore {
   stop: () => void
   /** Re-open the microphone after the user picks a different one. */
   switchMic: () => Promise<void>
-  /** Open a conversation on demand — the talk hotkey and the orb use this. */
-  engage: () => void
+  /** Only an explicit talk hotkey may reopen a dismissed window. */
+  engage: (source?: 'hotkey') => void
   /** Hide Senti completely — still listening, just invisible. */
   dismiss: () => void
   /** Bring Senti back — shows the window and opens a conversation. */
@@ -220,6 +220,11 @@ function keepConversationAlive(): void {
 /** An input can pause mid-turn without invalidating the utterance already captured. */
 function canListen(): boolean {
   return captureReady && useWakeStore.getState().micNotice?.kind !== 'paused'
+}
+
+function sourceMuted(): boolean {
+  // The pause notice is debounced; a physical mute must protect the source immediately.
+  return audioCapture.isSourceMuted?.() ?? false
 }
 
 function restingState(detail = ''): Pick<WakeStore, 'state' | 'detail'> {
@@ -442,7 +447,7 @@ async function checkDevices(owner: MicSession, event: number): Promise<void> {
   const revision = captureRevision
   const stale = () => !current(owner) || event !== deviceChangeRevision || revision !== captureRevision
   const inventory = await AudioCapture.inventory()
-  if (stale()) return
+  if (stale() || inventory.unavailable) return
   forgetDetached(owner, inventory)
   if (owner.waitingForMic) {
     if (!inventory.inputs.length && !inventory.windowsDefault) {
@@ -473,8 +478,9 @@ async function checkDevices(owner: MicSession, event: number): Promise<void> {
     if (useWakeStore.getState().micNotice?.kind !== 'paused') useWakeStore.setState(owner.live)
   }
   micSwitchPending = preferred !== undefined && preferred !== active && !owner.tried.has(preferred)
-  if (!micSwitchPending || inConversation || activeTurn) return
-  if (recorder?.getState() === 'recording') onDeviceChange() // don't cut off a wake phrase
+  if (!micSwitchPending || inConversation || activeTurn || !canListen()) return
+  // Brief mutes don't produce a sustained-mute notification; recheck them like speech in progress.
+  if (sourceMuted() || recorder?.getState() === 'recording') onDeviceChange()
   else {
     owner.recovering = true
     await openMic(owner)
@@ -515,6 +521,7 @@ function installMicWatch(): void {
       useWakeStore.setState({ ...owner.live,
         ...(useWakeStore.getState().state === 'off' ? { state: 'listening' } as const : {}) })
       resumeRecorder()
+      if (micSwitchPending) onDeviceChange()
     }
   })
   useSettingsStore.subscribe(({ permissions }) => {
@@ -545,8 +552,6 @@ function restoreSenti(): void {
   useWakeStore.setState({ hidden: false, ...heardState() })
   setHud(true)
   void window.senti?.restoreWindow?.()
-  const { watchScreen, seeScreen } = useSettingsStore.getState().permissions
-  if (watchScreen && seeScreen) startScreenContext()
 }
 
 function installRecorder(): void {
@@ -594,7 +599,6 @@ function pauseListening(status: string, micFailure: boolean): void {
 /** Only an explicit stop cancels reconnect intent and closes the conversation. */
 function releaseListening(): void {
   captureReady = false
-  stopScreenContext()
   micSwitchPending = false
   unsubscribeLevel?.()
   unsubscribeLevel = null
@@ -603,7 +607,7 @@ function releaseListening(): void {
   recorder = null
   audioCapture.stop()
   setHud(false)
-  useWakeStore.setState({ state: 'off', detail: '', enabled: false, talking: false, hidden: false,
+  useWakeStore.setState({ state: 'off', detail: '', enabled: false, talking: false,
     status: 'Not listening.', micNotice: null, micLevel: 0, micThreshold: 0, speaking: false })
 }
 
@@ -636,12 +640,18 @@ export const useWakeStore = create<WakeStore>((_set, get) => ({
     releaseListening()
   },
 
-  engage: () => {
-    // Hotkey / orb tap: open a conversation right now, no wake word. If Senti
-    // isn't even listening (permission off), there's nothing to open.
-    if (!canListen() || get().hidden || (inConversation && activeTurn)) return
-    // A dormant utterance recorded before engagement wasn't part of this conversation.
-    if (!inConversation) activeTurn = null
+  engage: (source) => {
+    if (!canListen() || sourceMuted() || (inConversation && activeTurn)) return
+    if (get().hidden) {
+      if (source !== 'hotkey') return
+      restoreSenti()
+    }
+    if (!inConversation) {
+      // Neither pending Whisper results nor buffered room audio belong to this conversation.
+      activeTurn = null
+      recorder?.stop()
+      resumeRecorder()
+    }
     beginConversation()
   },
 
@@ -762,7 +772,7 @@ async function handleTurn(turn: VoiceTurn, text: string): Promise<void> {
     lang,
     snap ? describeSystem(snap) : null,
     ctxForLlm,
-    true
+    () => activeTurn === turn
   )
   if (activeTurn !== turn) return
   let spoken = reply.text

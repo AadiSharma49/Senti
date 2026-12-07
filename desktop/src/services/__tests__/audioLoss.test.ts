@@ -62,19 +62,24 @@ describe('microphone inventory', () => {
     await vi.advanceTimersByTimeAsync(2_999)
     expect(settled).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
-    expect(settled.mock.calls).toEqual([[{ inputs: [], windowsDefault: null }]])
+    expect(settled.mock.calls).toEqual([[{ inputs: [], windowsDefault: null, unavailable: true }]])
 
     const fresh = await AudioCapture.inventory()
     expect(vi.getTimerCount()).toBe(0)
     waiting.resolve(stale)
     await vi.advanceTimersByTimeAsync(0)
     expect(fresh).toEqual({ inputs: [{ id: 'new', label: 'New mic' }], windowsDefault: null })
-    expect(settled.mock.calls).toEqual([[{ inputs: [], windowsDefault: null }]])
+    expect(settled.mock.calls).toEqual([[{ inputs: [], windowsDefault: null, unavailable: true }]])
+  })
+
+  it('returns an available empty inventory when no devices are listed', async () => {
+    enumerate.mockResolvedValueOnce([])
+    await expect(AudioCapture.inventory()).resolves.toStrictEqual({ inputs: [], windowsDefault: null })
   })
 
   it('clears its deadline when enumeration fails before the timeout', async () => {
     enumerate.mockRejectedValueOnce(new Error('driver reset'))
-    await expect(AudioCapture.inventory()).resolves.toEqual({ inputs: [], windowsDefault: null })
+    await expect(AudioCapture.inventory()).resolves.toEqual({ inputs: [], windowsDefault: null, unavailable: true })
     expect(vi.getTimerCount()).toBe(0)
   })
 })

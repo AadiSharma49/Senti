@@ -147,14 +147,15 @@ export class AudioCapture {
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error('Timed out listing microphones')), INVENTORY_TIMEOUT_MS)
     })
+    let devices: MediaDeviceInfo[]
     try {
-      const devices = await Promise.race([navigator.mediaDevices.enumerateDevices(), deadline])
-      return buildInventory(devices)
+      devices = await Promise.race([navigator.mediaDevices.enumerateDevices(), deadline])
     } catch {
-      return { inputs: [], windowsDefault: null }
+      return { inputs: [], windowsDefault: null, unavailable: true }
     } finally {
       clearTimeout(timer)
     }
+    return buildInventory(devices)
   }
 
   /** Real input devices only (no Chromium "default"/"communications" aliases). */
@@ -324,6 +325,12 @@ export class AudioCapture {
   getActiveDeviceId(): string | null {
     if (!this.isRecording()) return null
     return this.stream?.getAudioTracks()[0]?.getSettings?.().deviceId || null
+  }
+
+  /** Check the microphone track directly, without waiting for a sustained mute. */
+  isSourceMuted(): boolean {
+    const track = this.stream?.getAudioTracks()[0]
+    return track?.muted === true || track?.enabled === false
   }
 
   /** Check if microphone is currently recording */

@@ -55,7 +55,7 @@ function App() {
 
   // Tap-to-talk hotkey (Ctrl+Shift+Space): open a conversation from anywhere.
   useEffect(() => {
-    const off = window.senti?.onTalk?.(() => useWakeStore.getState().engage())
+    const off = window.senti?.onTalk?.(() => useWakeStore.getState().engage('hotkey'))
     return () => off?.()
   }, [])
 

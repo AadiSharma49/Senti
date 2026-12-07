@@ -19,6 +19,8 @@ export interface MicInput {
 
 /** What's plugged in right now, as the picker should show it. */
 export interface MicInventory {
+  /** Enumeration failed or timed out; empty inputs aren't evidence of a disconnect. */
+  unavailable?: true
   /** Real microphones only — Chromium's "default"/"communications" aliases removed. */
   inputs: MicInput[]
   /** Which physical device Windows currently treats as default, if known. */

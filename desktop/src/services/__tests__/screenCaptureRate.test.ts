@@ -4,16 +4,24 @@ vi.mock('../api', () => ({ api: vi.fn(async () => ({ ok: true })) }))
 let share: typeof import('../screenShare')
 const lowResourceMode = vi.fn()
 
+const maxFps = (rate: MediaTrackConstraints['frameRate']) => typeof rate === 'number' ? rate : rate?.max
 class Track {
-  applyConstraints(_constraints?: MediaTrackConstraints): Promise<void> { return Promise.resolve() }
-  getSettings(): MediaTrackSettings { return {} }
+  fps = 30
+  applyConstraints(constraints?: MediaTrackConstraints): Promise<void> {
+    this.fps = maxFps(constraints?.frameRate) ?? 30
+    return Promise.resolve()
+  }
+  getSettings(): MediaTrackSettings { return { frameRate: this.fps } }
   getConstraints(): MediaTrackConstraints { return {} }
   addEventListener = vi.fn()
   stop = vi.fn()
 }
 const track = new Track()
 const stream = { getTracks: () => [track], getVideoTracks: () => [track] }
-const display = vi.fn(async (_options: DisplayMediaStreamOptions) => stream)
+const display = vi.fn(async (options: DisplayMediaStreamOptions) => {
+  if (typeof options.video === 'object') track.fps = maxFps(options.video.frameRate) ?? 30
+  return stream
+})
 const videoAt = (fps: number) => expect.objectContaining({ frameRate: { ideal: fps, max: fps } })
 
 beforeEach(async () => {
@@ -46,7 +54,8 @@ it('uses one low-rate source for stills and restores the selected preset for RTC
     expect(display).not.toHaveBeenCalled()
     share.setContextCapture(true)
     expect(await share.contextStill()).toBe('jpeg')
-    expect(display).toHaveBeenCalledWith({ video: videoAt(1), audio: true })
+    expect(display).toHaveBeenCalledWith({ video: videoAt(30), audio: true })
+    expect(track.fps).toBe(1)
     expect(indicator).toHaveBeenLastCalledWith(true)
 
     await share.setQuality('smooth')
@@ -70,14 +79,14 @@ it('uses one low-rate source for stills and restores the selected preset for RTC
   } finally { unsubscribe() }
 })
 
-it('reconciles a pending low-rate grant, and serializes an in-flight downgrade before a new owner', async () => {
+it('reconciles a pending context grant, and serializes an in-flight downgrade before a new owner', async () => {
   let grant!: () => void
   display.mockImplementationOnce(() => new Promise(resolve => { grant = () => resolve(stream) }))
   const apply = vi.spyOn(track, 'applyConstraints')
   share.setContextCapture(true)
   const still = share.contextStill()
   await vi.advanceTimersByTimeAsync(0)
-  expect(display).toHaveBeenCalledWith({ video: videoAt(1), audio: true })
+  expect(display).toHaveBeenCalledWith({ video: videoAt(30), audio: true })
   const rtc = share.getScreenStream()
   await share.setQuality('sharp')
   grant()
@@ -114,9 +123,9 @@ it('does not open for a stale still across stop/start while the profile is pendi
 })
 
 it('tries to clear the still cap if the source rejects the interactive preset', async () => {
-  const apply = vi.spyOn(track, 'applyConstraints').mockRejectedValueOnce(new Error('unsupported preset'))
   share.setContextCapture(true)
   await share.contextStill()
+  const apply = vi.spyOn(track, 'applyConstraints').mockRejectedValueOnce(new Error('unsupported preset'))
   expect(await share.getScreenStream()).toBe(stream)
   expect(apply).toHaveBeenNthCalledWith(1, videoAt(30))
   expect(apply).toHaveBeenNthCalledWith(2)
@@ -124,12 +133,12 @@ it('tries to clear the still cap if the source rejects the interactive preset', 
 })
 
 it.each(['manual', 'remote'] as const)('keeps the context owner and retries failed %s promotion without a picker', async kind => {
-  const apply = vi.spyOn(track, 'applyConstraints').mockRejectedValue(new Error('locked'))
   const sharing = vi.fn()
   share.onScreenShareChange(sharing)
   const claim = () => kind === 'remote' ? share.getScreenStream() : share.startScreenShare()
   share.setContextCapture(true)
   expect(await share.contextStill()).toBe('jpeg')
+  const apply = vi.spyOn(track, 'applyConstraints').mockRejectedValue(new Error('locked'))
 
   expect(await claim()).toBe(kind === 'remote' ? null : false)
   expect(apply).toHaveBeenNthCalledWith(1, videoAt(30))
@@ -149,13 +158,13 @@ it.each(['manual', 'remote'] as const)('keeps the context owner and retries fail
 })
 
 it.each(['settings', 'constraints'] as const)('does not promote a track while its %s still report the background cap', async readback => {
-  const apply = vi.spyOn(track, 'applyConstraints') // resolves, but initially has no effect
-  const settings = vi.spyOn(track, 'getSettings')
+  share.setContextCapture(true)
+  await share.contextStill()
+  const apply = vi.spyOn(track, 'applyConstraints').mockResolvedValue(undefined) // resolves but has no effect
+  const settings = vi.spyOn(track, 'getSettings').mockReturnValue({})
   const constraints = vi.spyOn(track, 'getConstraints')
   if (readback === 'settings') settings.mockReturnValue({ frameRate: 1 })
   else constraints.mockReturnValue({ frameRate: { max: 1 } })
-  share.setContextCapture(true)
-  await share.contextStill()
   expect(await share.getScreenStream()).toBeNull()
   expect(apply).toHaveBeenNthCalledWith(2) // tried clearing the cap too
 
@@ -195,6 +204,83 @@ it('keeps an interactive share when a quality change is rejected', async () => {
   await vi.advanceTimersByTimeAsync(1000)
   expect((await import('../api')).api).toHaveBeenCalledWith('/api/device/screen', expect.objectContaining({ method: 'POST' }))
   expect(display).toHaveBeenCalledTimes(1)
+})
+
+it.each(['reject', 'ignore'] as const)('preserves the selected source and preset on a fixed-at-open driver (%s)', async behavior => {
+  const apply = vi.spyOn(track, 'applyConstraints')
+  if (behavior === 'reject') apply.mockRejectedValue(new Error('fixed at open'))
+  else apply.mockResolvedValue(undefined)
+  await share.setQuality('sharp')
+  share.setContextCapture(true)
+  expect(await share.contextStill()).toBe('jpeg')
+  expect(apply).toHaveBeenCalledWith(videoAt(1))
+  expect(await share.getScreenStream()).toBe(stream)
+  expect(await share.startScreenShare()).toBe(true)
+  expect(track.getSettings().frameRate).toBe(60)
+  expect(display).toHaveBeenCalledTimes(1)
+})
+
+async function lockContextSource(): Promise<void> {
+  share.setContextCapture(true)
+  expect(await share.contextStill()).toBe('jpeg')
+  expect(track.fps).toBe(1)
+  vi.spyOn(track, 'applyConstraints').mockRejectedValue(new Error('rate locked after downgrade'))
+  expect(await share.getScreenStream()).toBeNull()
+  expect(await share.contextStill()).toBe('jpeg')
+  expect(display).toHaveBeenCalledTimes(1) // no background picker, even after failed promotion
+}
+
+it('retains the original on denial, then installs one fresh authorized interactive grant', async () => {
+  await lockContextSource()
+  const ended = track.addEventListener.mock.calls[0][1]
+  display.mockRejectedValueOnce(new DOMException('Picker canceled', 'NotAllowedError'))
+  expect(await share.startScreenShare()).toBe(false)
+  expect(display).toHaveBeenCalledTimes(2) // denial is not retried without audio
+  expect(track.stop).not.toHaveBeenCalled()
+  expect(await share.contextStill()).toBe('jpeg')
+
+  const freshTrack = new Track()
+  const fresh = { getTracks: () => [freshTrack], getVideoTracks: () => [freshTrack] }
+  display.mockResolvedValueOnce(fresh)
+  const [rtc, manual] = await Promise.all([share.getScreenStream(), share.startScreenShare()])
+  expect(rtc).toBe(fresh)
+  expect(manual).toBe(true)
+  expect(display).toHaveBeenLastCalledWith({ video: videoAt(30), audio: true })
+  expect(display).toHaveBeenCalledTimes(3)
+  expect(track.stop).toHaveBeenCalledOnce()
+  ended() // stale OS event cannot end the newly authorized session
+  expect(freshTrack.stop).not.toHaveBeenCalled()
+})
+
+it('rejects a fresh but still hard-capped grant without retiring the context source', async () => {
+  await lockContextSource()
+  const fresh = new Track()
+  vi.spyOn(fresh, 'getConstraints').mockReturnValue({ frameRate: { max: 1 } })
+  display.mockResolvedValueOnce({ getTracks: () => [fresh], getVideoTracks: () => [fresh] })
+  expect(await share.getScreenStream()).toBeNull()
+  expect(fresh.stop).toHaveBeenCalledOnce()
+  expect(track.stop).not.toHaveBeenCalled()
+  expect(await share.contextStill()).toBe('jpeg')
+  expect(display).toHaveBeenCalledTimes(2)
+})
+
+it.each(['stop', 'release', 'retain manual'] as const)('handles a late recovery grant after %s', async action => {
+  await lockContextSource()
+  const fresh = new Track()
+  let grant!: () => void
+  display.mockImplementationOnce(() => new Promise(resolve => { grant = () => resolve({ getTracks: () => [fresh], getVideoTracks: () => [fresh] }) }))
+  const pending = share.getScreenStream()
+  await vi.advanceTimersByTimeAsync(0)
+  const manual = action === 'retain manual' ? share.startScreenShare() : false
+  if (action === 'stop') await share.stopScreenShare()
+  else share.releaseRemoteScreen()
+  grant()
+  expect(await pending).toBeNull()
+  expect(await manual).toBe(action === 'retain manual')
+  expect(fresh.stop).toHaveBeenCalledTimes(action === 'retain manual' ? 0 : 1)
+  expect(track.stop).toHaveBeenCalledTimes(action === 'release' ? 0 : 1)
+  expect(await share.contextStill()).toBe(action === 'stop' ? null : 'jpeg')
+  expect(display).toHaveBeenCalledTimes(2)
 })
 
 it('keeps a share usable when live track constraints are unavailable', async () => {

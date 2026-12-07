@@ -73,13 +73,14 @@ function score(frames: Frame[]): number {
   // floor, not a steady fan, a single tap, or high-frequency mic hiss.
   const levels = frames.map(f => f.rms).sort((a, b) => a - b)
   const floor = levels[Math.floor(levels.length * 0.15)]
+  if (floor >= 0.05) return 0 // At the VAD's maximum threshold, even pauses register as speech.
   const threshold = Math.max(0.008, floor * 1.5)
   let active = 0, run = 0, longest = 0, strength = 0
   for (const frame of frames) {
     if (!frame.clipped && !frame.hiss && frame.rms >= threshold) {
       active++
       longest = Math.max(longest, ++run)
-      strength += Math.min(0.15, frame.rms - floor) // little benefit from excessive gain
+      strength += Math.min(0.15, frame.rms - floor) / Math.max(0.008, floor) // reward contrast, not gain alone
     } else {
       run = 0
     }

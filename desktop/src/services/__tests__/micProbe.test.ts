@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { probeMicrophones } from '../micProbe'
 
-type Sound = 'silence' | 'speech' | 'hiss' | 'hum' | 'tap' | 'clipped' | 'stalled' | 'error'
+type Sound = 'silence' | 'speech' | 'quiet' | 'humWithSpeech' | 'hiss' | 'hum' | 'tap' | 'clipped' | 'stalled' | 'error'
 const rate = 48_000
 
 function pcm(sound: Sound, frame: number, length: number) {
@@ -9,6 +9,8 @@ function pcm(sound: Sound, frame: number, length: number) {
     const t = (frame * length + i) / rate
     const tone = Math.sin(t * 2 * Math.PI * 220)
     switch (sound) {
+      case 'quiet': return Math.SQRT2 * tone * (frame % 8 < 4 ? 0.035 : 0.001)
+      case 'humWithSpeech': return Math.SQRT2 * (0.08 * Math.sin(t * 2 * Math.PI * 60) + (frame % 8 < 4 ? Math.sqrt(0.16 ** 2 - 0.08 ** 2) * tone : 0))
       case 'speech': return tone * (0.035 + 0.025 * Math.sin(t * 2 * Math.PI * 3))
       case 'hiss': return (i % 2 ? -1 : 1) * (0.15 + 0.1 * Math.sin(t * 2 * Math.PI * 3))
       case 'hum': return 0.15 * Math.sin(t * 2 * Math.PI * 60)
@@ -108,18 +110,22 @@ describe('probeMicrophones', () => {
   })
 
   it('returns null for noise, transient, clipped, or silent inputs alone', async () => {
-    const m = media({ hiss: 'hiss', flat: 'hum', tap: 'tap', overload: 'clipped', mute: 'silence' })
+    const m = media({ hiss: 'hiss', flat: 'hum', noisy: 'humWithSpeech', tap: 'tap', overload: 'clipped', mute: 'silence' })
     const result = probeMicrophones(new AbortController().signal, vi.fn())
     await vi.advanceTimersByTimeAsync(10_000)
     expect(await result).toBeNull()
     m.expectCleanup()
   })
 
-  it('does not use enumeration order to break an indistinguishable tie', async () => {
-    const m = media({ one: 'speech', two: 'speech' })
+  it.each([
+    ['speech', 'speech', null],
+    ['quiet', 'humWithSpeech', 'one'],
+    ['humWithSpeech', 'quiet', 'two'],
+  ] as const)('ranks %s then %s by usable speech, leaving ties unresolved', async (one, two, winner) => {
+    const m = media({ one, two })
     const result = probeMicrophones(new AbortController().signal, vi.fn())
     await vi.advanceTimersByTimeAsync(5_000)
-    expect(await result).toBeNull()
+    expect(await result).toEqual(winner && { id: winner, label: winner })
     m.expectCleanup()
   })
 

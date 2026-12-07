@@ -83,7 +83,7 @@ beforeEach(() => {
   const storage = new Map<string, string>()
   vi.stubGlobal('localStorage', { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage), removeItem: storage.delete.bind(storage) })
   vi.stubGlobal('navigator', { mediaDevices: media })
-  vi.stubGlobal('window', { setTimeout, senti: { hudShow: vi.fn() } })
+  vi.stubGlobal('window', { setTimeout, senti: { hudShow: vi.fn(), restoreWindow: vi.fn() } })
   vi.stubGlobal('AudioContext', Context)
   inputs = ['laptop', 'usb'] // laptop is the Windows default
   rejections = {}
@@ -94,6 +94,7 @@ beforeEach(() => {
   ask.mockReset().mockResolvedValue({ text: 'Answer.', audio: null, action: null })
   transcribe.mockReset()
   loadModel.mockReset().mockResolvedValue(undefined)
+  useWakeStore.setState({ hidden: false })
   useSettingsStore.setState({ permissions: DEFAULT_PERMISSIONS })
   AudioCapture.chooseMic('usb', labels.usb)
 })
@@ -210,6 +211,41 @@ it('bounds a hung recovery inventory; a late enumeration cannot revive a stopped
   } finally { scan.mockRestore() }
 })
 
+it.each([1, 18])('hotkey drops %i pre-press PCM frames but keeps every post-press speech frame', async frames => {
+  await wake().start()
+  feed(-0.5, frames) // one frame in pre-roll, or an already-recording room conversation
+  wake().engage('hotkey')
+  let reply!: (value: { text: string; audio: null }) => void
+  ask.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+  await hear('my actual question')
+  expect(transcribe).toHaveBeenCalledTimes(1)
+  const samples: Float32Array = transcribe.mock.calls[0][0].samples
+  expect(samples.includes(-0.5)).toBe(false)
+  expect(samples.filter(s => s === Math.fround(0.4))).toHaveLength(18 * 2048)
+  const ownsTurn = ask.mock.calls[0][4]
+  expect(ownsTurn()).toBe(true)
+  wake().dismiss()
+  expect(ownsTurn()).toBe(false)
+  reply({ text: 'Late answer.', audio: null })
+})
+
+it.each(['failure', 'timeout'])('a passive inventory %s does not interrupt a healthy microphone', async failure => {
+  await wake().start()
+  const mic = latest()
+  const listing = vi.spyOn(media, 'enumerateDevices')
+  try {
+    if (failure === 'timeout') listing.mockImplementationOnce(() => new Promise(() => {}))
+    else listing.mockRejectedValueOnce(new Error('Driver busy'))
+    feed(0.4, 18)
+    deviceChange(); await vi.advanceTimersByTimeAsync(3900)
+    transcribe.mockResolvedValueOnce('uninterrupted speech')
+    feed(0, 25); await vi.advanceTimersByTimeAsync(0)
+    expect(transcribe).toHaveBeenCalledOnce()
+    expect(mic.readyState).toBe('live')
+    expect(tracks).toHaveLength(1)
+  } finally { listing.mockRestore() }
+})
+
 it('does not try other devices on permission denial during recovery', async () => {
   await wake().start()
   rejections.usb = 'NotAllowedError'
@@ -236,6 +272,23 @@ it.each([false, true])('source mute and unmute keep the same live input (fallbac
   expect(AudioCapture.preferredDeviceId()).toBe('usb')
 })
 
+it.each([0, 5_500])('holds a reconnected preferred mic until a %i ms source mute ends', async elapsed => {
+  inputs = ['laptop']
+  await wake().start()
+  const fallback = latest()
+  fallback.setMuted(true)
+  await vi.advanceTimersByTimeAsync(elapsed)
+  inputs.push('usb'); deviceChange(); await vi.advanceTimersByTimeAsync(850)
+  expect(fallback.readyState).toBe('live')
+  expect(tracks).toHaveLength(1)
+  wake().engage('hotkey')
+  expect(wake().talking).toBe(false)
+  fallback.setMuted(false)
+  await vi.advanceTimersByTimeAsync(850)
+  expect(tracks.map(t => t.id)).toEqual(['laptop', 'usb'])
+  expect(wake().micNotice).toBeNull()
+})
+
 it('a hardware pause preserves a dismissed window and never takes ownership of screen watching', async () => {
   useSettingsStore.getState().setPermissions({ watchScreen: true, seeScreen: true })
   await wake().start()
@@ -245,11 +298,24 @@ it('a hardware pause preserves a dismissed window and never takes ownership of s
   expect(stopScreen).toHaveBeenCalledTimes(1)
   inputs = []; latest().disconnect(); await vi.advanceTimersByTimeAsync(0)
   expect(wake()).toMatchObject({ hidden: true, enabled: false, micNotice: { kind: 'paused' } })
+  wake().engage('hotkey') // cannot listen until a mic is back
+  expect(wake().hidden).toBe(true)
   inputs = ['laptop']; deviceChange(); await vi.advanceTimersByTimeAsync(850)
   expect(wake()).toMatchObject({ hidden: true, enabled: true, micNotice: { kind: 'fallback', label: labels.laptop } })
-  expect(startScreen).not.toHaveBeenCalled()
-  expect(stopScreen).toHaveBeenCalledTimes(1)
+  wake().engage() // an unprompted conversation is not a hotkey press
+  expect(window.senti?.restoreWindow).not.toHaveBeenCalled()
   expect(window.senti?.hudShow).not.toHaveBeenCalled()
+  wake().engage('hotkey')
+  expect(window.senti?.restoreWindow).toHaveBeenCalledOnce()
+  expect(wake()).toMatchObject({ hidden: false, talking: true })
+  expect(startScreen).not.toHaveBeenCalled()
+  wake().dismiss()
+  wake().stop(); wake().engage('hotkey')
+  expect(stopScreen).toHaveBeenCalledTimes(2) // just the two dismissals
+  await wake().start()
+  expect(wake()).toMatchObject({ hidden: true, talking: false })
+  expect(window.senti?.restoreWindow).toHaveBeenCalledOnce()
+  expect(startScreen).not.toHaveBeenCalled()
 })
 
 it('does not report a speech model load failure as a microphone pause', async () => {
