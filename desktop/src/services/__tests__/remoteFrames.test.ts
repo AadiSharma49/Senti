@@ -15,6 +15,9 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
   request.mockResolvedValue({ ok: true })
+  // These tests simulate an active, PIN-verified remote session — the screen
+  // gate requires the remote-control permission to be granted for that.
+  useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS, remoteControl: true } })
   vi.stubGlobal('window', globalThis)
   vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia: display } })
   vi.stubGlobal('document', { createElement: (tag: string) => tag === 'canvas' ? canvas : {

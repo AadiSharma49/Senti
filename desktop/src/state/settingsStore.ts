@@ -3,6 +3,14 @@ import { create } from 'zustand'
 export interface SettingsState {
   setupCompleted: boolean
 
+  /**
+   * True once the user has been through the explicit permission flow — the
+   * onboarding permissions step, or any toggle in the Control Center. OS-level
+   * captures (microphone) stay gated until then, so a fresh install can never
+   * trigger a permission prompt the user hasn't seen the explanation for.
+   */
+  permissionsReviewed: boolean
+
   permissions: {
     openApps: boolean
     closeApps: boolean
@@ -27,6 +35,7 @@ export interface SettingsState {
   setShowWork: (on: boolean) => void
   setConfirmActions: (on: boolean) => void
   setSetupCompleted: (completed: boolean) => void
+  markPermissionsReviewed: () => void
   resetConfiguration: () => void
 }
 
@@ -110,6 +119,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   permissions: loadPermissions(),
 
   setupCompleted: loadSetupCompleted(),
+  permissionsReviewed: safe<boolean>('senti:permissionsReviewed', false),
   showWork: safe<boolean>('senti:showWork', true),
   confirmActions: safe<boolean>('senti:confirmActions', false),
 
@@ -143,9 +153,15 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ setupCompleted: completed })
   },
 
+  markPermissionsReviewed: () => {
+    persist('senti:permissionsReviewed', true)
+    set({ permissionsReviewed: true })
+  },
+
   resetConfiguration: () => {
     try {
       localStorage.removeItem('senti:setupCompleted')
+      localStorage.removeItem('senti:permissionsReviewed')
     } catch {
       // ignore storage errors
     }
@@ -155,6 +171,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
     set({
       setupCompleted: false,
+      permissionsReviewed: false,
     })
   },
 }))

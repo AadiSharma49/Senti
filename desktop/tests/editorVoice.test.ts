@@ -29,7 +29,7 @@ class Utter {
 
 afterEach(() => {
   useWakeStore.getState().stop()
-  useSettingsStore.setState({ permissions: DEFAULT_PERMISSIONS })
+  useSettingsStore.setState({ permissions: DEFAULT_PERMISSIONS, setupCompleted: false, permissionsReviewed: false })
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -65,7 +65,12 @@ it('voices and shows the actual local result; the next chat, status and reflecti
       { name: 'Online Guy Neural', lang: 'en-US', localService: false }, { name: 'Offline', lang: 'en-US', localService: true },
     ],
   } })
-  useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS, codeBridge: true } })
+  useSettingsStore.setState({
+    permissions: { ...DEFAULT_PERMISSIONS, codeBridge: true },
+    // These tests drive an already-set-up, listening Sentinel.
+    setupCompleted: true,
+    permissionsReviewed: true,
+  })
   await useWakeStore.getState().start()
   await heard('Read my active file')
   expect(codeBridgeRequest.mock.calls).toEqual([['get_active_file', {}]])

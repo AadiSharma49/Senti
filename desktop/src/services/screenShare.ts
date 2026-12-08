@@ -1,5 +1,7 @@
 import { api } from './api'
 import type { ApiResponse } from '../vite-env'
+import { useSettingsStore } from '../state/settingsStore'
+import { remoteScreenAllowed, screenContextAllowed, screenShareAllowed } from './permissionCatalog'
 
 const SCREEN_PATH = '/api/device/screen'
 const FRAME_INTERVAL_MS = 1000
@@ -252,6 +254,8 @@ export function setFastFrames(value: boolean): void {
   scheduleUploads()
 }
 export async function startScreenShare(): Promise<boolean> {
+  // Never call getDisplayMedia without the explicit screen-share permission.
+  if (!screenShareAllowed(useSettingsStore.getState().permissions)) return false
   manual = true
   if (issue?.kind === 'stopped') setIssue(null)
   const gen = generation
@@ -264,6 +268,8 @@ export async function startScreenShare(): Promise<boolean> {
 }
 /** Remote host only. Independent of a manual share that may already be running. */
 export async function getScreenStream(): Promise<MediaStream | null> {
+  // A remote session may only take the screen while remote control is granted.
+  if (!remoteScreenAllowed(useSettingsStore.getState().permissions)) return null
   remote = true
   if (issue?.kind === 'stopped') setIssue(null)
   const gen = generation
@@ -293,6 +299,7 @@ export function setContextCapture(on: boolean): void {
 export async function contextStill(): Promise<string | null> {
   // Don't spend CPU on a second JPEG encoder or uplink on vision while driving.
   if (!context || remote) return null
+  if (!screenContextAllowed(useSettingsStore.getState().permissions)) return null
   const c = await acquire()
   return c && context && !remote ? jpeg(c) : null
 }

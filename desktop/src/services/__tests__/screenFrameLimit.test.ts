@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as share from '../screenShare'
 import type { ScreenUploadIssue } from '../screenShare'
+import { DEFAULT_PERMISSIONS, useSettingsStore } from '../../state/settingsStore'
 
 /**
  * What the PC does when /api/device/screen says a frame is too big.
@@ -64,6 +65,7 @@ afterEach(async () => {
   await share.stopScreenShare()
   share.dismissScreenUploadIssue()
   unsubscribe()
+  useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS } })
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -132,6 +134,8 @@ describe('screen frame uploads and the server size limit', () => {
   })
 
   it('a remote-control session keeps its capture while the JPEG fallback is blocked, and resumes when a frame fits', async () => {
+    // A remote session only exists once remote control has been granted.
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS, remoteControl: true } })
     screen = NEVER_FITS
     await share.getScreenStream()
     await tick(20_000)

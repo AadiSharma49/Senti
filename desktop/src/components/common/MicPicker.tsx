@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { AudioCapture } from '../../services/audioCapture'
+import { useSettingsStore } from '../../state/settingsStore'
 import {
   HEARD_LEVEL,
   defaultOptionLabel,
@@ -29,6 +30,10 @@ interface MicPickerProps {
 const QUIET_HINT_MS = 6000
 
 export default function MicPicker({ onChosen, confirmLabel = 'Use this microphone' }: MicPickerProps) {
+  // Opening a mic IS the OS permission request, so it may only happen while
+  // the user has voice switched on in the explicit permission flow. With the
+  // permission off this picker never touches getUserMedia.
+  const micAllowed = useSettingsStore((s) => s.permissions.alwaysListening)
   const [inventory, setInventory] = useState<MicInventory>({ inputs: [], windowsDefault: null })
   const [loaded, setLoaded] = useState(false)
   const saved = useRef(AudioCapture.savedMic()).current
@@ -73,6 +78,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
   // one would let a slow open for the previous pick finish after the new one
   // started, leaving two streams on one instance.
   useEffect(() => {
+    if (!micAllowed) return
     let alive = true
     const capture = new AudioCapture()
     setLevel(0)
@@ -124,7 +130,16 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
       clearTimeout(quietTimer)
       capture.dispose()
     }
-  }, [selected])
+  }, [selected, micAllowed])
+
+  if (!micAllowed) {
+    return (
+      <div className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/50">
+        Microphone access is off. Turn on “Talk to Sentinel anywhere” to choose and test a
+        microphone — Sentinel won’t open the mic while that permission is off.
+      </div>
+    )
+  }
 
   const options = [
     { id: '', label: defaultOptionLabel(inventory) },

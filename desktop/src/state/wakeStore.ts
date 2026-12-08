@@ -10,6 +10,7 @@ import { say, deviceLang } from '../services/greetingService'
 import { runAction } from '../services/actions'
 import { answerLocalCommand } from '../services/localCommands'
 import { parseWake, parseDismiss } from '../services/wakeParse'
+import { micCaptureAllowed } from '../services/permissionCatalog'
 import { reportActivity } from '../services/statusReporter'
 import { useSettingsStore } from './settingsStore'
 import { useUiStore } from './uiStore'
@@ -324,7 +325,10 @@ export const useWakeStore = create<WakeStore>((set, get) => ({
 
   start: async () => {
     if (get().state !== 'off' || starting) return
-    if (!useSettingsStore.getState().permissions.alwaysListening) return
+    // The microphone is only ever opened for an explicitly granted voice
+    // permission — never on a fresh install that hasn't been through the
+    // permission flow, and never after the user declined it.
+    if (!micCaptureAllowed(useSettingsStore.getState())) return
     // Guards the seconds spent loading the model and opening the mic, during
     // which state is still 'off' — a second start() then would open a second,
     // leaked microphone stream.

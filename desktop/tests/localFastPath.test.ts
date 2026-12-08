@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Reply } from '../src/services/assistantService'
 import { UtteranceRecorder, type UtteranceCallback } from '../src/services/utteranceRecorder'
 import { useWakeStore } from '../src/state/wakeStore'
+import { useSettingsStore } from '../src/state/settingsStore'
 
 /**
  * The fast path in its real place: the wake store's turn handling.
@@ -59,12 +60,16 @@ beforeEach(async () => {
   })
   const { audioCapture } = await import('../src/services/audioCapture')
   vi.spyOn(audioCapture, 'start').mockResolvedValue()
+  // These tests drive an already-set-up, listening Sentinel — the mic gate
+  // requires the permission flow to have been completed.
+  useSettingsStore.setState({ setupCompleted: true, permissionsReviewed: true })
   await wake().start()
   wake().engage()
 })
 
 afterEach(() => {
   wake().stop()
+  useSettingsStore.setState({ setupCompleted: false, permissionsReviewed: false })
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()

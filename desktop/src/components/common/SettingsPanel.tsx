@@ -22,6 +22,7 @@ import RemoteFiles from '../remote/RemoteFiles'
 import CodeBridgeSettings from './CodeBridgeSettings'
 import ScreenContextHistory from './ScreenContextHistory'
 import DesktopActionLog from './DesktopActionLog'
+import PermissionList from './PermissionList'
 import UpdateSection from './UpdateSection'
 import { useUpdateStore } from '../../state/updateStore'
 
@@ -45,7 +46,6 @@ export default function SettingsPanel() {
   const micLevel = useWakeStore((s) => s.micLevel)
   const micThreshold = useWakeStore((s) => s.micThreshold)
   const speaking = useWakeStore((s) => s.speaking)
-  const setPermissions = useSettingsStore((s) => s.setPermissions)
   const [screenSharing, setScreenSharing] = useState(false)
   const [screenIssue, setScreenIssue] = useState<ScreenUploadIssue | null>(null)
   useEffect(() => onScreenShareChange(setScreenSharing), [])
@@ -436,70 +436,16 @@ export default function SettingsPanel() {
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <h4 className="section-title">What Sentinel can do</h4>
           <p className="section-sub mb-3">
-            Sentinel only ever does what you switch on here.
+            Sentinel only ever does what you switch on here — the same list you saw during
+            setup. Changes apply immediately; no restart needed.
           </p>
-          <div className="grid gap-2">
-            {([
-              {
-                key: 'alwaysListening',
-                title: 'Talk to Sentinel anywhere',
-                hint: 'Say its name, say hello, or press Ctrl+Shift+Space — then just talk, like a call. Listening happens only on this PC; audio is never uploaded.',
-              },
-              {
-                key: 'openApps',
-                title: 'Open & focus apps',
-                hint: '“Open Chrome”, “switch to VS Code”, “pull up YouTube”. Restricted to allowlisted safe apps.',
-              },
-              {
-                key: 'files',
-                title: 'Open & reveal files and folders',
-                hint: '“Open my downloads”, “find my resume”, “show budget in File Explorer”. Scoped to your user folders — never edits or deletes.',
-              },
-              { key: 'seeScreen', title: 'Look at my screen when I ask', hint: '“Take a screenshot”, “help me with this”, “what does this error mean”. Captures one frame only when you ask.' },
-              { key: 'watchScreen', title: 'Watch my screen in the background', hint: 'Samples your screen every ~3 seconds when it changes so Sentinel already has context before you ask. Shows a red stop badge the whole time. Off by default.' },
-              { key: 'screenShare', title: 'Share screen to my devices', hint: 'Stream this PC live to your own phone/laptop. Shows a red badge while active.' },
-              { key: 'clipboardSync', title: 'Sync clipboard between my devices', hint: 'Copy on this PC, paste on your laptop (and back). Text only — uploads everything you copy (including passwords) while enabled. Off by default.' },
-              { key: 'remoteControl', title: 'Allow remote control of this PC', hint: 'Let another of your devices drive this mouse and keyboard. Needs a remote PIN below. A banner shows the whole time, and you can stop it instantly.' },
-              { key: 'proactive', title: 'Let Sentinel talk to me first', hint: 'It notices what you’re doing and speaks up now and then. Reads the window title only — never your screen — and stays quiet for long stretches.' },
-              { key: 'systemControl', title: 'Volume and locking', hint: '“Turn it up”, “lock my PC”.' },
-              { key: 'closeApps', title: 'Close running apps', hint: '“Close Chrome”. Off by default.' },
-              { key: 'cleanup', title: 'Delete temporary files', hint: 'Frees disk space. Off by default.' },
-            ] as const).map((p) => (
-              <div key={p.key} className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="font-semibold text-white">{p.title}</div>
-                    <div className="mt-1 text-xs text-secondary">{p.hint}</div>
-                  </div>
-                  <button
-                    onClick={() => {
-                      const nextVal = !permissions[p.key]
-                      if (p.key === 'watchScreen' && nextVal && !permissions.seeScreen) {
-                        setPermissions({ watchScreen: true, seeScreen: true })
-                      } else if (p.key === 'seeScreen' && !nextVal && permissions.watchScreen) {
-                        setPermissions({ seeScreen: false, watchScreen: false })
-                      } else {
-                        setPermissions({ [p.key]: nextVal })
-                      }
-                    }}
-                    aria-pressed={permissions[p.key]}
-                    aria-label={p.title}
-                    className={`relative h-7 w-12 shrink-0 rounded-full transition ${
-                      permissions[p.key] ? 'bg-accent' : 'bg-white/15'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 h-5 w-5 rounded-full bg-black transition-all ${
-                        permissions[p.key] ? 'left-6' : 'left-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {p.key === 'watchScreen' && <ScreenContextHistory />}
+          <PermissionList
+            renderExtra={(key) => (
+              <>
+                {key === 'watchScreen' && <ScreenContextHistory />}
 
                 {/* Proof it is actually hearing you — the answer to "it ignored me". */}
-                {p.key === 'alwaysListening' && permissions.alwaysListening && (
+                {key === 'alwaysListening' && permissions.alwaysListening && (
                   <div className="mt-3 space-y-2 border-t border-white/5 pt-3 text-xs">
                     <div>
                       <span className="text-white/35">Status: </span>
@@ -592,7 +538,7 @@ export default function SettingsPanel() {
 
                 {/* A real click here, so starting the stream never depends on
                     the OS honoring a request that came from voice or the phone. */}
-                {p.key === 'screenShare' && permissions.screenShare && (
+                {key === 'screenShare' && permissions.screenShare && (
                   <div className="mt-3 border-t border-white/5 pt-3">
                     <button
                       onClick={() => void (screenSharing ? stopScreenShare() : startScreenShare())}
@@ -616,9 +562,9 @@ export default function SettingsPanel() {
                     </div>
                   </div>
                 )}
-              </div>
-            ))}
-          </div>
+              </>
+            )}
+          />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
