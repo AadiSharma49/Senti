@@ -15,7 +15,7 @@ import { startReporting, stopReporting } from './services/statusReporter'
 import { startCommandPolling, stopCommandPolling } from './services/commandPoller'
 import { startClipboardSync, stopClipboardSync } from './services/clipboardSync'
 import { startRemoteHost, stopRemoteHost } from './services/remoteHost'
-import { startProactive, stopProactive } from './services/proactive'
+import { startProactive, stopProactive, withProactivePermission } from './services/proactive'
 import { startFileHost, stopFileHost } from './services/fileHost'
 import { startScreenContext, stopScreenContext } from './services/screenContext'
 import { AudioCapture } from './services/audioCapture'
@@ -59,13 +59,6 @@ function App() {
   useEffect(() => {
     return useUpdateStore.getState().init()
   }, [])
-
-  // Greet once, when Senti comes online.
-  useEffect(() => {
-    if (!signedIn) return
-    void useGreetingStore.getState().greet()
-    return () => useGreetingStore.getState().reset()
-  }, [signedIn])
 
   // Listen for "Senti" in the background — hands-free from anywhere.
   useEffect(() => {
@@ -126,7 +119,15 @@ function App() {
   useEffect(() => {
     if (signedIn && settings.permissions.proactive) startProactive()
     else stopProactive()
+    return stopProactive
   }, [signedIn, settings.permissions.proactive])
+
+  // Try once on startup, after the service starts. Enabling it later is not a startup.
+  useEffect(() => {
+    if (!signedIn) return
+    void withProactivePermission((signal, allowed) => useGreetingStore.getState().greet(signal, allowed))
+    return () => useGreetingStore.getState().reset()
+  }, [signedIn])
 
   // Opt-in background screen context (off by default; paused while hidden).
   useEffect(() => {

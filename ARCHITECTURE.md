@@ -98,6 +98,15 @@ and `connect-src` allows only `'self'` and the configured Sentinel API origin.
 activity journal (`activity.json` — app, day, rough time-of-day, minutes) lets
 Sentinel reflect every few hours without recording timestamped window titles.
 
+**Proactive controls.** The desktop persists the master switch, local-time quiet
+hours, and the most recent 25 proactive actions in `userData/proactive.json`,
+independent of the renderer port. The renderer invalidates pending automatic
+work when permission is withdrawn; main rechecks consent before automatic
+requests, HUD display, and journal or memory writes. A new learned fact gets a
+durable history entry linked to its exact memory ID before it is saved. During
+quiet hours the optional screen watcher pauses too; the status heartbeat only
+reads RAM and disk space. User-requested actions keep their own permissions.
+
 ## The dashboard
 
 Accounts, device pairing, the cloud AI endpoints, and the web dashboard.

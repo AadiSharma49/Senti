@@ -1,7 +1,7 @@
 import { api } from './api'
 import type { ApiResponse } from '../vite-env'
 import { useSettingsStore } from '../state/settingsStore'
-import { remoteScreenAllowed, screenContextAllowed, screenShareAllowed } from './permissionCatalog'
+import { remoteScreenAllowed, screenShareAllowed } from './permissionCatalog'
 
 const SCREEN_PATH = '/api/device/screen'
 const FRAME_INTERVAL_MS = 1000
@@ -76,7 +76,7 @@ let opening: Promise<Capture | null> | null = null
 let generation = 0
 let manual = false
 let remote = false
-let context = false
+let context: (() => boolean) | null = null // permission for one uninterrupted watcher session
 let fast = false
 let paused = false
 let timer: number | null = null
@@ -124,15 +124,16 @@ function emit(): void {
 }
 
 async function open(gen: number): Promise<Capture | null> {
+  const wanted = () => gen === generation && (manual || remote || context?.())
   const video = constraints(quality)
   let stream: MediaStream
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({ video, audio: true })
   } catch {
-    if (gen !== generation) return null
+    if (!wanted()) return null
     try { stream = await navigator.mediaDevices.getDisplayMedia({ video, audio: false }) } catch { return null }
   }
-  if (gen !== generation || !stream.getVideoTracks().length) {
+  if (!wanted() || !stream.getVideoTracks().length) {
     stream.getTracks().forEach(t => t.stop())
     return null
   }
@@ -292,16 +293,17 @@ export function releaseRemoteScreen(): void {
   if (wasSharing && !manual) void markCold()
 }
 
-export function setContextCapture(on: boolean): void {
-  context = on
-  if (!on && !remote && !manual) void stopScreenShare()
+export function setContextCapture(allowed: (() => boolean) | null): void {
+  if (context === allowed) return
+  context = allowed
+  if (!context && !remote && !manual) void stopScreenShare()
 }
 export async function contextStill(): Promise<string | null> {
   // Don't spend CPU on a second JPEG encoder or uplink on vision while driving.
-  if (!context || remote) return null
-  if (!screenContextAllowed(useSettingsStore.getState().permissions)) return null
+  const allowed = context
+  if (remote || !allowed?.()) return null
   const c = await acquire()
-  return c && context && !remote ? jpeg(c) : null
+  return c && !remote && context === allowed && allowed() ? jpeg(c) : null
 }
 async function markCold(): Promise<void> {
   try { await api(SCREEN_PATH, { method: 'DELETE' }) } catch { /* expires server-side */ }
@@ -314,7 +316,8 @@ async function stop(why: ScreenUploadIssue | null): Promise<void> {
   const wasSharing = manual || remote || timer !== null
   generation++ // cancel a pending getDisplayMedia, including after stop/start
   opening = null
-  manual = remote = context = fast = paused = false
+  context = null
+  manual = remote = fast = paused = false
   failures = 0
   // The next share may be another screen or server: start from the sharpest encode again.
   encode = 0

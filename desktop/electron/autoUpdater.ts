@@ -451,8 +451,13 @@ function safeRmDir(dirPath: string): void {
 function writeJsonAtomic(filePath: string, data: unknown): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const tmpPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8')
-  fs.renameSync(tmpPath, filePath)
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8')
+    fs.renameSync(tmpPath, filePath)
+  } catch (err) {
+    safeUnlink(tmpPath)
+    throw err
+  }
 }
 
 export class AutoUpdater {
@@ -485,6 +490,7 @@ export class AutoUpdater {
   private startupTimer: ReturnType<typeof setTimeout> | null = null
   private periodicTimer: ReturnType<typeof setInterval> | null = null
   private inFlightCheck: Promise<UpdateSnapshot> | null = null
+  private inFlightApply: Promise<UpdateApplyResult> | null = null
   private activeAbort: AbortController | null = null
   private stopped = false
 
@@ -567,7 +573,7 @@ export class AutoUpdater {
    * nag the user again until the deferral window expires or a newer release arrives.
    */
   deferUpdate(durationMs: number = this.deferDurationMs): UpdateSnapshot {
-    const version = this.state.availableVersion ?? this.stagedMeta?.version
+    const version = this.stagedMeta?.version ?? this.state.availableVersion
     if (!version) return this.getState()
 
     const nowMs = this.now()
@@ -597,6 +603,9 @@ export class AutoUpdater {
    * the background. Coalesces concurrent callers so two checks never race.
    */
   checkForUpdates(): Promise<UpdateSnapshot> {
+    if (this.inFlightApply || this.state.status === 'applying') {
+      return Promise.resolve(this.getState())
+    }
     if (this.inFlightCheck) return this.inFlightCheck
     const run = this.runCheckCycle().finally(() => {
       if (this.inFlightCheck === run) this.inFlightCheck = null
@@ -610,20 +619,38 @@ export class AutoUpdater {
    * signature) and launch the installer only after all checks pass.
    * Never runs automatically — only when explicitly requested by the user.
    */
-  async applyUpdate(): Promise<UpdateApplyResult> {
+  applyUpdate(): Promise<UpdateApplyResult> {
+    if (this.inFlightApply) return this.inFlightApply
+    const run = this.runApplyUpdate().finally(() => {
+      if (this.inFlightApply === run) this.inFlightApply = null
+    })
+    this.inFlightApply = run
+    return run
+  }
+
+  private async runApplyUpdate(): Promise<UpdateApplyResult> {
+    if (this.activeAbort) {
+      this.activeAbort.abort()
+      this.activeAbort = null
+    }
     if (!this.stagedMeta) {
       const err = this.makeError('apply-failed', 'No verified update is currently staged.')
-      this.updateState({ status: 'error', error: err, stagedReady: false, promptVisible: false })
+      this.updateState({
+        status: 'error',
+        error: err,
+        ...this.stagedRecoveryPatch(),
+      })
       return { ok: false, error: err }
     }
 
-    const stagedPath = this.stagedFilePath(this.stagedMeta)
+    const meta = this.stagedMeta
+    const stagedPath = this.stagedFilePath(meta)
     const verification = await this.verifyStagedArtifact(stagedPath, {
-      version: this.stagedMeta.version,
-      sha512: this.stagedMeta.sha512,
-      sha256: this.stagedMeta.sha256,
-      size: this.stagedMeta.size,
-      signature: this.stagedMeta.signature,
+      version: meta.version,
+      sha512: meta.sha512,
+      sha256: meta.sha256,
+      size: meta.size,
+      signature: meta.signature,
     })
 
     if (!verification.ok) {
@@ -633,14 +660,21 @@ export class AutoUpdater {
       this.updateState({
         status: 'error',
         error: err,
-        stagedReady: false,
-        promptVisible: false,
         progress: null,
+        ...this.stagedRecoveryPatch(),
       })
       return { ok: false, error: err }
     }
 
-    this.updateState({ status: 'applying', promptVisible: false, error: null })
+    this.updateState({
+      status: 'applying',
+      availableVersion: meta.version,
+      releaseNotes: meta.releaseNotes,
+      releaseDate: meta.releaseDate,
+      stagedReady: true,
+      promptVisible: false,
+      error: null,
+    })
 
     try {
       const launched = this.launchInstaller ? await this.launchInstaller(stagedPath) : false
@@ -649,8 +683,7 @@ export class AutoUpdater {
         this.updateState({
           status: 'error',
           error: err,
-          stagedReady: true,
-          promptVisible: false,
+          ...this.stagedRecoveryPatch(),
         })
         return { ok: false, error: err }
       }
@@ -661,8 +694,7 @@ export class AutoUpdater {
       this.updateState({
         status: 'error',
         error: err,
-        stagedReady: true,
-        promptVisible: false,
+        ...this.stagedRecoveryPatch(),
       })
       return { ok: false, error: err }
     }
@@ -904,6 +936,32 @@ export class AutoUpdater {
     return this.downloadAndVerify(manifest, checkedAt)
   }
 
+  private stagedRecoveryPatch(
+    candidate: StagedReadyMetadata | null = this.stagedMeta
+  ): Partial<UpdateSnapshot> {
+    if (candidate && fs.existsSync(this.stagedFilePath(candidate))) {
+      const suppressed = this.isVersionDeferred(candidate.version)
+      return {
+        stagedReady: true,
+        availableVersion: candidate.version,
+        releaseNotes: candidate.releaseNotes,
+        releaseDate: candidate.releaseDate,
+        deferredVersion: suppressed ? this.deferral!.version : null,
+        deferredUntil: suppressed ? this.deferral!.deferUntil : null,
+        promptVisible: false,
+      }
+    }
+    return {
+      stagedReady: false,
+      availableVersion: null,
+      releaseNotes: null,
+      releaseDate: null,
+      deferredVersion: null,
+      deferredUntil: null,
+      promptVisible: false,
+    }
+  }
+
   private handleNonFatalError(
     code: UpdateErrorCode,
     detail: string,
@@ -911,15 +969,14 @@ export class AutoUpdater {
     checkedAt?: number
   ): UpdateSnapshot {
     const err = this.makeError(code, detail)
-    // If a verified update was already staged on disk, keep `stagedReady: true` intact
-    // while clearly reporting the error on the failed check.
+    // If a verified update was already staged on disk, keep its metadata and
+    // `stagedReady: true` intact while clearly reporting the failed check.
     this.updateState({
       status: 'error',
       error: err,
       progress: null,
       ...(checkedAt !== undefined ? { lastCheckedAt: checkedAt } : {}),
-      stagedReady: Boolean(previousReady && fs.existsSync(this.stagedFilePath(previousReady))),
-      promptVisible: false,
+      ...this.stagedRecoveryPatch(previousReady),
     })
     return this.getState()
   }
@@ -934,6 +991,9 @@ export class AutoUpdater {
         signal: controller.signal,
         headers: { Accept: 'application/json, text/yaml, text/plain, */*' },
       })
+      if (res.url && !isSafeUpdateUrl(res.url)) {
+        throw new Error(`Unsafe redirect target while fetching update manifest: ${res.url}`)
+      }
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} fetching update manifest`)
       }
@@ -963,6 +1023,17 @@ export class AutoUpdater {
         method: 'GET',
         signal: controller.signal,
       })
+      if (res.url && !isSafeUpdateUrl(res.url)) {
+        const err = this.makeError('network-error', `Unsafe redirect target while downloading update: ${res.url}`)
+        this.updateState({
+          status: 'error',
+          error: err,
+          progress: null,
+          lastCheckedAt: checkedAt,
+          ...this.stagedRecoveryPatch(),
+        })
+        return this.getState()
+      }
       if (!res.ok) {
         const err = this.makeError('network-error', `HTTP ${res.status} downloading update`)
         this.updateState({
@@ -970,14 +1041,15 @@ export class AutoUpdater {
           error: err,
           progress: null,
           lastCheckedAt: checkedAt,
-          promptVisible: false,
+          ...this.stagedRecoveryPatch(),
         })
         return this.getState()
       }
 
+      const hasContentEncoding = Boolean(res.headers?.get?.('content-encoding')?.trim())
       const contentLengthHeader = res.headers?.get?.('content-length')
       const headerBytes =
-        contentLengthHeader && /^\d+$/.test(contentLengthHeader.trim())
+        !hasContentEncoding && contentLengthHeader && /^\d+$/.test(contentLengthHeader.trim())
           ? Number(contentLengthHeader.trim())
           : null
       const expectedTotal = manifest.size ?? headerBytes
@@ -989,7 +1061,7 @@ export class AutoUpdater {
           error: err,
           progress: null,
           lastCheckedAt: checkedAt,
-          promptVisible: false,
+          ...this.stagedRecoveryPatch(),
         })
         return this.getState()
       }
@@ -1090,6 +1162,12 @@ export class AutoUpdater {
         return this.failAndDiscardPart(partPath, 'signature-failed', sigResult.detail, checkedAt)
       }
 
+      // If shutdown or apply started while verifying, drop the staged part without mutating ready/.
+      if (this.stopped || this.inFlightApply) {
+        safeUnlink(partPath)
+        return this.getState()
+      }
+
       // 4. Promote verified artifact atomically into `ready/<version>/<filename>`.
       const versionDir = path.join(this.readyDir, manifest.version)
       fs.mkdirSync(versionDir, { recursive: true })
@@ -1140,6 +1218,10 @@ export class AutoUpdater {
       }
       safeUnlink(partPath)
 
+      if (this.stopped || this.inFlightApply) {
+        return this.getState()
+      }
+
       const code: UpdateErrorCode = isOfflineError(err) ? 'offline' : 'download-corrupted'
       const detail = err instanceof Error ? err.message : String(err)
       const updateErr = this.makeError(code, detail)
@@ -1148,8 +1230,7 @@ export class AutoUpdater {
         error: updateErr,
         progress: null,
         lastCheckedAt: checkedAt,
-        promptVisible: false,
-        stagedReady: Boolean(this.stagedMeta && fs.existsSync(this.stagedFilePath(this.stagedMeta))),
+        ...this.stagedRecoveryPatch(),
       })
       return this.getState()
     } finally {
@@ -1180,8 +1261,7 @@ export class AutoUpdater {
       error: err,
       progress: null,
       lastCheckedAt: checkedAt,
-      promptVisible: false,
-      stagedReady: Boolean(this.stagedMeta && fs.existsSync(this.stagedFilePath(this.stagedMeta))),
+      ...this.stagedRecoveryPatch(),
     })
     return this.getState()
   }
@@ -1257,18 +1337,23 @@ export class AutoUpdater {
       if (!stat.isFile() || stat.size !== expected.size || stat.size <= 0) {
         return { ok: false, code: 'download-corrupted', detail: 'Staged installer file size mismatch.' }
       }
-      const bytes = fs.readFileSync(filePath)
-      if (expected.sha512) {
-        const want = decodeDigest(expected.sha512, 64)
-        if (!want || !digestsEqual(hashBuffer(bytes, 'sha512'), want)) {
-          return { ok: false, code: 'integrity-failed', detail: 'Staged SHA-512 checksum mismatch.' }
-        }
+      const wantSha512 = expected.sha512 ? decodeDigest(expected.sha512, 64) : null
+      const wantSha256 = expected.sha256 ? decodeDigest(expected.sha256, 32) : null
+      if (!wantSha512 && !wantSha256) {
+        return { ok: false, code: 'integrity-failed', detail: 'Staged update metadata is missing a valid checksum.' }
       }
-      if (expected.sha256) {
-        const want = decodeDigest(expected.sha256, 32)
-        if (!want || !digestsEqual(hashBuffer(bytes, 'sha256'), want)) {
-          return { ok: false, code: 'integrity-failed', detail: 'Staged SHA-256 checksum mismatch.' }
-        }
+      if (expected.sha512 && !wantSha512) {
+        return { ok: false, code: 'integrity-failed', detail: 'Staged SHA-512 checksum metadata is invalid.' }
+      }
+      if (expected.sha256 && !wantSha256) {
+        return { ok: false, code: 'integrity-failed', detail: 'Staged SHA-256 checksum metadata is invalid.' }
+      }
+      const bytes = fs.readFileSync(filePath)
+      if (wantSha512 && !digestsEqual(hashBuffer(bytes, 'sha512'), wantSha512)) {
+        return { ok: false, code: 'integrity-failed', detail: 'Staged SHA-512 checksum mismatch.' }
+      }
+      if (wantSha256 && !digestsEqual(hashBuffer(bytes, 'sha256'), wantSha256)) {
+        return { ok: false, code: 'integrity-failed', detail: 'Staged SHA-256 checksum mismatch.' }
       }
       const sig = this.verifySignatureChecksSync(filePath, expected.signature)
       if (!sig.ok) {

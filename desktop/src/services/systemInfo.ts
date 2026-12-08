@@ -12,22 +12,27 @@ import { habitsContext } from './reflection'
  * Read-only and deliberately narrow — memory, disk, top processes, startup
  * count. No file contents, no screen, no history.
  */
-export async function getSystemSnapshot(): Promise<SystemSnapshot | null> {
+export async function getSystemSnapshot(allowed?: () => boolean): Promise<SystemSnapshot | null> {
   try {
-    const snap = await window.senti?.systemInfo?.()
-    if (!snap) return null
+    if (allowed && !allowed()) return null
+    const snap = await window.senti?.systemInfo?.(!!allowed)
+    if ((allowed && !allowed()) || !snap) return null
     // Fetched alongside, not inside, systemInfo: it shells out to PowerShell
     // and shouldn't be able to delay or fail the vitals everything else needs.
     try {
-      const win = await window.senti?.activeWindow?.()
+      const win = await window.senti?.activeWindow?.(!!allowed)
+      if (allowed && !allowed()) return null
       if (win) snap.activeWindow = win
     } catch {
       // Not knowing the focused window is survivable.
     }
     try {
+      if (allowed && !allowed()) return null
       const habits = await habitsContext()
+      if (allowed && !allowed()) return null
       if (habits) snap.habits = habits
     } catch {
+      if (allowed && !allowed()) return null
       // No journal yet, or it failed to read — Senti just knows less.
     }
     return snap

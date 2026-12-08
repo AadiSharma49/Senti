@@ -376,11 +376,112 @@ describe('AutoUpdater — background download, failure safety, and deferral beha
     const res4 = await updater4.checkForUpdates()
     expect(res4.status).toBe('error')
     expect(res4.error?.code).toBe('integrity-failed')
-    // Earlier verified 0.3.0 stage and running 0.2.0 install both remain completely intact!
+    // Earlier verified 0.3.0 stage and running 0.2.0 install both remain completely intact,
+    // and availableVersion reverts to 0.3.0 rather than misreporting the failed 0.4.0 as ready.
     expect(res4.stagedReady).toBe(true)
+    expect(res4.availableVersion).toBe('0.3.0')
     expect(fs.existsSync(path.join(storageDir, 'ready', '0.3.0', 'Sentinel-Setup-0.3.0.exe'))).toBe(true)
     expect(listStagingFiles()).toEqual([])
     assertCurrentInstallUntouched()
+
+    // Applying still installs the verified 0.3.0 binary, never the rejected 0.4.0.
+    const applyRes = await updater4.applyUpdate()
+    expect(applyRes).toEqual({ ok: true })
+    expect(launchInstaller).toHaveBeenCalledTimes(1)
+    expect(launchInstaller.mock.calls[0][0]).toContain(path.join('ready', '0.3.0', 'Sentinel-Setup-0.3.0.exe'))
+  })
+
+  it('rejects tampered ready.json missing checksums, unsafe redirects, and coalesces concurrent applyUpdate calls', async () => {
+    const installerBytes = Buffer.from('GENUINE-STAGED-INSTALLER-0.3.0-EXTRA')
+    const feedUrl = 'https://updates.example.com/latest.json'
+    const downloadUrl = 'https://updates.example.com/Sentinel-Setup-0.3.0.exe'
+
+    // 1. Unsafe redirect target on manifest or download must fail closed without staging files
+    const redirectFetch = vi.fn(async () => {
+      const resp = makeResponse(
+        JSON.stringify({
+          version: '0.3.0',
+          url: downloadUrl,
+          sha512: sha512Base64(installerBytes),
+          size: installerBytes.length,
+        })
+      )
+      Object.defineProperty(resp, 'url', { value: 'http://evil.example/latest.json' })
+      return resp
+    })
+    const redirectUpdater = new AutoUpdater({
+      currentVersion: '0.2.0',
+      storageDir,
+      feedUrl,
+      fetchImpl: redirectFetch as unknown as typeof fetch,
+    })
+    const redirRes = await redirectUpdater.checkForUpdates()
+    expect(redirRes.status).toBe('error')
+    expect(redirRes.error?.code).toBe('network-error')
+    expect(redirRes.stagedReady).toBe(false)
+    expect(redirRes.availableVersion).toBeNull()
+    assertCurrentInstallUntouched()
+
+    // 2. Stage a genuine 0.3.0 update, then strip checksums from ready.json — restart must fail closed
+    const goodFetch = vi.fn(async (input: string | URL | Request) => {
+      if (String(input) === feedUrl) {
+        return makeResponse(
+          JSON.stringify({
+            version: '0.3.0',
+            url: downloadUrl,
+            sha512: sha512Base64(installerBytes),
+            size: installerBytes.length,
+          })
+        )
+      }
+      return makeResponse(installerBytes)
+    })
+    const updater = new AutoUpdater({
+      currentVersion: '0.2.0',
+      storageDir,
+      feedUrl,
+      fetchImpl: goodFetch as unknown as typeof fetch,
+    })
+    expect((await updater.checkForUpdates()).status).toBe('ready')
+
+    const readyJsonPath = path.join(storageDir, 'ready', 'ready.json')
+    const tamperedMeta = JSON.parse(fs.readFileSync(readyJsonPath, 'utf8'))
+    tamperedMeta.sha512 = null
+    tamperedMeta.sha256 = null
+    fs.writeFileSync(readyJsonPath, JSON.stringify(tamperedMeta))
+
+    const rebooted = new AutoUpdater({
+      currentVersion: '0.2.0',
+      storageDir,
+      feedUrl,
+      fetchImpl: goodFetch as unknown as typeof fetch,
+    })
+    expect(rebooted.getState().status).toBe('idle')
+    expect(rebooted.getState().stagedReady).toBe(false)
+    expect(fs.existsSync(readyJsonPath)).toBe(false)
+
+    // 3. Re-stage 0.3.0 and invoke applyUpdate() twice concurrently — installer launches only once
+    let finishLaunch!: (ok: boolean) => void
+    const launchInstaller = vi.fn(() => new Promise<boolean>((r) => { finishLaunch = r }))
+    const quitApp = vi.fn()
+    const applyUpdater = new AutoUpdater({
+      currentVersion: '0.2.0',
+      storageDir,
+      feedUrl,
+      fetchImpl: goodFetch as unknown as typeof fetch,
+      launchInstaller,
+      quitApp,
+    })
+    expect((await applyUpdater.checkForUpdates()).status).toBe('ready')
+    const p1 = applyUpdater.applyUpdate()
+    const p2 = applyUpdater.applyUpdate()
+    await Promise.resolve()
+    finishLaunch(true)
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1).toEqual({ ok: true })
+    expect(r2).toEqual({ ok: true })
+    expect(launchInstaller).toHaveBeenCalledTimes(1)
+    expect(quitApp).toHaveBeenCalledTimes(1)
   })
 
   it('rejects failed cryptographic signatures, missing signatures, and invalid Authenticode checks', async () => {

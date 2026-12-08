@@ -1,5 +1,4 @@
 import { api } from './api'
-import { getSystemSnapshot } from './systemInfo'
 
 /**
  * statusReporter — pushes a small "what is Senti doing / how is the machine"
@@ -19,12 +18,20 @@ let timer: number | null = null
 let currentActivity = 'Idle'
 let working = false
 
+async function readVitals(): Promise<string | undefined> {
+  try {
+    const snap = await window.senti?.statusVitals?.()
+    if (!snap) return undefined
+    const { disk } = snap
+    return `${snap.ramUsedPct}% RAM${disk ? ` · ${disk.drive} ${disk.freeGB}GB free` : ''}`
+  } catch {
+    // Still report activity when machine vitals are unavailable.
+  }
+}
+
 async function push(): Promise<void> {
   try {
-    const snap = await getSystemSnapshot()
-    const vitals = snap
-      ? `${snap.ramUsedPct}% RAM${snap.disks?.[0] ? ` · ${snap.disks[0].drive} ${snap.disks[0].freeGB}GB free` : ''}`
-      : undefined
+    const vitals = await readVitals()
     await api('/api/device/status', {
       method: 'POST',
       body: { activity: currentActivity, vitals, status: working ? 'working' : 'idle' },

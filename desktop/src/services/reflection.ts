@@ -1,4 +1,5 @@
 import { askSenti, type ChatTurn } from './assistantService'
+import { useProactiveLogStore } from '../state/proactiveLogStore'
 import type { ActivityBucket } from '../vite-env'
 
 /**
@@ -76,17 +77,22 @@ function totalMinutes(buckets: ActivityBucket[]): number {
  * Read the journal, decide what's newly true about this person, and remember
  * it. Safe to call often; it only does real work on its own schedule.
  */
-export async function reflect(force = false): Promise<string[]> {
-  if (!force && Date.now() - lastReflection() < REFLECT_EVERY_MS) return []
+export async function reflect(force = false, allowed?: () => boolean): Promise<string[]> {
+  const stopped = () => allowed !== undefined && !allowed()
+  if (stopped() || (!force && Date.now() - lastReflection() < REFLECT_EVERY_MS)) return []
 
+  // Without an atomic insert receipt, automatic learning cannot offer a safe undo.
+  if (stopped() || (allowed && !window.senti?.memoryAddLearned)) return []
   const buckets = (await window.senti?.activityList?.()) ?? []
-  if (totalMinutes(buckets) < MIN_MINUTES) return []
+  if (stopped() || totalMinutes(buckets) < MIN_MINUTES) return []
 
   const summary = summarizeActivity(buckets)
-  if (!summary) return []
+  if (!summary || stopped()) return []
 
-  const known = ((await window.senti?.memoryList?.()) ?? []).map((m) => m.text)
+  const memories = (await window.senti?.memoryList?.()) ?? []
+  if (stopped()) return []
   markReflected()
+  const known = memories.map((m) => m.text)
 
   const prompt =
     `[Internal reflection — the user is NOT present and will not hear this. Below is how they ` +
@@ -98,7 +104,11 @@ export async function reflect(force = false): Promise<string[]> {
     `If nothing new is genuinely supported, reply with exactly: NONE]`
 
   const turns: ChatTurn[] = [{ role: 'user', content: prompt }]
-  const reply = await askSenti(turns, 'en-US', null)
+  if (stopped()) return []
+  const reply = allowed
+    ? await askSenti(turns, 'en-US', null, undefined, false, allowed)
+    : await askSenti(turns, 'en-US', null)
+  if (stopped()) return []
   const text = (reply.text || '').trim()
   if (!text || /^none\b/i.test(text)) return []
 
@@ -108,8 +118,24 @@ export async function reflect(force = false): Promise<string[]> {
     .filter((l) => l.length > 8 && l.length < 200)
     .slice(0, 3)
 
-  for (const f of facts) await window.senti?.memoryAdd?.(f)
-  return facts
+  if (!allowed) {
+    for (const f of facts) await window.senti?.memoryAdd?.(f)
+    return facts
+  }
+
+  const committed: string[] = []
+  for (const f of facts) {
+    if (!allowed()) break
+    const added = await window.senti?.memoryAddLearned?.(f)
+    // Main already persisted the Undo. Refresh the UI even if consent changed
+    // while waiting, without creating a second record or starting another insert.
+    if (added) {
+      useProactiveLogStore.getState().refresh()
+      committed.push(added.text)
+    }
+    if (!allowed()) break
+  }
+  return committed
 }
 
 /** What Senti has noticed about your habits, for conversation context. */

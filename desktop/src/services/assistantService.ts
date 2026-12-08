@@ -30,9 +30,11 @@ export interface Reply {
  * just said. Sending all of them buries the relevant ones once there are more
  * than a handful — see memoryRecall for how they're ranked.
  */
-async function loadMemories(query: string): Promise<string[]> {
+async function loadMemories(query: string, allowed?: () => boolean): Promise<string[] | null> {
   try {
+    if (allowed && !allowed()) return null
     const mems = await window.senti?.memoryList?.()
+    if (allowed && !allowed()) return null
     if (!Array.isArray(mems)) return []
     return rankMemories(
       mems.filter((m) => m?.text),
@@ -43,6 +45,9 @@ async function loadMemories(query: string): Promise<string[]> {
   }
 }
 
+// Autonomous callers treat text as generated content, not user-facing feedback.
+const emptyReply = (): Reply => ({ text: '', audio: null, action: null })
+
 export async function askSenti(
   messages: ChatTurn[],
   lang: string,
@@ -51,25 +56,36 @@ export async function askSenti(
   /** Live screen context from the background watcher. */
   screenContext?: Record<string, unknown> | null,
   /** Only a direct voice turn can execute a local editor action. */
-  voiceTurn = false
+  voiceTurn = false,
+  allowed?: () => boolean
 ): Promise<Reply> {
   // Rank against the newest user turn — that's what the reply must serve.
   const latest = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
-  const memories = await loadMemories(latest)
-  const res = await api<{
-    reply?: string
-    audio?: string
-    action?: { name: string; args: Record<string, unknown> } | null
-    error?: string
-  }>(CHAT_PATH, {
-    method: 'POST',
-    body: {
-      messages, language: lang, system: system || undefined, memories, screenContext,
-      codeBridgeVersion: voiceTurn && typeof window.senti?.codeBridgeRequest === 'function' ? CODE_BRIDGE_VERSION : undefined,
-    },
-  })
+  const memories = await loadMemories(latest, allowed)
+  if (memories === null || (allowed && !allowed())) return emptyReply()
+  let res
+  try {
+    res = await api<{
+      reply?: string
+      audio?: string
+      action?: { name: string; args: Record<string, unknown> } | null
+      error?: string
+    }>(CHAT_PATH, {
+      method: 'POST',
+      proactive: !!allowed,
+      body: {
+        messages, language: lang, system: system || undefined, memories, screenContext,
+        codeBridgeVersion: voiceTurn && typeof window.senti?.codeBridgeRequest === 'function' ? CODE_BRIDGE_VERSION : undefined,
+      },
+    })
+  } catch (error) {
+    if (allowed) return emptyReply()
+    throw error
+  }
+  if (allowed && !allowed()) return emptyReply()
 
   if (!res.ok) {
+    if (allowed) return emptyReply()
     const text =
       res.status === 401
         ? 'This device is not linked to an account yet. Open Settings and paste your pairing token.'
@@ -82,7 +98,9 @@ export async function askSenti(
   }
 
   const data = res.data || {}
-  const text = typeof data.reply === 'string' && data.reply.trim() ? data.reply.trim() : 'Sorry, I did not catch that.'
+  const generated = typeof data.reply === 'string' ? data.reply.trim() : ''
+  if (allowed && !generated) return emptyReply()
+  const text = generated || 'Sorry, I did not catch that.'
   const audio = typeof data.audio === 'string' && data.audio.startsWith('data:audio') ? data.audio : null
   const action = data.action && typeof data.action.name === 'string' ? data.action : null
   return { text, audio, action }

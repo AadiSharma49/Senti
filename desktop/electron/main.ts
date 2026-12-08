@@ -2,13 +2,14 @@ import {
   existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync,
   readdirSync, statSync, rmdirSync, renameSync,
 } from 'fs'
+import { statfs } from 'node:fs/promises'
 import { execFile, execFileSync, spawn } from 'child_process'
 import http from 'http'
 import os from 'os'
 import electron from 'electron'
 import type { BrowserWindow as BrowserWindowType, Display, IpcMainInvokeEvent } from 'electron'
 const { app, BrowserWindow, screen, ipcMain, globalShortcut, safeStorage, session, shell, Tray, Menu, nativeImage, powerSaveBlocker, desktopCapturer, clipboard, dialog, net } = electron
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { CodeBridgeServer, type CodeBridgeResult } from './codeBridge'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -39,6 +40,8 @@ import { InputOrder, RemoteKeyboard, type InputEvent } from './remoteKeyboard'
 import { drainInjector } from './drainInjector'
 import { BATTERY_PS, VOLUME_LEVEL_PS, parseBatteryOutput, parseVolumeOutput } from './localReads'
 import { AutoUpdater, type AuthenticodeResult } from './autoUpdater'
+import { proactivePreferences } from './proactivePreferences'
+import { PROACTIVE_LOG_LIMIT } from '../../shared/proactiveTypes'
 import {
   createInitialUpdateSnapshot,
   DEFAULT_UPDATE_FEED_URL,
@@ -442,25 +445,39 @@ export interface Memory {
   createdAt: number
 }
 
+const proactivePrefs = proactivePreferences(() => path.join(app.getPath('userData'), 'proactive.json'))
 const MEMORY_CAP = 200
 const memoryFile = () => path.join(app.getPath('userData'), 'memories.json')
 
-function loadMemories(): Memory[] {
+function loadMemories(mode: 'best-effort' | 'strict' = 'best-effort'): Memory[] {
   try {
-    if (!existsSync(memoryFile())) return []
     const parsed = JSON.parse(readFileSync(memoryFile(), 'utf8'))
-    return Array.isArray(parsed) ? parsed.filter((m) => m && typeof m.text === 'string') : []
-  } catch {
+    if (mode === 'best-effort') return Array.isArray(parsed) ? parsed.filter((m) => m && typeof m.text === 'string') : []
+    // Learning and Undo must not replace unreadable data or delete an ambiguous id.
+    if (!Array.isArray(parsed)) throw new Error('Invalid memories file')
+    const ids = new Set<string>()
+    for (const m of parsed) {
+      if (!m || typeof m.text !== 'string' || typeof m.id !== 'string' || !m.id ||
+          ids.has(m.id) || !Number.isFinite(m.createdAt)) throw new Error('Invalid memory entry')
+      ids.add(m.id)
+    }
+    return parsed
+  } catch (err) {
+    if (mode === 'strict' && (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
     return []
   }
 }
 
 function saveMemories(list: Memory[]): void {
+  const file = memoryFile()
+  const tmp = file + '.tmp'
+  mkdirSync(path.dirname(file), { recursive: true })
   try {
-    mkdirSync(path.dirname(memoryFile()), { recursive: true })
-    writeFileSync(memoryFile(), JSON.stringify(list.slice(-MEMORY_CAP)))
-  } catch {
-    // ignore
+    writeFileSync(tmp, JSON.stringify(list))
+    renameSync(tmp, file)
+  } catch (err) {
+    try { unlinkSync(tmp) } catch { /* nothing to clean up */ }
+    throw err
   }
 }
 
@@ -543,21 +560,44 @@ function recordActivity(processRaw: unknown, titleRaw: unknown, minutesRaw: unkn
     bucket.samples.push(title)
   }
 
+  if (!proactivePrefs.allowsProactiveAction()) return []
   saveJournal(list)
   return list
 }
 
-/** Add a fact, skipping near-duplicates. Returns the updated list. */
-function addMemory(textRaw: string): Memory[] {
-  const text = String(textRaw || '').trim().slice(0, 300)
-  if (!text) return loadMemories()
-  const list = loadMemories()
+/** Check and save synchronously so only the inserting caller gets an id for Undo. */
+function addMemory(textRaw: unknown, source: 'manual' | 'learned'): { list: Memory[]; added: Memory | null } {
+  const text = String(textRaw ?? '').trim().slice(0, 300)
+  const list = loadMemories(source === 'learned' ? 'strict' : 'best-effort')
+  if (source === 'learned' && list.length >= MEMORY_CAP) return { list, added: null }
   const norm = text.toLowerCase().replace(/\s+/g, ' ')
-  if (list.some((m) => m.text.toLowerCase().replace(/\s+/g, ' ') === norm)) return list
-  list.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text, createdAt: Date.now() })
-  const trimmed = list.slice(-MEMORY_CAP)
-  saveMemories(trimmed)
-  return trimmed
+  if (!text || list.some((m) => m.text.toLowerCase().replace(/\s+/g, ' ') === norm)) return { list, added: null }
+  const added = { id: randomUUID(), text, createdAt: Date.now() }
+  const trimmed = [...list, added].slice(-MEMORY_CAP)
+  if (source === 'learned') {
+    if (!proactivePrefs.allowsProactiveAction()) return { list, added: null }
+    const previous = proactivePrefs.read().entries ?? []
+    const receipt = { id: randomUUID(), memoryId: added.id, at: added.createdAt, text,
+      reason: 'Learned from patterns in your activity journal.' }
+    // Publish Undo first. Even if the renderer or main process exits before the reply,
+    // the fact can never become visible on disk without its matching receipt.
+    if (!proactivePrefs.saveLog([receipt, ...previous].slice(0, PROACTIVE_LOG_LIMIT))) return { list, added: null }
+    try {
+      // Saving the receipt can take us across the start of quiet hours.
+      if (!proactivePrefs.allowsProactiveAction()) {
+        proactivePrefs.saveLog(previous)
+        return { list, added: null }
+      }
+      saveMemories(trimmed)
+    } catch (err) {
+      // Memory replacement is atomic. Restore even a row evicted from a full history.
+      if (!proactivePrefs.saveLog(previous)) throw new Error('Could not restore history after the memory write failed')
+      throw err
+    }
+  } else {
+    saveMemories(trimmed)
+  }
+  return { list: trimmed, added }
 }
 
 // --- System awareness -------------------------------------------------
@@ -1708,6 +1748,7 @@ async function apiRequest(opts: {
   method?: string
   body?: unknown
   auth?: boolean
+  proactive?: boolean
 }): Promise<{ ok: boolean; status: number; data: unknown }> {
   const { baseUrl, path: p, method = 'GET', body, auth = true } = opts
 
@@ -1729,6 +1770,9 @@ async function apiRequest(opts: {
   }
 
   try {
+    if (opts.proactive && !proactivePrefs.allowsProactiveAction()) {
+      return { ok: false, status: 403, data: { error: 'Proactive activity is paused' } }
+    }
     const res = await fetch(targetUrl, {
       method: verb,
       headers,
@@ -2136,7 +2180,22 @@ ipcMain.handle('senti:set-api-base', async (_e: unknown, raw: unknown) => {
 })
 
 // Real machine vitals, so the assistant can answer about THIS computer.
-ipcMain.handle('senti:system-info', () => systemSnapshot())
+ipcMain.handle('senti:system-info', (_e, proactive) =>
+  proactive === true && !proactivePrefs.allowsProactiveAction() ? null : systemSnapshot()
+)
+
+// The background heartbeat only needs RAM and free space. Avoid the full
+// system snapshot here: on Windows it enumerates processes and startup apps.
+ipcMain.handle('senti:status-vitals', async () => {
+  const ramUsedPct = Math.round((1 - os.freemem() / os.totalmem()) * 100)
+  const root = path.parse(os.homedir()).root
+  try {
+    const { bavail, bsize } = await statfs(root)
+    // Never send a UNC server/share name if the user's home is on a network drive.
+    const drive = process.platform === 'win32' ? (/^[A-Z]:/i.exec(root)?.[0] ?? 'Disk') : '/'
+    return { ramUsedPct, disk: { drive, freeGB: +(bavail * bsize / 1024 ** 3).toFixed(1) } }
+  } catch { return { ramUsedPct } }
+})
 
 ipcMain.handle('senti:code-bridge-pair', pairBridge)
 ipcMain.handle('senti:code-bridge-disable', e => trustedBridgeCaller(e) ? disableBridge() : bridgeError('Not available outside Sentinel.'))
@@ -2246,13 +2305,22 @@ ipcMain.handle('senti:set-screen-source', (_e, displayId: unknown) => {
   return true
 })
 
+ipcMain.on('senti:read-proactive-data', e => { e.returnValue = proactivePrefs.read() })
+ipcMain.on('senti:save-proactive-policy', (e, policy: unknown) => { e.returnValue = proactivePrefs.savePolicy(policy) })
+ipcMain.on('senti:save-proactive-log', (e, entries: unknown) => { e.returnValue = proactivePrefs.saveLog(entries) })
+
 // Senti's memory — read into every conversation, written by the `remember`
 // tool, and yours to inspect or wipe.
 ipcMain.handle('senti:memory-list', () => loadMemories())
-ipcMain.handle('senti:memory-add', (_e: unknown, text: unknown) => addMemory(String(text ?? '')))
+ipcMain.handle('senti:memory-add', (_e: unknown, text: unknown) => addMemory(text, 'manual').list)
+ipcMain.on('senti:memory-add-learned', (e, text: unknown) => {
+  try { e.returnValue = { ok: true, added: addMemory(text, 'learned').added } }
+  catch { e.returnValue = { ok: false } }
+})
 ipcMain.handle('senti:memory-forget', (_e: unknown, id: unknown) => {
-  const list = loadMemories().filter((m) => m.id !== String(id))
-  saveMemories(list)
+  const memories = loadMemories('strict')
+  const list = memories.filter((m) => m.id !== String(id))
+  if (list.length !== memories.length) saveMemories(list)
   return list
 })
 ipcMain.handle('senti:memory-clear', () => {
@@ -2261,9 +2329,10 @@ ipcMain.handle('senti:memory-clear', () => {
 })
 
 // The activity journal Senti learns your habits from. Local, aggregated.
-ipcMain.handle('senti:activity-record', (_e: unknown, p: unknown, t: unknown, m: unknown) =>
-  recordActivity(p, t, m)
-)
+ipcMain.on('senti:activity-record', (event, p: unknown, t: unknown, m: unknown) => {
+  try { event.returnValue = recordActivity(p, t, m) }
+  catch { event.returnValue = [] }
+})
 ipcMain.handle('senti:activity-list', () => loadJournal())
 ipcMain.handle('senti:activity-clear', () => {
   saveJournal([])
@@ -2333,7 +2402,9 @@ ipcMain.handle('senti:lock-workstation', () => lockWorkstation())
 ipcMain.handle('senti:power', (_e: unknown, mode: unknown) => powerAction(mode))
 
 // What you're focused on — so Senti can speak up about it. Title bar only.
-ipcMain.handle('senti:active-window', () => activeWindow())
+ipcMain.handle('senti:active-window', (_e, proactive) =>
+  proactive === true && !proactivePrefs.allowsProactiveAction() ? null : activeWindow()
+)
 
 // Remote control: apply input from the machine driving this one.
 ipcMain.handle('senti:remote-input', (_e: unknown, events: unknown) => injectInput(events))
@@ -2354,7 +2425,7 @@ ipcMain.handle('senti:battery', () => readBattery())
 ipcMain.handle('senti:volume-level', () => readVolumeLevel())
 
 ipcMain.handle('senti:api', (_e: unknown, req: unknown) => {
-  const r = (req ?? {}) as { baseUrl?: string; path?: string; method?: string; body?: unknown; auth?: boolean }
+  const r = (req ?? {}) as { baseUrl?: string; path?: string; method?: string; body?: unknown; auth?: boolean; proactive?: boolean }
   if (typeof r.path !== 'string') {
     return { ok: false, status: 400, data: { error: 'Bad request' } }
   }
@@ -2364,6 +2435,7 @@ ipcMain.handle('senti:api', (_e: unknown, req: unknown) => {
     method: typeof r.method === 'string' ? r.method : 'GET',
     body: r.body,
     auth: r.auth !== false,
+    proactive: r.proactive === true,
   })
 })
 
@@ -2499,11 +2571,12 @@ function setWindowMode(mode: WindowMode): void {
 }
 
 /** Grow the orb to centre-screen while Senti is being spoken to. */
-function showHud(): void {
-  if (!mainWindow || mainWindow.isDestroyed() || windowMode !== 'hud') return
+function showHud(): boolean {
+  if (!mainWindow || mainWindow.isDestroyed() || windowMode !== 'hud') return false
   positionHud(true)
   mainWindow.showInactive()
   mainWindow.setAlwaysOnTop(true, 'screen-saver')
+  return true
 }
 
 /** Shrink back to the small corner presence — it stays visible, not hidden. */
@@ -2562,21 +2635,21 @@ function updateTrayMenu(): void {
   if (!tray) return
   const isHidden = mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()
   const upd = updater?.getState()
-  const updateItem: Electron.MenuItemConstructorOptions =
-    upd?.status === 'ready' && upd.availableVersion
-      ? {
-          label: `Update ready (v${upd.availableVersion}) — Restart to apply`,
-          click: () => {
-            void updater?.applyUpdate()
-          },
-        }
-      : {
-          label: upd?.status === 'checking' ? 'Checking for updates…' : 'Check for updates',
-          enabled: upd?.status !== 'checking' && upd?.status !== 'downloading' && upd?.status !== 'applying',
-          click: () => {
-            void updater?.checkForUpdates()
-          },
-        }
+  const readyToApply = Boolean(upd?.stagedReady && upd.availableVersion && upd.status !== 'applying')
+  const updateItem: Electron.MenuItemConstructorOptions = readyToApply
+    ? {
+        label: `Update ready (v${upd!.availableVersion}) — Restart to apply`,
+        click: () => {
+          void updater?.applyUpdate()
+        },
+      }
+    : {
+        label: upd?.status === 'checking' ? 'Checking for updates…' : 'Check for updates',
+        enabled: upd?.status !== 'checking' && upd?.status !== 'downloading' && upd?.status !== 'applying',
+        click: () => {
+          void updater?.checkForUpdates()
+        },
+      }
   const template: Electron.MenuItemConstructorOptions[] = [
     {
       label: isHidden ? 'Show Sentinel' : 'Hide Sentinel',
@@ -2601,8 +2674,8 @@ function updateTrayMenu(): void {
   ]
   tray.setContextMenu(Menu.buildFromTemplate(template))
   tray.setToolTip(
-    upd?.status === 'ready' && upd.availableVersion
-      ? `Sentinel — update v${upd.availableVersion} ready`
+    readyToApply
+      ? `Sentinel — update v${upd!.availableVersion} ready`
       : isHidden
       ? 'Sentinel — hidden, listening'
       : 'Sentinel — listening for you'
@@ -2659,6 +2732,10 @@ ipcMain.handle('senti:exit-fullscreen', () => {
 ipcMain.handle('senti:hud-show', () => {
   showHud()
   return true
+})
+ipcMain.on('senti:hud-show-proactive', (event) => {
+  try { event.returnValue = proactivePrefs.allowsProactiveAction() && showHud() }
+  catch { event.returnValue = false }
 })
 ipcMain.handle('senti:hud-hide', () => {
   hideHud()
@@ -2809,6 +2886,7 @@ function initAutoUpdater(): void {
     onStateChange: broadcastUpdateState,
   })
   updater.start()
+  broadcastUpdateState(updater.getState())
 }
 
 ipcMain.handle('senti:update-get-state', () => {

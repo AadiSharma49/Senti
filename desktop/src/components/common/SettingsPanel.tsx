@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useUiStore } from '../../state/uiStore'
 import { useSettingsStore } from '../../state/settingsStore'
+import { useProactiveLogStore } from '../../state/proactiveLogStore'
 import { useDeviceStore } from '../../state/deviceStore'
 import { useWakeStore } from '../../state/wakeStore'
 import { syncPolicyFromDashboard } from '../../services/policySync'
@@ -23,6 +24,7 @@ import CodeBridgeSettings from './CodeBridgeSettings'
 import ScreenContextHistory from './ScreenContextHistory'
 import DesktopActionLog from './DesktopActionLog'
 import PermissionList from './PermissionList'
+import ProactiveControls from './ProactiveControls'
 import UpdateSection from './UpdateSection'
 import { useUpdateStore } from '../../state/updateStore'
 
@@ -253,9 +255,27 @@ export default function SettingsPanel() {
     setTimeout(() => setPeerMsg((m) => ({ ...m, [d.id]: '' })), 6000)
   }
 
-  const forgetMemory = async (id: string) => {
-    const m = await window.senti?.memoryForget?.(id)
-    if (Array.isArray(m)) setMemories(m)
+  const hasLoggedMemories = useProactiveLogStore((s) => s.entries.some((entry) => !!entry.memoryId))
+  const [forgetError, setForgetError] = useState('')
+  const forgetMemories = async (id?: string) => {
+    const all = id === undefined
+    if (all && !window.confirm('Make Sentinel forget everything it knows about you?')) return
+    setForgetError('')
+    // Use the log, not just the disk list: an evicted memory may still have a history row.
+    const ids = all
+      ? useProactiveLogStore.getState().entries.flatMap((entry) => entry.memoryId ? [entry.memoryId] : [])
+      : [id]
+    try {
+      const remaining = all ? await window.senti?.memoryClear?.() : await window.senti?.memoryForget?.(id)
+      const confirmed = Array.isArray(remaining) && (all
+        ? remaining.length === 0
+        : remaining.every((memory) => typeof memory?.id === 'string' && memory.id !== id))
+      if (!confirmed) throw new Error('Deletion not confirmed')
+      setMemories(remaining)
+      useProactiveLogStore.getState().forgetLoggedMemories(ids)
+    } catch {
+      setForgetError(all ? 'Couldn’t forget all memories. Try again.' : 'Couldn’t forget this memory. Try again.')
+    }
   }
   // Reflect on demand, so you can watch it learn instead of waiting hours.
   const [learning, setLearning] = useState(false)
@@ -277,12 +297,6 @@ export default function SettingsPanel() {
     }
     setLearning(false)
     setTimeout(() => setLearnMsg(''), 8000)
-  }
-
-  const clearAllMemories = async () => {
-    if (!window.confirm('Make Sentinel forget everything it knows about you?')) return
-    const m = await window.senti?.memoryClear?.()
-    if (Array.isArray(m)) setMemories(m)
   }
 
   const saveServer = async () => {
@@ -373,21 +387,29 @@ export default function SettingsPanel() {
           {(updateSnapshot.status === 'checking' ||
             updateSnapshot.status === 'up-to-date' ||
             updateSnapshot.status === 'downloading' ||
-            updateSnapshot.status === 'ready') && (
+            updateSnapshot.status === 'ready' ||
+            updateSnapshot.status === 'error') && (
             <span
               data-testid="settings-header-update-pill"
               className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[0.65rem] font-medium sm:inline-flex ${
-                updateSnapshot.status === 'ready'
+                updateSnapshot.status === 'ready' ||
+                (updateSnapshot.status === 'error' && updateSnapshot.stagedReady && updateSnapshot.availableVersion)
                   ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
                   : updateSnapshot.status === 'up-to-date'
                   ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-300/90'
+                  : updateSnapshot.status === 'error'
+                  ? 'border-rose-400/40 bg-rose-500/10 text-rose-200'
                   : 'border-accent/40 bg-accent/10 text-accent'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  updateSnapshot.status === 'ready' || updateSnapshot.status === 'up-to-date'
+                  updateSnapshot.status === 'ready' ||
+                  updateSnapshot.status === 'up-to-date' ||
+                  (updateSnapshot.status === 'error' && updateSnapshot.stagedReady && updateSnapshot.availableVersion)
                     ? 'bg-emerald-400'
+                    : updateSnapshot.status === 'error'
+                    ? 'bg-rose-400'
                     : 'animate-pulse bg-accent'
                 }`}
               />
@@ -395,8 +417,11 @@ export default function SettingsPanel() {
                 ? 'Checking for updates'
                 : updateSnapshot.status === 'downloading'
                 ? `Downloading v${updateSnapshot.availableVersion}`
-                : updateSnapshot.status === 'ready'
+                : updateSnapshot.status === 'ready' ||
+                  (updateSnapshot.status === 'error' && updateSnapshot.stagedReady && updateSnapshot.availableVersion)
                 ? `Update ready · v${updateSnapshot.availableVersion}`
+                : updateSnapshot.status === 'error'
+                ? 'Update issue'
                 : 'Up to date'}
             </span>
           )}
@@ -443,6 +468,11 @@ export default function SettingsPanel() {
             renderExtra={(key) => (
               <>
                 {key === 'watchScreen' && <ScreenContextHistory />}
+                {key === 'proactive' && (
+                  <ProactiveControls
+                    onMemoryUndone={(id) => setMemories((prev) => prev.filter((memory) => memory.id !== id))}
+                  />
+                )}
 
                 {/* Proof it is actually hearing you — the answer to "it ignored me". */}
                 {key === 'alwaysListening' && permissions.alwaysListening && (
@@ -589,9 +619,9 @@ export default function SettingsPanel() {
               >
                 {learning ? 'Thinking…' : 'Learn from my habits'}
               </button>
-              {memories.length > 0 && (
+              {(memories.length > 0 || hasLoggedMemories) && (
                 <button
-                  onClick={clearAllMemories}
+                  onClick={() => void forgetMemories()}
                   className="rounded-full border border-red-400/30 px-3 py-1 text-xs text-red-300 hover:bg-red-500/10"
                 >
                   Forget all
@@ -599,6 +629,7 @@ export default function SettingsPanel() {
               )}
             </div>
           </div>
+          {forgetError && <div role="alert" className="mb-2 text-xs text-red-300">{forgetError}</div>}
           {learnMsg && <div className="mb-2 text-xs text-accent">{learnMsg}</div>}
           {memories.length === 0 ? (
             <div className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/45">
@@ -615,7 +646,7 @@ export default function SettingsPanel() {
                 >
                   <span className="text-sm text-white/85">{m.text}</span>
                   <button
-                    onClick={() => forgetMemory(m.id)}
+                    onClick={() => void forgetMemories(m.id)}
                     className="shrink-0 text-xs text-white/40 hover:text-red-300"
                     aria-label="Forget this"
                   >

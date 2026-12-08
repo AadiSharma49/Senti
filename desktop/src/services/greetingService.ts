@@ -92,7 +92,7 @@ export interface Greeting {
 /** Get a greeting: from the account (in the device's language) if linked, else local. */
 export async function fetchGreeting(lang: string): Promise<Greeting> {
   const res = await api<{ greeting?: string; audio?: string }>(
-    `${GREETING_PATH}?lang=${encodeURIComponent(lang)}`
+    `${GREETING_PATH}?lang=${encodeURIComponent(lang)}`, { proactive: true }
   )
   // Unlinked, offline, or rate limited — never block an unlock on the network.
   if (!res.ok) return { text: localGreeting(), audio: null }
@@ -104,23 +104,61 @@ export async function fetchGreeting(lang: string): Promise<Greeting> {
   return { text, audio }
 }
 
-/** Play pre-generated human-voice audio. Resolves when it ends (or times out). */
-function playAudio(dataUri: string): Promise<void> {
-  return new Promise((resolve) => {
-    try {
-      const audio = new Audio(dataUri)
-      let done = false
-      const finish = () => {
-        if (done) return
-        done = true
-        resolve()
-      }
-      audio.onended = finish
-      audio.onerror = finish
-      audio.play().catch(finish)
-      setTimeout(finish, 12000)
-    } catch {
+interface PlaybackRequest { manual: boolean }
+interface OutputDevice {
+  synth?: SpeechSynthesis
+  start: (finish: () => void, started: () => void) => void
+  detach: () => void
+  stop: () => void
+}
+
+// One request may be loading voices while the previous output is still audible.
+// Neither a wait timeout nor an idle wake store means that output has ended.
+let preparing: PlaybackRequest | undefined
+let playing: (PlaybackRequest & { stop: () => void; synth?: SpeechSynthesis }) | undefined
+export function isManualSpeechActive(): boolean {
+  return !!(preparing?.manual || playing?.manual)
+}
+
+function playOutput(
+  request: PlaybackRequest, device: OutputDevice, waitMs: number, stopAtDeadline: boolean,
+  signal?: AbortSignal, allowed?: () => boolean, onStarted?: () => void,
+): Promise<void> {
+  return new Promise(resolve => {
+    const permitted = () => (!allowed || allowed()) && !signal?.aborted
+    const ready = () => permitted() && preparing === request
+    const finish = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
+      device.detach()
+      if (playing?.stop === stop) playing = undefined
       resolve()
+    }
+    const stop = () => {
+      const owns = playing?.stop === stop
+      finish()
+      if (owns) device.stop()
+    }
+    // For ordinary manual replies only the wait expires. The single owner's
+    // end/error handlers remain until playback finishes or a new reply stops it.
+    const timer = setTimeout(stopAtDeadline ? stop : resolve, waitMs)
+    signal?.addEventListener('abort', stop)
+    try {
+      if (!ready()) return finish()
+      const previous = playing
+      previous?.stop()
+      // Stopping a previous utterance already reset this synth's shared queue.
+      if (device.synth && device.synth !== previous?.synth) {
+        if (!ready()) return finish()
+        device.synth.cancel()
+      }
+      if (!ready()) return finish()
+      playing = { manual: request.manual, stop, synth: device.synth }
+      device.start(finish, () => {
+        try { if (playing?.stop === stop && permitted()) onStarted?.() } catch { /* optional reporting */ }
+      })
+    } catch {
+      stop()
     }
   })
 }
@@ -129,21 +167,20 @@ function playAudio(dataUri: string): Promise<void> {
 
 let cachedVoices: SpeechSynthesisVoice[] | null = null
 
-function loadVoices(): Promise<SpeechSynthesisVoice[]> {
+function loadVoices(synth: SpeechSynthesis, signal?: AbortSignal): Promise<SpeechSynthesisVoice[]> {
   return new Promise((resolve) => {
-    const synth = window.speechSynthesis
-    if (!synth) return resolve([])
     const now = synth.getVoices()
-    if (now.length) return resolve(now)
-    // Voices load asynchronously on first use
-    let done = false
+    if (now.length || signal?.aborted) return resolve(now)
+    // Voices load asynchronously on first use.
     const finish = () => {
-      if (done) return
-      done = true
-      resolve(synth.getVoices())
+      clearTimeout(timer)
+      synth.removeEventListener('voiceschanged', finish)
+      signal?.removeEventListener('abort', finish)
+      resolve(signal?.aborted ? [] : synth.getVoices())
     }
-    synth.addEventListener('voiceschanged', finish, { once: true })
-    setTimeout(finish, 1500)
+    const timer = setTimeout(finish, 1500)
+    synth.addEventListener('voiceschanged', finish)
+    signal?.addEventListener('abort', finish)
   })
 }
 
@@ -174,26 +211,38 @@ function pickVoice(voices: SpeechSynthesisVoice[], lang: string): SpeechSynthesi
 
 /**
  * Speak a greeting: play the human-voice audio when available, otherwise
- * fall back to the browser's built-in voice.
+ * fall back to the browser's built-in voice. onStarted reports accepted playback.
  */
-export async function say(greeting: Greeting, lang: string): Promise<void> {
-  if (!greeting.localOnly && greeting.audio) {
-    await playAudio(greeting.audio)
-    return
-  }
-  // A full source file or test log is not useful as a minutes-long utterance.
-  // Keep the actual result on the HUD and voice a clearly bounded preview.
-  const text = greeting.localOnly && greeting.text.length > 320
-    ? `${greeting.text.slice(0, 320)}… End of preview.` : greeting.text
-  await speak(text, lang, greeting.localOnly)
-}
-
-/** Speak text aloud with the browser voice. Resolves when speech ends (or times out). */
-export async function speak(text: string, lang: string, localOnly = false): Promise<void> {
-  const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
-  if (!synth) return
+export async function say(greeting: Greeting, lang: string, signal?: AbortSignal, allowed?: () => boolean, onStarted?: () => void): Promise<void> {
+  // Automatic callers always carry a signal or permission guard; manual replies
+  // don't. Reject an automatic request before it can supersede a manual one.
+  const manual = !signal && !allowed
+  if (signal?.aborted || allowed?.() === false || (!manual && isManualSpeechActive())) return
+  const request = preparing = { manual }
+  const { localOnly, audio } = greeting
   try {
-    if (!cachedVoices?.length) cachedVoices = await loadVoices()
+    if (!localOnly && audio) {
+      const clip = new Audio(audio)
+      return playOutput(request, {
+        start: (finish, started) => {
+          clip.onended = clip.onerror = finish
+          clip.play().then(started, finish)
+        },
+        detach: () => { clip.onended = clip.onerror = null },
+        stop: () => clip.pause(),
+      }, 12_000, !manual, signal, allowed, onStarted)
+    }
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+    if (!synth) return
+    if (!cachedVoices?.length) {
+      const voices = await loadVoices(synth, signal)
+      if (preparing !== request || signal?.aborted || allowed?.() === false) return
+      cachedVoices = voices
+    }
+    // A full source file or test log is not useful as a minutes-long utterance.
+    // Keep the actual result on the HUD and voice a clearly bounded preview.
+    const text = localOnly && greeting.text.length > 320
+      ? `${greeting.text.slice(0, 320)}… End of preview.` : greeting.text
     const voice = pickVoice(localOnly ? cachedVoices.filter(v => v.localService) : cachedVoices, lang)
     // An unspecified/default voice can also be online. When there is no offline
     // voice, speak only this non-sensitive notice and leave the result on screen.
@@ -203,17 +252,25 @@ export async function speak(text: string, lang: string, localOnly = false): Prom
     utter.rate = 0.96
     utter.pitch = 0.9
     utter.volume = 1
-    synth.cancel()
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        if (localOnly) synth.cancel() // don't resume recording over private speech
-        resolve()
-      }, localOnly ? 35_000 : 9000)
-      utter.onend = utter.onerror = () => { clearTimeout(timer); resolve() }
-      synth.speak(utter)
-    })
+    return playOutput(request, {
+      synth,
+      start: (finish, started) => {
+        utter.onend = utter.onerror = finish
+        synth.speak(utter)
+        started()
+      },
+      detach: () => { utter.onend = utter.onerror = null },
+      stop: () => synth.cancel(),
+    }, localOnly ? 35_000 : 9000, !!localOnly || !manual, signal, allowed, onStarted)
   } catch {
     // No audio device/voice — the outcome is still shown locally.
+  } finally {
+    if (preparing === request) preparing = undefined
   }
+}
+
+/** Speak text aloud with the browser voice. Resolves when speech ends (or times out). */
+export function speak(text: string, lang: string, localOnly = false, signal?: AbortSignal, allowed?: () => boolean, onStarted?: () => void): Promise<void> {
+  return say({ text, audio: null, localOnly }, lang, signal, allowed, onStarted)
 }
 

@@ -27,17 +27,22 @@ function isValidSnapshot(val: unknown): val is UpdateSnapshot {
   )
 }
 
+let stateSeq = 0
+
 export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   snapshot: createInitialUpdateSnapshot(FALLBACK_APP_VERSION),
 
   setSnapshot: (snapshot) => {
+    stateSeq++
     set({ snapshot })
   },
 
   init: () => {
     let alive = true
+    const initSeq = stateSeq
     const off = window.senti?.onUpdateState?.((next) => {
       if (alive && isValidSnapshot(next)) {
+        stateSeq++
         set({ snapshot: next })
       }
     })
@@ -46,7 +51,10 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       void window.senti
         .updateGetState()
         .then((next) => {
-          if (alive && isValidSnapshot(next)) set({ snapshot: next })
+          if (alive && stateSeq === initSeq && isValidSnapshot(next)) {
+            stateSeq++
+            set({ snapshot: next })
+          }
         })
         .catch(() => {
           // keep current snapshot
@@ -69,10 +77,12 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
         lastCheckedAt: Date.now(),
         error: null,
       }
+      stateSeq++
       set({ snapshot: next })
       return next
     }
 
+    stateSeq++
     set({
       snapshot: {
         ...get().snapshot,
@@ -84,6 +94,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     try {
       const next = await bridge()
       if (isValidSnapshot(next)) {
+        stateSeq++
         set({ snapshot: next })
         return next
       }
@@ -97,6 +108,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
           occurredAt: Date.now(),
         },
       }
+      stateSeq++
       set({ snapshot: failed })
       return failed
     }
@@ -118,6 +130,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
 
     const res = await bridge()
     if (!res?.ok && res?.error) {
+      stateSeq++
       set({
         snapshot: {
           ...get().snapshot,
@@ -140,6 +153,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
 
     // Immediately hide the prompt so deferral feels instant and never re-flashes.
     if (version) {
+      stateSeq++
       set({
         snapshot: {
           ...current,
@@ -155,6 +169,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       try {
         const next = await bridge(durationMs)
         if (isValidSnapshot(next)) {
+          stateSeq++
           set({ snapshot: next })
           return next
         }
@@ -166,6 +181,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   },
 
   reset: () => {
+    stateSeq++
     set({ snapshot: createInitialUpdateSnapshot(FALLBACK_APP_VERSION) })
   },
 }))

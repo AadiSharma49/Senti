@@ -85,6 +85,14 @@ let deviceChangeTimer: number | null = null
 
 /** True while a conversation is open (every utterance is for Senti). */
 let inConversation = false
+/** Only unanswered automatic invitations are owned by the proactive caller. */
+interface Invitation {
+  signal: AbortSignal
+  allowed?: () => boolean
+  cancel: () => void
+  adopted?: boolean
+}
+let invitation: Invitation | null = null
 let idleTimer: number | null = null
 /** The running back-and-forth, so replies have context. Cleared on exit. */
 let history: ChatTurn[] = []
@@ -131,8 +139,8 @@ export interface WakeStore {
   stop: () => void
   /** Re-open the microphone after the user picks a different one. */
   switchMic: () => Promise<void>
-  /** Open a conversation on demand — the talk hotkey and the orb use this. */
-  engage: () => void
+  /** No signal for manual engagement; automatic invitations are revocable until answered. */
+  engage: (signal?: AbortSignal, allowed?: () => boolean) => void
   /** Hide Senti completely — still listening, just invisible. */
   dismiss: () => void
   /** Bring Senti back — shows the window and opens a conversation. */
@@ -197,7 +205,26 @@ function keepConversationAlive(): void {
   idleTimer = window.setTimeout(() => endConversation(false), CONVERSATION_IDLE_MS)
 }
 
-function beginConversation(): void {
+function releaseInvitation(adopted = false): void {
+  if (!invitation) return
+  invitation.adopted = adopted
+  invitation.signal.removeEventListener('abort', invitation.cancel)
+  invitation = null
+}
+
+function beginConversation(signal?: AbortSignal, allowed?: () => boolean): void {
+  // Never hand an already manual conversation back to an automatic caller.
+  if (signal && ((inConversation && !invitation) || allowed?.() === false || signal.aborted)) return
+  releaseInvitation(!signal)
+  if (signal) {
+    const pending: Invitation = {
+      signal,
+      allowed,
+      cancel: () => { if (invitation === pending) endConversation(false) },
+    }
+    invitation = pending
+    signal.addEventListener('abort', pending.cancel, { once: true })
+  }
   const first = !inConversation
   inConversation = true
   if (first) {
@@ -205,11 +232,14 @@ function beginConversation(): void {
     playWakeChime()
   }
   useWakeStore.setState({ talking: true, state: 'heard', detail: 'Listening…' })
-  setHud(true)
+  if (!inConversation) return // a store subscriber may have cancelled the invitation
+  // An automatic invitation inherits the already-visible, policy-checked HUD.
+  if (!signal) setHud(true)
   keepConversationAlive()
 }
 
 function endConversation(spokenOff: boolean): void {
+  releaseInvitation()
   inConversation = false
   history = []
   if (idleTimer !== null) {
@@ -413,6 +443,7 @@ export const useWakeStore = create<WakeStore>((set, get) => ({
   },
 
   stop: () => {
+    releaseInvitation()
     stopScreenContext()
     micLost = false
     micSwitchPending = false
@@ -431,11 +462,9 @@ export const useWakeStore = create<WakeStore>((set, get) => ({
     set({ state: 'off', detail: '', enabled: false, talking: false, hidden: false, status: 'Not listening.', micLevel: 0 })
   },
 
-  engage: () => {
-    // Hotkey / orb tap: open a conversation right now, no wake word. If Senti
-    // isn't even listening (permission off), there's nothing to open.
+  engage: (signal, allowed) => {
     if (get().state === 'off') return
-    beginConversation()
+    beginConversation(signal, allowed)
   },
 
   switchMic: async () => {
@@ -466,16 +495,29 @@ async function onUtterance(utterance: Utterance): Promise<void> {
   if (utterance.duration < 0.4) return
 
   busy = true
+  const invitationAtCapture = invitation
   try {
     const heard = (await transcribeRaw(utterance)).trim()
-    if (!heard) return
+    if (!heard || useWakeStore.getState().state === 'off') return
     useWakeStore.setState({ lastHeard: heard })
 
+    // Quiet hours may have started while Whisper was working, before the timer
+    // delivers an abort. Close only that invitation; an explicit wake still
+    // gets the normal dormant wake-word path below.
+    const pending = invitation
+    if (pending && (pending.signal.aborted || pending.allowed?.() === false)) pending.cancel()
+
     if (inConversation) {
+      // An in-flight transcript belongs to its original invitation, even if a
+      // new conversation opened meanwhile. A hotkey can adopt that invitation;
+      // an explicit spoken wake can always engage the new conversation itself.
+      const stale = invitation !== invitationAtCapture && (invitation !== null || !invitationAtCapture?.adopted)
+      if (stale && !parseWake(heard).woke) return
       if (isEndPhrase(heard)) {
         endConversation(true)
         return
       }
+      releaseInvitation(true) // the user owns this conversation from the first accepted turn
       keepConversationAlive()
       await handleTurn(heard)
       return

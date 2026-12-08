@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveTypes'
 
 /**
  * The renderer's entire view of the outside world.
@@ -23,6 +24,9 @@ contextBridge.exposeInMainWorld('senti', {
   exitFullscreen: () => ipcRenderer.invoke('senti:exit-fullscreen'),
   /** Show the HUD (big orb) while Senti is being spoken to. */
   hudShow: () => ipcRenderer.invoke('senti:hud-show'),
+  // Complete the permission check and display in one native turn. A queued HUD
+  // request must not surface after the user revokes permission or quiet begins.
+  hudShowProactive: () => ipcRenderer.sendSync('senti:hud-show-proactive') === true,
   /** Shrink back to the small corner presence. */
   hudHide: () => ipcRenderer.invoke('senti:hud-hide'),
   /** Temporarily accept pointer/keyboard events on the HUD for an interactive confirmation prompt. */
@@ -75,7 +79,8 @@ contextBridge.exposeInMainWorld('senti', {
     }>,
 
   /** Real vitals for THIS machine, so the assistant can answer about it. */
-  systemInfo: () => ipcRenderer.invoke('senti:system-info'),
+  systemInfo: (proactive?: boolean) => ipcRenderer.invoke('senti:system-info', proactive),
+  statusVitals: () => ipcRenderer.invoke('senti:status-vitals'),
 
   /** Screenshots — only ever taken because you asked for one. */
   screenshotSave: () => ipcRenderer.invoke('senti:screenshot-save'),
@@ -98,15 +103,27 @@ contextBridge.exposeInMainWorld('senti', {
     catch { return { ok: false, text: 'Could not send the request to the VS Code bridge.' } }
   },
 
+  // Device-wide consent and history are ordered with native automatic writes.
+  readProactiveData: () => ipcRenderer.sendSync('senti:read-proactive-data'),
+  saveProactivePolicy: (policy: ProactivePolicy) => ipcRenderer.sendSync('senti:save-proactive-policy', policy) === true,
+  saveProactiveLog: (entries: ProactiveLogEntry[]) => ipcRenderer.sendSync('senti:save-proactive-log', entries) === true,
+
   /** Senti's memory — facts it keeps about you. Local file, never uploaded. */
   memoryList: () => ipcRenderer.invoke('senti:memory-list'),
   memoryAdd: (text: string) => ipcRenderer.invoke('senti:memory-add', text),
+  memoryAddLearned: async (text: string) => {
+    // Commit before yielding to another renderer event; keep the caller's Promise API.
+    const result = ipcRenderer.sendSync('senti:memory-add-learned', text)
+    if (result?.ok !== true) throw new Error('Could not save the learned memory.')
+    return result.added
+  },
   memoryForget: (id: string) => ipcRenderer.invoke('senti:memory-forget', id),
   memoryClear: () => ipcRenderer.invoke('senti:memory-clear'),
 
   /** The local, aggregated activity journal Senti learns your habits from. */
-  activityRecord: (process: string, title: string, minutes: number) =>
-    ipcRenderer.invoke('senti:activity-record', process, title, minutes),
+  // Like a learned insert, commit this sample in order with consent changes.
+  activityRecord: async (process: string, title: string, minutes: number) =>
+    ipcRenderer.sendSync('senti:activity-record', process, title, minutes),
   activityList: () => ipcRenderer.invoke('senti:activity-list'),
   activityClear: () => ipcRenderer.invoke('senti:activity-clear'),
   /** Hold the machine awake while a monitored task runs. */
@@ -137,7 +154,7 @@ contextBridge.exposeInMainWorld('senti', {
   lockWorkstation: () => ipcRenderer.invoke('senti:lock-workstation'),
   power: (mode: string) => ipcRenderer.invoke('senti:power', mode),
   /** The foreground window's title + process, so Sentinel can speak up about it. */
-  activeWindow: () => ipcRenderer.invoke('senti:active-window'),
+  activeWindow: (proactive?: boolean) => ipcRenderer.invoke('senti:active-window', proactive),
   /** Apply input from the machine remotely driving this one. */
   remoteInput: (events: unknown[]) => ipcRenderer.invoke('senti:remote-input', events),
   remoteInputStop: () => ipcRenderer.invoke('senti:remote-input-stop'),
@@ -150,7 +167,7 @@ contextBridge.exposeInMainWorld('senti', {
   battery: () => ipcRenderer.invoke('senti:battery') as Promise<{ percent: number; charging: boolean } | null>,
 
   // Backend access — the token is attached in main and pinned to the server configured there.
-  api: (req: { baseUrl?: string; path: string; method?: string; body?: unknown; auth?: boolean }) =>
+  api: (req: { baseUrl?: string; path: string; method?: string; body?: unknown; auth?: boolean; proactive?: boolean }) =>
     ipcRenderer.invoke('senti:api', req),
   tokenSet: (token: string) => ipcRenderer.invoke('senti:token-set', token),
   tokenClear: () => ipcRenderer.invoke('senti:token-clear'),

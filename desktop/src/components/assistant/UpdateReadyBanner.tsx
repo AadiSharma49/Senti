@@ -19,17 +19,21 @@ export default function UpdateReadyBanner() {
   const applyUpdate = useUpdateStore((s) => s.applyUpdate)
   const deferUpdate = useUpdateStore((s) => s.deferUpdate)
   const wakeState = useWakeStore((s) => s.state)
+  const wakeTalking = useWakeStore((s) => s.talking)
+  const wakeHidden = useWakeStore((s) => s.hidden)
   const pendingConfirm = useActionConfirmStore((s) => s.pending)
   const settingsOpen = useUiStore((s) => s.settingsOpen)
   const laterRef = useRef<HTMLButtonElement | null>(null)
 
-  const midVoiceTurn = wakeState === 'heard' || wakeState === 'working' || wakeState === 'speaking'
+  const midVoiceTurn =
+    wakeTalking || wakeState === 'heard' || wakeState === 'working' || wakeState === 'speaking'
   const visible =
     snapshot.status === 'ready' &&
     snapshot.stagedReady &&
     snapshot.promptVisible &&
     Boolean(snapshot.availableVersion) &&
     !midVoiceTurn &&
+    !wakeHidden &&
     !pendingConfirm &&
     !settingsOpen
 
@@ -51,10 +55,14 @@ export default function UpdateReadyBanner() {
     window.addEventListener('keydown', onKeyDown)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
-      // Do not disable HUD interactivity if an action confirmation dialog took over.
+      // Do not disable HUD interactivity or shrink the HUD if an action
+      // confirmation dialog or active conversation owns it.
       if (!useActionConfirmStore.getState().pending) {
         try {
           void window.senti?.setHudInteractive?.(false)
+          if (!useWakeStore.getState().talking) {
+            void window.senti?.hudHide?.()
+          }
         } catch {
           // outside Electron
         }

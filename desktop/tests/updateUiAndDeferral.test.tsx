@@ -164,12 +164,16 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
     }
     stateListeners.forEach((cb) => cb(readySnap))
 
-    // Hidden while Sentinel is mid-voice turn (never interrupts mid-task)
-    useWakeStore.setState({ state: 'working', detail: 'Working…' })
+    // Hidden while Sentinel is mid-voice turn, in a conversation, or hidden (never interrupts mid-task)
+    useWakeStore.setState({ state: 'working', detail: 'Working…', talking: false, hidden: false })
+    expect(renderClientMarkup(React.createElement(UpdateReadyBanner))).toBe('')
+    useWakeStore.setState({ state: 'listening', detail: '', talking: true, hidden: false })
+    expect(renderClientMarkup(React.createElement(UpdateReadyBanner))).toBe('')
+    useWakeStore.setState({ state: 'listening', detail: '', talking: false, hidden: true })
     expect(renderClientMarkup(React.createElement(UpdateReadyBanner))).toBe('')
 
-    // Visible once Sentinel is idle
-    useWakeStore.setState({ state: 'listening', detail: '' })
+    // Visible once Sentinel is idle and not hidden
+    useWakeStore.setState({ state: 'listening', detail: '', talking: false, hidden: false })
     const bannerHtml = renderClientMarkup(React.createElement(UpdateReadyBanner))
     expect(bannerHtml).toContain('Update ready')
     expect(bannerHtml).toContain('Sentinel v0.3.0 is ready to install')
@@ -189,6 +193,36 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
     expect(settingsHtml).toContain('Prompt deferred until')
     expect(settingsHtml).toContain('Restart &amp; update')
 
+    off()
+  })
+
+  it('ignores a stale initial updateGetState response that resolves after a newer update push or deferral', async () => {
+    let resolveInitial!: (snap: UpdateSnapshot) => void
+    sentiMocks.updateGetState.mockReturnValueOnce(
+      new Promise<UpdateSnapshot>((resolve) => {
+        resolveInitial = resolve
+      })
+    )
+
+    const off = useUpdateStore.getState().init()
+    const readySnap: UpdateSnapshot = {
+      ...createInitialUpdateSnapshot('0.2.0'),
+      status: 'ready',
+      availableVersion: '0.3.0',
+      stagedReady: true,
+      promptVisible: true,
+    }
+    stateListeners.forEach((cb) => cb(readySnap))
+    await useUpdateStore.getState().deferUpdate()
+
+    // Stale initial snapshot resolves late with promptVisible: true — must not overwrite deferral!
+    resolveInitial(readySnap)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const current = useUpdateStore.getState().snapshot
+    expect(current.promptVisible).toBe(false)
+    expect(current.deferredVersion).toBe('0.3.0')
     off()
   })
 })

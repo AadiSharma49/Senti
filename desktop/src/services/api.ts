@@ -15,7 +15,7 @@ import type { ApiResponse } from '../vite-env'
  */
 export async function api<T = unknown>(
   path: string,
-  opts: { method?: string; body?: unknown; auth?: boolean } = {}
+  opts: { method?: string; body?: unknown; auth?: boolean; proactive?: boolean } = {}
 ): Promise<ApiResponse<T>> {
   const bridge = window.senti
   if (!bridge?.api) {
@@ -27,6 +27,7 @@ export async function api<T = unknown>(
     method: opts.method || 'GET',
     body: opts.body,
     auth: opts.auth,
+    ...(opts.proactive ? { proactive: true } : {}),
   })
 }
 

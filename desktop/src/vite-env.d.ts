@@ -1,11 +1,14 @@
 /// <reference types="vite/client" />
 import type { UpdateApplyResult, UpdateSnapshot } from '../../shared/updateTypes'
+import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveTypes'
 
 export interface ApiRequest {
   baseUrl?: string
   path: string
   method?: string
   body?: unknown
+  /** Automatic calls must pass the native policy check just before dispatch. */
+  proactive?: boolean
   /** Attach the device token (default true). */
   auth?: boolean
 }
@@ -37,6 +40,7 @@ interface SentinelAPI {
   exitFullscreen: () => Promise<boolean>
   /** Show the HUD (big orb) while Sentinel is being spoken to. */
   hudShow: () => Promise<boolean>
+  hudShowProactive: () => boolean
   /** Shrink back to the small corner presence. */
   hudHide: () => Promise<boolean>
   /** Temporarily accept pointer/keyboard events on the HUD for an interactive confirmation prompt. */
@@ -57,7 +61,9 @@ interface SentinelAPI {
   /** Persist a new backend server origin in main (unlinks any old server's token). */
   setApiBase: (url: string) => Promise<ServerConfigResult>
   /** Real vitals for this machine (memory, disk, top processes, startup apps). */
-  systemInfo: () => Promise<SystemSnapshot>
+  systemInfo: (proactive?: boolean) => Promise<SystemSnapshot | null>
+  /** Background heartbeat: no process list, window titles, or activity journal. */
+  statusVitals: () => Promise<{ ramUsedPct: number; disk?: { drive: string; freeGB: number } }>
   /** Screenshots — only ever taken because you asked for one. */
   screenshotSave: () => Promise<{ ok: boolean; path?: string }>
   screenshotGrab: () => Promise<string | null>
@@ -101,7 +107,7 @@ interface SentinelAPI {
   lockWorkstation: () => Promise<boolean>
   power: (mode: string) => Promise<boolean>
   /** The foreground window's title + process, so Sentinel can speak up about it. */
-  activeWindow: () => Promise<{ title: string; process: string } | null>
+  activeWindow: (proactive?: boolean) => Promise<{ title: string; process: string } | null>
   /** Apply input from the machine remotely driving this one. */
   remoteInput: (events: unknown[]) => Promise<boolean>
   remoteInputStop: () => Promise<boolean>
@@ -127,9 +133,16 @@ interface SentinelAPI {
   /** Whether this device is linked. There is no way to READ the token. */
   tokenPresent: () => Promise<boolean>
 
+  /** Synchronous, device-wide state. Null fields have not yet been initialized. */
+  readProactiveData: () => { policy: ProactivePolicy | null; entries: ProactiveLogEntry[] | null }
+  saveProactivePolicy: (policy: ProactivePolicy) => boolean
+  saveProactiveLog: (entries: ProactiveLogEntry[]) => boolean
+
   /** Sentinel's memory — facts it keeps about you. Local file, never uploaded. */
   memoryList: () => Promise<SentinelMemory[]>
   memoryAdd: (text: string) => Promise<SentinelMemory[]>
+  /** Returns only a newly saved fact whose reason and exact-id Undo are already in native history. */
+  memoryAddLearned: (text: string) => Promise<SentinelMemory | null>
   memoryForget: (id: string) => Promise<SentinelMemory[]>
   memoryClear: () => Promise<SentinelMemory[]>
 

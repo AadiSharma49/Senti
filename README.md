@@ -34,7 +34,9 @@ Update the dashboard and **both** desktop apps together: the two peers use the s
 
 **Know you.** Facts you tell it live in a local JSON file (`memories.json`). It also keeps an aggregated local activity journal — app, day, time bucket, minutes — so it can reflect on durable habits without logging timestamped window titles.
 
-**Speak first.** When allowed, Sentinel reads the foreground window title (never pixels) and occasionally offers help if you look stuck on one window or keep bouncing back to it.
+**Speak first.** When allowed, Sentinel uses the foreground window title to offer help if you seem stuck. In **Control Center → What Sentinel can do → Let Sentinel talk to me first**, turn this off immediately or set quiet hours in local time (initially off, with **22:00–07:00** prefilled). Both pause unsolicited greetings, suggestions, background observation, and automatic learning. Replies and learning you ask for still work.
+
+**Recent proactive activity** in the same section shows what Sentinel did and why, up to 25 entries on this device. **Dismiss** removes a suggestion or greeting from history. **Undo** removes just the fact learned by that entry, not anything you told Sentinel to remember.
 
 **Manage your devices & account.** Pair devices, watch live screens, queue whitelisted remote commands, browse user folders across linked PCs, opt in to clipboard sync, revoke all active web sessions + device tokens at once, or delete your account from the web dashboard.
 

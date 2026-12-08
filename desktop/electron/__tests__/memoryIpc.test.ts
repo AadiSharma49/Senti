@@ -1,0 +1,240 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PROACTIVE_LOG_LIMIT, type ProactivePolicy } from '../../../shared/proactiveTypes'
+
+type Handler = (event: unknown, ...args: unknown[]) => unknown
+const handlers = new Map<string, Handler>()
+const syncHandlers = new Map<string, Handler>()
+let api: Window['senti']
+let dir: string
+let file: string
+let origin: string
+vi.mock('electron', () => ({
+  default: {
+    app: { getPath: () => dir, requestSingleInstanceLock: () => true, on: vi.fn(), whenReady: () => new Promise(() => {}) },
+    ipcMain: {
+      handle: (channel: string, fn: Handler) => handlers.set(channel, fn),
+      on: (channel: string, fn: Handler) => syncHandlers.set(channel, fn),
+    },
+  },
+  ipcRenderer: {
+    invoke: (channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!({}, ...args)),
+    sendSync: (channel: string, ...args: unknown[]) => {
+      const event = { returnValue: undefined, senderFrame: { url: `${origin}/index.html` } }
+      syncHandlers.get(channel)!(event, ...args)
+      return event.returnValue
+    },
+  },
+  contextBridge: { exposeInMainWorld: (_: string, bridge: Window['senti']) => { api = bridge } },
+}))
+
+async function launch(port: number) {
+  origin = `http://127.0.0.1:${port}`
+  vi.resetModules()
+  handlers.clear()
+  syncHandlers.clear()
+  await import('../main')
+  await import('../preload')
+}
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'senti-memory-'))
+  file = join(dir, 'memories.json')
+  await launch(47615)
+})
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); rmSync(dir, { recursive: true, force: true }) })
+const allowed = { enabled: true, quietHours: { enabled: false, start: '22:00', end: '07:00' } }
+
+it('rechecks the clock in main before an automatic observation or network submission', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 5, 1, 21, 59, 59))
+  expect(api.saveProactivePolicy({ ...allowed, quietHours: { ...allowed.quietHours, enabled: true } })).toBe(true)
+  const fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) })
+  vi.stubGlobal('fetch', fetch)
+  const req = { path: '/api/device/chat', method: 'POST', auth: false }
+  const auto = api.api({ ...req, proactive: true })
+  const win = api.activeWindow(true)
+  const snapshot = api.systemInfo(true)
+  vi.setSystemTime(new Date(2026, 5, 1, 22, 0)) // before async IPC dispatch
+  expect((await auto).status).toBe(403)
+  expect(await win).toBeNull()
+  expect(await snapshot).toBeNull()
+  expect(api.hudShowProactive()).toBe(false)
+  expect(fetch).not.toHaveBeenCalled()
+  expect((await api.api(req)).ok).toBe(true) // a requested reply still works
+  expect(fetch).toHaveBeenCalledOnce()
+})
+
+it('withdraws a staged Undo if quiet starts before the fact is committed', async () => {
+  const policy = { ...allowed, quietHours: { ...allowed.quietHours, enabled: true } }
+  expect(api.saveProactivePolicy(policy)).toBe(true)
+  // The two checks bracket the native history write; no renderer timer is involved.
+  const hours = vi.spyOn(Date.prototype, 'getHours').mockReturnValueOnce(21).mockReturnValue(22)
+  try {
+    expect(await api.memoryAddLearned('Not after quiet starts')).toBeNull()
+    expect(await api.memoryList()).toEqual([])
+    expect(api.readProactiveData().entries).toEqual([])
+  } finally { hours.mockRestore() }
+})
+
+it('requires writable history for learning, even when the policy still permits it', async () => {
+  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  const previous = [{ id: 'prior', at: 1, text: 'Earlier notice', reason: 'Startup' }]
+  expect(api.saveProactiveLog(previous)).toBe(true)
+  const staging = join(dir, 'proactive.json.tmp')
+  mkdirSync(staging)
+  const original = await api.memoryAdd('Manual still works')
+  expect(await api.memoryAddLearned('Do not leave an unaudited fact')).toBeNull()
+  expect(await api.memoryList()).toEqual(original)
+  expect(api.readProactiveData()).toEqual({ policy: allowed, entries: previous })
+  rmSync(staging, { recursive: true })
+  expect(await api.memoryAddLearned('Now history is writable')).not.toBeNull()
+})
+
+it('preserves exactly one native receipt across reload and undoes only the inserted memory', async () => {
+  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  const original = await api.memoryAdd('Manual fact')
+  expect(await api.memoryAddLearned(' MANUAL   FACT ')).toBeNull()
+  const added = await api.memoryAddLearned('New fact')
+  expect(added).toMatchObject({ id: expect.any(String), text: 'New fact' })
+  expect(await api.memoryAddLearned('New fact')).toBeNull()
+  // No renderer had to receive the insert result or write the log before restart.
+  await launch(47616)
+  vi.stubGlobal('window', { senti: api })
+  const { useProactiveLogStore } = await import('../../src/state/proactiveLogStore')
+  const log = useProactiveLogStore.getState
+  expect(log().entries).toEqual([{
+    id: expect.any(String), at: added!.createdAt, text: 'New fact',
+    reason: 'Learned from patterns in your activity journal.', memoryId: added!.id,
+  }])
+  expect(await log().undo(log().entries[0].id)).toBe(true)
+  expect(await api.memoryList()).toEqual(original)
+  expect(api.readProactiveData().entries).toEqual([])
+})
+
+it('skips automatic insertion at capacity but explicit adds can still evict the oldest fact', async () => {
+  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  const full = Array.from({ length: 200 }, (_, i) => ({ id: String(i), text: `Fact ${i}`, createdAt: i }))
+  const raw = JSON.stringify(full, null, 2)
+  writeFileSync(file, raw)
+  expect(await api.memoryAddLearned('Overflow')).toBeNull()
+  expect(api.readProactiveData().entries).toBeNull()
+  expect(readFileSync(file, 'utf8')).toBe(raw)
+  expect(await api.memoryAdd('New manual fact')).toEqual([...full.slice(1), expect.objectContaining({ text: 'New manual fact' })])
+})
+
+it('restores a full history on memory write failure; a retry evicts only the oldest row', async () => {
+  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  const history = Array.from({ length: PROACTIVE_LOG_LIMIT }, (_, i) => ({
+    id: String(i), at: PROACTIVE_LOG_LIMIT - i, text: `Notice ${i}`, reason: 'Active',
+  }))
+  expect(api.saveProactiveLog(history)).toBe(true)
+  mkdirSync(file + '.tmp')
+  await expect(api.memoryAddLearned('New insight')).rejects.toThrow()
+  expect(api.readProactiveData().entries).toEqual(history)
+  expect(existsSync(file)).toBe(false)
+  rmSync(file + '.tmp', { recursive: true })
+  const added = await api.memoryAddLearned('New insight')
+  expect(added).not.toBeNull()
+  expect(api.readProactiveData().entries).toEqual([
+    expect.objectContaining({ text: added!.text, memoryId: added!.id }), ...history.slice(0, -1),
+  ])
+})
+
+it.each(['{', '{}', '[{"id":"old","text":"Manual fact","createdAt":1},null]'])(
+  'refuses to learn or undo over malformed data: %s', async raw => {
+    expect(api.saveProactivePolicy(allowed)).toBe(true)
+    writeFileSync(file, raw)
+    await expect(api.memoryList()).resolves.toEqual(expect.any(Array))
+    await expect(api.memoryAddLearned('New fact')).rejects.toThrow()
+    await expect(api.memoryForget('old')).rejects.toThrow()
+    expect(readFileSync(file, 'utf8')).toBe(raw)
+  },
+)
+
+it('does not mistake a read error for a missing store', async () => {
+  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  mkdirSync(file)
+  expect(await api.memoryList()).toEqual([])
+  await expect(api.memoryAddLearned('New fact')).rejects.toThrow()
+  await expect(api.memoryForget('old')).rejects.toThrow()
+})
+
+it('keeps validated policy and history across a relaunch on another origin; empty is not uninitialized', async () => {
+  expect(api.readProactiveData()).toEqual({ policy: null, entries: null })
+  const entry = { id: 'notice', at: 5, text: 'Fact', reason: 'Repeated use', memoryId: 'm' }
+  expect(api.saveProactiveLog([{ ...entry, ...{ rawWindowTitle: 'private' } }])).toBe(true)
+  expect(api.readProactiveData()).toEqual({ policy: null, entries: [entry] })
+  const policy = { ...allowed, enabled: false }
+  expect(api.saveProactivePolicy(policy)).toBe(true)
+  expect(api.saveProactivePolicy({ enabled: 'yes' } as unknown as ProactivePolicy)).toBe(false)
+  expect(api.saveProactiveLog([{ ...entry, id: '' }])).toBe(false)
+  await launch(47616)
+  expect(api.readProactiveData()).toEqual({ policy, entries: [entry] })
+  expect(api.saveProactiveLog([])).toBe(true)
+  await launch(47617)
+  expect(api.readProactiveData()).toEqual({ policy, entries: [] })
+})
+
+it('orders synchronous policy edits and learned commits; gates queued observations and checks local quiet boundaries', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const clock = (hour: number, minute = 0) => vi.setSystemTime(new Date(2026, 5, 1, hour, minute))
+  clock(12)
+  expect(await api.memoryAddLearned('Uninitialized')).toBeNull()
+  expect(await api.activityRecord('app', 'Not recorded', 1)).toEqual([])
+  const quietPolicy = { enabled: true, quietHours: { enabled: true, start: '22:00', end: '07:00' } }
+  expect(api.saveProactivePolicy(quietPolicy)).toBe(true)
+  const pending = api.memoryAddLearned('Permitted at noon')
+  expect(JSON.parse(readFileSync(file, 'utf8'))[0].text).toBe('Permitted at noon') // already committed before await
+  const journal = join(dir, 'activity.json')
+  const sample = api.activityRecord('app', 'Before disable', 1)
+  const beforeDisable = readFileSync(journal, 'utf8') // not queued for later delivery
+  expect(api.saveProactivePolicy({ ...quietPolicy, enabled: false })).toBe(true)
+  const blocked = api.activityRecord('app', 'While disabled', 1)
+  expect(await sample).toMatchObject([{ samples: ['Before disable'] }])
+  expect(await pending).not.toBeNull()
+  expect(await api.memoryAddLearned('Disabled at noon')).toBeNull()
+  expect(api.saveProactivePolicy(quietPolicy)).toBe(true)
+  expect(await blocked).toEqual([]) // off → on cannot revive a blocked sample
+  expect(readFileSync(journal, 'utf8')).toBe(beforeDisable)
+  await api.activityClear()
+  clock(22)
+  expect(await api.memoryAddLearned('Quiet at start')).toBeNull()
+  expect(await api.activityRecord('app', 'Quiet title', 1)).toEqual([])
+  expect(await api.activityList()).toEqual([])
+  expect(await api.memoryAdd('Explicit in quiet hours')).toHaveLength(2)
+  clock(6, 59)
+  expect(await api.memoryAddLearned('Still quiet')).toBeNull()
+  clock(7)
+  expect(await api.memoryAddLearned('Permitted at end')).not.toBeNull()
+  expect(await api.activityRecord('app', 'Allowed title', 1)).toMatchObject([{ samples: ['Allowed title'] }])
+})
+
+it('fails closed on a failed policy write and leaves both durable fields intact for retry', async () => {
+  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  expect(api.saveProactiveLog([])).toBe(true)
+  const prefs = join(dir, 'proactive.json')
+  const previous = readFileSync(prefs, 'utf8')
+  mkdirSync(prefs + '.tmp') // Refuse the staging write without making the original unreadable.
+  expect(api.saveProactivePolicy({ ...allowed, enabled: false })).toBe(false)
+  expect(readFileSync(prefs, 'utf8')).toBe(previous)
+  expect(api.readProactiveData().policy?.enabled).toBe(false)
+  expect(await api.memoryAddLearned('Not while policy is uncertain')).toBeNull()
+  rmSync(prefs + '.tmp', { recursive: true })
+  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  expect(await api.memoryAddLearned('After successful retry')).not.toBeNull()
+})
+
+it.each(['unreadable', 'invalid JSON', 'invalid policy'])('fails closed for %s preferences even after an enabled read', async kind => {
+  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  expect(api.readProactiveData().policy).toEqual(allowed)
+  const prefs = join(dir, 'proactive.json')
+  if (kind === 'unreadable') { rmSync(prefs); mkdirSync(prefs) }
+  else writeFileSync(prefs, kind === 'invalid JSON' ? '{' : JSON.stringify({ policy: { enabled: true }, entries: [] }))
+  expect(api.readProactiveData().policy?.enabled).toBe(false)
+  expect(await api.memoryAddLearned('Should not commit')).toBeNull()
+  expect(await api.activityRecord('app', 'Should not be recorded', 1)).toEqual([])
+  expect(existsSync(file)).toBe(false)
+  expect(existsSync(join(dir, 'activity.json'))).toBe(false)
+})

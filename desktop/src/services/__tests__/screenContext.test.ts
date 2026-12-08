@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_QUIET_HOURS } from '../../../../shared/proactiveTypes'
 import { DEFAULT_PERMISSIONS, useSettingsStore } from '../../state/settingsStore'
 import { useScreenContextStore } from '../../state/screenContextStore'
 import { backoffDelay, startScreenContext, stopScreenContext, WATCH_INTERVAL_MS } from '../screenContext'
@@ -18,7 +19,8 @@ describe('screenContext — opt-in background screen watcher', () => {
     vi.useFakeTimers()
     vi.clearAllMocks()
     vi.stubGlobal('window', globalThis)
-    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS } })
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS }, quietHours: DEFAULT_QUIET_HOURS })
     useScreenContextStore.getState().reset()
     contextStillMock.mockResolvedValue('data:image/jpeg;base64,' + 'A'.repeat(500))
     apiMock.mockResolvedValue({
@@ -37,7 +39,7 @@ describe('screenContext — opt-in background screen watcher', () => {
 
   afterEach(() => {
     stopScreenContext()
-    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS } })
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS }, quietHours: DEFAULT_QUIET_HOURS })
     useScreenContextStore.getState().reset()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -48,7 +50,7 @@ describe('screenContext — opt-in background screen watcher', () => {
     expect(DEFAULT_PERMISSIONS.seeScreen).toBe(true)
 
     startScreenContext()
-    expect(setContextCaptureMock).toHaveBeenCalledWith(false)
+    expect(setContextCaptureMock).toHaveBeenCalledWith(null)
     expect(useScreenContextStore.getState().watching).toBe(false)
 
     await vi.advanceTimersByTimeAsync(15_000)
@@ -60,7 +62,7 @@ describe('screenContext — opt-in background screen watcher', () => {
     startScreenContext()
     useSettingsStore.getState().setPermissions({ watchScreen: true, seeScreen: true })
 
-    expect(setContextCaptureMock).toHaveBeenLastCalledWith(true)
+    expect(setContextCaptureMock).toHaveBeenLastCalledWith(expect.any(Function))
     expect(useScreenContextStore.getState().watching).toBe(true)
 
     await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS)
@@ -75,12 +77,59 @@ describe('screenContext — opt-in background screen watcher', () => {
 
     // Turning watchScreen off immediately disables capture and wipes cached screen context.
     useSettingsStore.getState().setPermissions({ watchScreen: false })
-    expect(setContextCaptureMock).toHaveBeenLastCalledWith(false)
+    expect(setContextCaptureMock).toHaveBeenLastCalledWith(null)
     expect(useScreenContextStore.getState().watching).toBe(false)
     expect(useScreenContextStore.getState().current).toBeNull()
 
     await vi.advanceTimersByTimeAsync(15_000)
     expect(contextStillMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['proactive', 'watchScreen', 'seeScreen'] as const)(
+    'revokes a pending still when %s is turned off and immediately back on', async key => {
+      const { setPermissions } = useSettingsStore.getState()
+      setPermissions({ watchScreen: true, proactive: false })
+      startScreenContext()
+      await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS)
+      expect(contextStillMock).not.toHaveBeenCalled()
+      expect(useScreenContextStore.getState().watching).toBe(false)
+
+      setPermissions({ proactive: true })
+      let finish!: (image: string) => void
+      contextStillMock.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve }))
+      await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS)
+      expect(contextStillMock).toHaveBeenCalledOnce()
+      setPermissions({ [key]: false })
+      setPermissions({ [key]: true })
+      finish('stale')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(apiMock).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS)
+      expect(contextStillMock).toHaveBeenCalledTimes(2)
+      expect(apiMock).toHaveBeenCalledOnce()
+      expect(apiMock).toHaveBeenCalledWith('/api/device/vision', expect.objectContaining({ proactive: true }))
+    },
+  )
+
+  it('drops a pending response even when the renderer slept through the whole quiet interval', async () => {
+    vi.setSystemTime(new Date(2026, 0, 15, 21, 59, 55))
+    const { setPermissions, setQuietHours } = useSettingsStore.getState()
+    setPermissions({ watchScreen: true })
+    setQuietHours({ enabled: true })
+    let finish!: (value: unknown) => void
+    apiMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    startScreenContext()
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS)
+    expect(apiMock).toHaveBeenCalledOnce()
+
+    vi.setSystemTime(new Date(2026, 0, 16, 7, 1))
+    finish({ ok: true, data: { summary: 'Before sleep' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useScreenContextStore.getState().history).toEqual([])
+    expect(setContextCaptureMock).toHaveBeenLastCalledWith(null)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(useScreenContextStore.getState().current?.summary).toBe('Editing TypeScript in VS Code')
   })
 
   it('forgets recorded observations without stopping the watcher or restoring deleted summaries', async () => {
