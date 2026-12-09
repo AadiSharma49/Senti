@@ -1,7 +1,11 @@
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createInitialUpdateSnapshot, type UpdateSnapshot } from '../../shared/updateTypes'
+import { AutoUpdater } from '../electron/autoUpdater'
 import UpdateReadyBanner from '../src/components/assistant/UpdateReadyBanner'
 import UpdateSection from '../src/components/common/UpdateSection'
 import { useActionConfirmStore } from '../src/state/actionConfirmStore'
@@ -150,6 +154,43 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
       expect(errHtml).toContain(c.badge)
       expect(errHtml).toContain(c.msg)
       expect(errHtml).toContain('Retry check')
+    }
+  })
+
+  it('announces an actual missing manifest in Settings and clears the alert on a successful retry', async () => {
+    const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'senti-update-ui-test-'))
+    try {
+      const feedUrl = 'https://updates.example.com/latest.json?token=private-feed-token'
+      const manifest = JSON.stringify({ version: '0.2.0', url: 'setup.exe', sha256: 'a'.repeat(64) })
+      let finishRetry!: (response: Response) => void
+      const fetchImpl = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response('Not found', { status: 404 }))
+        .mockReturnValueOnce(new Promise((resolve) => { finishRetry = resolve }))
+      const updater = new AutoUpdater({ currentVersion: '0.2.0', storageDir, feedUrl, fetchImpl })
+      sentiMocks.updateCheck.mockImplementation(() => updater.checkForUpdates())
+
+      const failed = await useUpdateStore.getState().checkForUpdates()
+      expect(failed.error?.code).toBe('update-feed-unavailable')
+      const errorHtml = renderClientMarkup(React.createElement(UpdateSection))
+      expect(errorHtml).toMatch(/role="alert"[^>]*>.*Update feed unavailable.*Update metadata is missing.*custom update feed/)
+      expect(errorHtml).toMatch(/<button(?![^>]*\sdisabled=")[^>]*>Retry check<\/button>/)
+      expect(errorHtml).not.toContain('private-feed-token')
+      expect(errorHtml).not.toContain('Up to date')
+
+      const retry = useUpdateStore.getState().checkForUpdates()
+      const checkingHtml = renderClientMarkup(React.createElement(UpdateSection))
+      expect(checkingHtml).toContain('Checking for updates')
+      expect(checkingHtml).toMatch(/<button[^>]*\sdisabled=""[^>]*>Checking…<\/button>/)
+      expect(checkingHtml).not.toContain('role="alert"')
+      finishRetry(new Response(manifest))
+      expect(await retry).toMatchObject({ status: 'up-to-date', error: null })
+      const recoveredHtml = renderClientMarkup(React.createElement(UpdateSection))
+      expect(recoveredHtml).toContain('Up to date')
+      expect(recoveredHtml).toContain('Check for updates')
+      expect(recoveredHtml).not.toContain('role="alert"')
+      expect(sentiMocks.updateCheck).toHaveBeenCalledTimes(2)
+    } finally {
+      fs.rmSync(storageDir, { recursive: true, force: true })
     }
   })
 

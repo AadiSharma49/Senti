@@ -1,0 +1,75 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build Windows x64 installer
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          architecture: x64
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run make:icon
+      - run: npm run setup:voice
+      - run: npm run dist
+      - name: Verify release bundle
+        run: |
+          foreach ($asset in 'Sentinel-Setup.exe', 'latest.yml', 'Sentinel-Setup.exe.blockmap') {
+            if (-not (Test-Path -LiteralPath "release/$asset" -PathType Leaf)) {
+              throw "Missing release asset: $asset"
+            }
+          }
+          node scripts/verify-release.mjs "$env:GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-x64
+          if-no-files-found: error
+          path: |
+            desktop/release/Sentinel-Setup.exe
+            desktop/release/latest.yml
+            desktop/release/Sentinel-Setup.exe.blockmap
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-windows-x64
+          path: release
+      - name: Publish release with all verified assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          prerelease=false
+          if [[ "$tag" == *-* ]]; then
+            prerelease=true
+          fi
+          gh release create "$tag" --verify-tag --prerelease="$prerelease" --generate-notes \
+            release/Sentinel-Setup.exe release/latest.yml release/Sentinel-Setup.exe.blockmap

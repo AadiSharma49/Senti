@@ -62,6 +62,7 @@ const STATUS_DISPLAY: Record<
 const ERROR_BADGE_LABEL: Record<UpdateErrorCode, string> = {
   offline: 'Offline',
   'network-error': 'Network error',
+  'update-feed-unavailable': 'Update feed unavailable',
   'invalid-manifest': 'Invalid metadata',
   'download-corrupted': 'Corrupted download',
   'integrity-failed': 'Checksum mismatch',

@@ -112,6 +112,8 @@ export interface AutoUpdaterOptions {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 const SAFE_FILENAME_RE = /^[A-Za-z0-9._-]+$/
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+const MAX_MANIFEST_REDIRECTS = 20
 
 export function parseSemver(raw: unknown): ParsedSemver | null {
   if (typeof raw !== 'string') return null
@@ -178,6 +180,12 @@ export function isSafeUpdateUrl(raw: unknown): raw is string {
   if (parsed.protocol === 'https:') return true
   if (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return true
   return false
+}
+
+function isSafeManifestRedirect(fromUrl: string, targetUrl: string): boolean {
+  // Loopback HTTP is for explicitly configured development feeds, not HTTPS downgrades.
+  return isSafeUpdateUrl(targetUrl) &&
+    (new URL(fromUrl).protocol !== 'https:' || new URL(targetUrl).protocol === 'https:')
 }
 
 export function decodeDigest(raw: unknown, expectedBytes: 32 | 64): Buffer | null {
@@ -419,6 +427,8 @@ function formatErrorMessage(code: UpdateErrorCode): string {
       return 'No internet connection — Sentinel will check for updates again later.'
     case 'network-error':
       return 'Could not reach the update server. Your current version is unaffected.'
+    case 'update-feed-unavailable':
+      return 'Update metadata is unavailable.'
     case 'invalid-manifest':
       return 'Update metadata was invalid or missing integrity checksums. Ignored safely.'
     case 'download-corrupted':
@@ -826,6 +836,10 @@ export class AutoUpdater {
     }
   }
 
+  private makeFeedUnavailableError(message: string, detail?: string): UpdateError {
+    return { ...this.makeError('update-feed-unavailable', detail), message }
+  }
+
   private updateState(patch: Partial<UpdateSnapshot>): void {
     this.state = { ...this.state, ...patch }
     try {
@@ -839,11 +853,14 @@ export class AutoUpdater {
     const previousReady = this.stagedMeta
 
     if (this.isOnline && !this.isOnline()) {
-      return this.handleNonFatalError('offline', 'Device reported offline.', previousReady)
+      return this.handleNonFatalError(this.makeError('offline', 'Device reported offline.'), previousReady)
     }
 
     if (!isSafeUpdateUrl(this.feedUrl)) {
-      return this.handleNonFatalError('invalid-manifest', 'Configured update feed URL is unsafe.', previousReady)
+      const error = this.makeFeedUnavailableError(
+        'The configured update feed URL is unsafe. Check your custom feed and use HTTPS without embedded credentials.'
+      )
+      return this.handleNonFatalError(error, previousReady)
     }
 
     this.updateState({
@@ -853,21 +870,16 @@ export class AutoUpdater {
     })
 
     // 1. Fetch release manifest with timeout.
-    let manifestText: string
-    try {
-      manifestText = await this.fetchTextWithTimeout(this.feedUrl, this.manifestTimeoutMs)
-    } catch (err) {
-      const code: UpdateErrorCode = isOfflineError(err) ? 'offline' : 'network-error'
-      const detail = err instanceof Error ? err.message : String(err)
-      return this.handleNonFatalError(code, detail, previousReady)
+    const result = await this.fetchManifestText()
+    if (typeof result !== 'string') {
+      return this.handleNonFatalError(result, previousReady)
     }
 
     const checkedAt = this.now()
-    const manifest = parseUpdateManifest(manifestText, this.feedUrl)
+    const manifest = parseUpdateManifest(result, this.feedUrl)
     if (!manifest) {
       return this.handleNonFatalError(
-        'invalid-manifest',
-        'Manifest missing valid semver version, safe URL, or SHA-512/SHA-256 digest.',
+        this.makeError('invalid-manifest', 'Manifest missing valid semver version, safe URL, or SHA-512/SHA-256 digest.'),
         previousReady,
         checkedAt
       )
@@ -963,17 +975,15 @@ export class AutoUpdater {
   }
 
   private handleNonFatalError(
-    code: UpdateErrorCode,
-    detail: string,
+    error: UpdateError,
     previousReady: StagedReadyMetadata | null,
     checkedAt?: number
   ): UpdateSnapshot {
-    const err = this.makeError(code, detail)
     // If a verified update was already staged on disk, keep its metadata and
     // `stagedReady: true` intact while clearly reporting the failed check.
     this.updateState({
       status: 'error',
-      error: err,
+      error,
       progress: null,
       ...(checkedAt !== undefined ? { lastCheckedAt: checkedAt } : {}),
       ...this.stagedRecoveryPatch(previousReady),
@@ -981,27 +991,70 @@ export class AutoUpdater {
     return this.getState()
   }
 
-  private async fetchTextWithTimeout(url: string, timeoutMs: number): Promise<string> {
+  private async fetchManifestText(): Promise<string | UpdateError> {
     const controller = new AbortController()
     this.activeAbort = controller
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const timer = setTimeout(() => controller.abort(), this.manifestTimeoutMs)
+    const usesDefaultFeed = this.feedUrl === DEFAULT_UPDATE_FEED_URL
+    const unsafeRedirect = () =>
+      this.makeFeedUnavailableError(
+        usesDefaultFeed
+          ? 'Update metadata is unavailable because the feed redirected to an unsafe URL. The latest stable release must serve latest.yml over HTTPS.'
+          : 'The update feed redirected to an unsafe URL. Check that your custom feed redirects to HTTPS without embedded credentials.'
+      )
     try {
-      const res = await this.fetchImpl(url, {
-        method: 'GET',
-        signal: controller.signal,
-        headers: { Accept: 'application/json, text/yaml, text/plain, */*' },
-      })
-      if (res.url && !isSafeUpdateUrl(res.url)) {
-        throw new Error(`Unsafe redirect target while fetching update manifest: ${res.url}`)
+      let url = this.feedUrl
+      // Validate each redirect before requesting it; checking only Response.url
+      // would miss unsafe intermediate hops and redirects that fetch rejects.
+      for (let redirects = 0; ; redirects++) {
+        const res = await this.fetchImpl(url, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: { Accept: 'application/json, text/yaml, text/plain, */*' },
+        })
+        if (res.url && !isSafeManifestRedirect(url, res.url)) {
+          void res.body?.cancel().catch(() => {})
+          return unsafeRedirect()
+        }
+        if (!res.ok) {
+          void res.body?.cancel().catch(() => {})
+          const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get('location') : null
+          if (location) {
+            let targetUrl: string
+            try {
+              targetUrl = new URL(location, url).toString()
+            } catch {
+              return unsafeRedirect()
+            }
+            if (!isSafeManifestRedirect(url, targetUrl)) return unsafeRedirect()
+            if (redirects === MAX_MANIFEST_REDIRECTS) {
+              return this.makeError('network-error', 'Too many redirects fetching update metadata.')
+            }
+            url = targetUrl
+            continue
+          }
+          const detail = `HTTP ${res.status} fetching update manifest`
+          if (res.status === 404 || res.status === 410) {
+            return this.makeFeedUnavailableError(
+              usesDefaultFeed
+                ? 'Update metadata is missing. The latest stable release must include latest.yml.'
+                : 'Update metadata is missing. Check that your custom update feed points to a published manifest.',
+              detail
+            )
+          }
+          return this.makeError('network-error', detail)
+        }
+        const text = await res.text()
+        if (text.length > 512 * 1024) {
+          return this.makeError('network-error', 'Update manifest exceeded 512 KB size cap')
+        }
+        return text
       }
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} fetching update manifest`)
-      }
-      const text = await res.text()
-      if (text.length > 512 * 1024) {
-        throw new Error('Update manifest exceeded 512 KB size cap')
-      }
-      return text
+    } catch (err) {
+      // Fetch exceptions may include credentials or signed query strings.
+      const code = isOfflineError(err) ? 'offline' : 'network-error'
+      return this.makeError(code, controller.signal.aborted ? 'The update metadata request was canceled.' : undefined)
     } finally {
       clearTimeout(timer)
       if (this.activeAbort === controller) this.activeAbort = null
@@ -1024,7 +1077,7 @@ export class AutoUpdater {
         signal: controller.signal,
       })
       if (res.url && !isSafeUpdateUrl(res.url)) {
-        const err = this.makeError('network-error', `Unsafe redirect target while downloading update: ${res.url}`)
+        const err = this.makeError('network-error', 'Unsafe redirect target while downloading update.')
         this.updateState({
           status: 'error',
           error: err,

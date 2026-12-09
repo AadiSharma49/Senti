@@ -18,6 +18,7 @@ export type UpdateStatus =
 export type UpdateErrorCode =
   | 'offline'
   | 'network-error'
+  | 'update-feed-unavailable'
   | 'invalid-manifest'
   | 'download-corrupted'
   | 'integrity-failed'

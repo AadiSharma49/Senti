@@ -10,7 +10,7 @@
     "build": "tsc && vite build && electron-builder --dir",
     "preview": "vite preview",
     "electron:dev": "npm run dev",
-    "dist": "tsc && vite build && electron-builder --win nsis",
+    "dist": "tsc && vite build && electron-builder --win nsis --x64 --publish never",
     "electron:build": "vite build && electron-builder",
     "setup:voice": "node scripts/setup-voice-model.mjs",
     "make:icon": "node scripts/make-icon.mjs",
@@ -21,6 +21,7 @@
   "build": {
     "appId": "com.senti.desktop",
     "productName": "Sentinel",
+    "detectUpdateChannel": false,
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -62,7 +63,8 @@
       {
         "provider": "github",
         "owner": "AadiSharma49",
-        "repo": "Senti"
+        "repo": "Senti",
+        "channel": "latest"
       }
     ]
   },

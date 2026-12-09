@@ -13,7 +13,7 @@ import {
   signUpdateArtifact,
   verifyArtifactSignature,
 } from '../autoUpdater'
-import type { UpdateSnapshot } from '../../../shared/updateTypes'
+import { DEFAULT_UPDATE_FEED_URL, type UpdateSnapshot } from '../../../shared/updateTypes'
 
 function sha512Base64(buf: Buffer): string {
   return crypto.createHash('sha512').update(buf).digest('base64')
@@ -396,7 +396,7 @@ describe('AutoUpdater — background download, failure safety, and deferral beha
     const feedUrl = 'https://updates.example.com/latest.json'
     const downloadUrl = 'https://updates.example.com/Sentinel-Setup-0.3.0.exe'
 
-    // 1. Unsafe redirect target on manifest or download must fail closed without staging files
+    // 1. An unsafe final manifest URL must fail closed without staging files.
     const redirectFetch = vi.fn(async () => {
       const resp = makeResponse(
         JSON.stringify({
@@ -406,7 +406,7 @@ describe('AutoUpdater — background download, failure safety, and deferral beha
           size: installerBytes.length,
         })
       )
-      Object.defineProperty(resp, 'url', { value: 'http://evil.example/latest.json' })
+      Object.defineProperty(resp, 'url', { value: 'http://127.0.0.1:4321/latest.json?token=final-hop-secret' })
       return resp
     })
     const redirectUpdater = new AutoUpdater({
@@ -417,7 +417,8 @@ describe('AutoUpdater — background download, failure safety, and deferral beha
     })
     const redirRes = await redirectUpdater.checkForUpdates()
     expect(redirRes.status).toBe('error')
-    expect(redirRes.error?.code).toBe('network-error')
+    expect(redirRes.error?.code).toBe('update-feed-unavailable')
+    expect(JSON.stringify(redirRes.error)).not.toContain('final-hop-secret')
     expect(redirRes.stagedReady).toBe(false)
     expect(redirRes.availableVersion).toBeNull()
     assertCurrentInstallUntouched()
@@ -556,6 +557,140 @@ describe('AutoUpdater — background download, failure safety, and deferral beha
     expect(authRes.stagedReady).toBe(false)
     expect(listStagingFiles()).toEqual([])
     assertCurrentInstallUntouched()
+  })
+
+  it.each([404, 410])('reports manifest HTTP %i and preserves a deferred ready update through recovery', async (status) => {
+    let clock = 1_700_000_000_000
+    const deferMs = 60_000
+    const deferredUntil = clock + deferMs
+    const installer = Buffer.from('VERIFIED-INSTALLER')
+    const downloadUrl = 'https://updates.example.com/Sentinel-Setup-0.3.0.exe'
+    const manifest = [
+      'version: 0.3.0',
+      `path: ${downloadUrl}`,
+      `sha512: ${sha512Base64(installer)}`,
+      `size: ${installer.length}`,
+    ].join('\n')
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(makeResponse(manifest))
+      .mockResolvedValueOnce(makeResponse(installer))
+      .mockResolvedValueOnce(makeResponse('missing feed', status))
+      .mockResolvedValueOnce(makeResponse(manifest))
+    const updater = new AutoUpdater({ currentVersion: '0.2.0', storageDir, fetchImpl: fetchMock, now: () => clock })
+    const stagedPath = path.join(storageDir, 'ready', '0.3.0', 'Sentinel-Setup-0.3.0.exe')
+    const preservedStage = {
+      availableVersion: '0.3.0',
+      stagedReady: true,
+      promptVisible: false,
+      deferredVersion: '0.3.0',
+      deferredUntil,
+    }
+
+    expect(await updater.checkForUpdates()).toMatchObject({ status: 'ready', promptVisible: true })
+    expect(updater.deferUpdate(deferMs)).toMatchObject(preservedStage)
+    clock += 1_000
+    expect(await updater.checkForUpdates()).toMatchObject({
+      ...preservedStage,
+      status: 'error',
+      error: {
+        code: 'update-feed-unavailable',
+        message: expect.stringMatching(/metadata is missing.*stable release.*latest\.yml/i),
+        detail: `HTTP ${status} fetching update manifest`,
+      },
+    })
+    expect(fs.readFileSync(stagedPath)).toEqual(installer)
+    clock += 1_000
+    expect(await updater.checkForUpdates()).toMatchObject({ ...preservedStage, status: 'ready', error: null })
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      DEFAULT_UPDATE_FEED_URL, downloadUrl, DEFAULT_UPDATE_FEED_URL, DEFAULT_UPDATE_FEED_URL,
+    ])
+    expect(listStagingFiles()).toEqual([])
+    assertCurrentInstallUntouched()
+  })
+
+  it('does not classify manifest HTTP 503, a thrown HTTP-like message, or installer HTTP 404 as an unavailable feed', async () => {
+    const downloadUrl = 'https://updates.example.com/Sentinel-Setup-0.3.0.exe'
+    const manifest = JSON.stringify({ version: '0.3.0', url: downloadUrl, sha256: sha256Hex(Buffer.from('installer')) })
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('Not found', { status: 503, statusText: 'offline HTTP 404' }))
+      .mockRejectedValueOnce(new Error('HTTP 404 https://updates.example.com/latest.json?token=request-secret'))
+      .mockResolvedValueOnce(makeResponse(manifest))
+      .mockResolvedValueOnce(makeResponse('missing installer', 404))
+    const updater = new AutoUpdater({ currentVersion: '0.2.0', storageDir, fetchImpl: fetchMock })
+
+    expect((await updater.checkForUpdates()).error).toMatchObject({ code: 'network-error', detail: 'HTTP 503 fetching update manifest' })
+    const thrownError = (await updater.checkForUpdates()).error
+    expect(thrownError?.code).toBe('network-error')
+    expect(JSON.stringify(thrownError)).not.toContain('request-secret')
+    expect((await updater.checkForUpdates()).error).toMatchObject({ code: 'network-error', detail: 'HTTP 404 downloading update' })
+  })
+
+  it('reports an unsafe custom feed without fetching it or exposing its URL', async () => {
+    const feedUrl = 'https://user:configured-secret@updates.example.com/latest.json?token=configured-token'
+    const fetchMock = vi.fn<typeof fetch>()
+    const updater = new AutoUpdater({ currentVersion: '0.2.0', storageDir, feedUrl, fetchImpl: fetchMock })
+
+    const { status, error } = await updater.checkForUpdates()
+    expect(status).toBe('error')
+    expect(error).toMatchObject({
+      code: 'update-feed-unavailable',
+      message: expect.stringMatching(/unsafe.*check your custom feed/i),
+    })
+    expect(JSON.stringify(error)).not.toMatch(/configured-secret|configured-token|updates\.example\.com/)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['HTTP loopback', 'http://127.0.0.1:4321/latest.json?token=redirect-token'],
+    ['HTTPS with credentials', 'https://user:redirect-secret@cdn.example.com/latest.json?token=redirect-token'],
+  ])('blocks a manifest redirect to %s before requesting it and recovers across safe CDN hops', async (_kind, unsafeUrl) => {
+    const feedUrl = 'https://updates.example.com/latest.json'
+    const releasePath = '/release/latest.json'
+    const releaseUrl = new URL(releasePath, feedUrl).href
+    const cdnUrl = 'https://cdn.example.com/assets/latest.json?token=cdn-token'
+    const manifest = JSON.stringify({
+      version: '0.2.0',
+      url: 'https://updates.example.com/Sentinel-Setup-0.2.0.exe',
+      sha256: sha256Hex(Buffer.from('installer')),
+    })
+    let feedFixed = false
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      switch (String(input)) {
+        case feedUrl: return new Response(null, { status: 307, headers: { Location: releasePath } })
+        case releaseUrl: return Response.redirect(feedFixed ? cdnUrl : unsafeUrl, 302)
+        case cdnUrl: return makeResponse(manifest)
+        default: throw new Error('Unexpected request')
+      }
+    })
+    const updater = new AutoUpdater({ currentVersion: '0.2.0', storageDir, feedUrl, fetchImpl: fetchMock })
+
+    const { status, error } = await updater.checkForUpdates()
+    expect(status).toBe('error')
+    expect(error).toMatchObject({
+      code: 'update-feed-unavailable',
+      message: expect.stringMatching(/unsafe URL.*check that your custom feed/i),
+    })
+    expect(JSON.stringify(error)).not.toMatch(/redirect-secret|redirect-token|cdn\.example\.com|127\.0\.0\.1/)
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([feedUrl, releaseUrl])
+
+    feedFixed = true
+    expect(await updater.checkForUpdates()).toMatchObject({ status: 'up-to-date', error: null })
+    expect(fetchMock.mock.calls.slice(2).map(([url, options]) => [url, options?.redirect])).toEqual([
+      [feedUrl, 'manual'], [releaseUrl, 'manual'], [cdnUrl, 'manual'],
+    ])
+  })
+
+  it('still allows an explicitly configured HTTP loopback feed and its local redirect', async () => {
+    const feedUrl = 'http://127.0.0.1:4321/latest.json'
+    const targetUrl = new URL('/dev/latest.json', feedUrl).href
+    const manifest = JSON.stringify({ version: '0.2.0', url: 'setup.exe', sha256: 'a'.repeat(64) })
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.redirect(targetUrl))
+      .mockResolvedValueOnce(makeResponse(manifest))
+    const updater = new AutoUpdater({ currentVersion: '0.2.0', storageDir, feedUrl, fetchImpl: fetchMock })
+
+    expect(await updater.checkForUpdates()).toMatchObject({ status: 'up-to-date', error: null })
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([feedUrl, targetUrl])
   })
 
   it('handles offline / no-internet conditions explicitly and recovers cleanly once back online', async () => {

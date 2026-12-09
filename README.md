@@ -93,6 +93,22 @@ cd desktop && npm run dist                # Build desktop/release/Sentinel-Setup
 cd dashboard && npm run build             # Prisma generate + Next.js production build
 ```
 
+#### Desktop releases
+
+1. Commit the version bump in `desktop/package.json` and `desktop/package-lock.json`, then push a matching `vX.Y.Z` tag (stable) or `vX.Y.Z-rc.N` tag (prerelease) on that commit.
+2. The Windows workflow builds `Sentinel-Setup.exe`, the electron-builder `latest.yml`, and `Sentinel-Setup.exe.blockmap`. It checks the version, installer name, size, and hash, uploads all three to a draft GitHub release, then publishes it. Rebuild and validate the artifacts together: don't attach freshly generated metadata to an old installer or sign the installer after generating the manifest.
+3. The first stable desktop release activates the [stable update feed](https://github.com/AadiSharma49/Senti/releases/latest/download/latest.yml). Prereleases don't change that feed, and the legacy `Software` release is left untouched. After publishing a stable release, open `/releases/latest/download/latest.yml` and confirm it reports the tagged version and points to the published installer. If the app's update check fails, verify the feed and assets, then use **Settings → Updates → Retry check**.
+
+To build and verify locally on Windows, start in `desktop/` and substitute the matching tag:
+
+```bash
+npm ci
+npm run make:icon
+npm run setup:voice
+npm run dist
+node scripts/verify-release.mjs vX.Y.Z
+```
+
 ---
 
 ## Documentation

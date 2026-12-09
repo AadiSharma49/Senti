@@ -362,6 +362,8 @@ export default function SettingsPanel() {
     visible: { opacity: 1, y: 0 },
   }
 
+  const updateFeedUnavailable = updateSnapshot.status === 'error' && updateSnapshot.error?.code === 'update-feed-unavailable'
+
   const panel = (
     <motion.div
       initial={{ opacity: 0, scale: 0.985 }}
@@ -372,7 +374,7 @@ export default function SettingsPanel() {
       style={{ pointerEvents: 'auto', background: 'radial-gradient(ellipse at 50% -10%, rgba(0,90,120,0.28), transparent 55%), #070a0e' }}
     >
       {/* Home header */}
-      <div className="flex items-center justify-between border-b border-white/10 px-7 py-5">
+      <div className={`flex items-center justify-between border-b border-white/10 px-7 py-5${updateFeedUnavailable ? ' flex-wrap gap-2' : ''}`}>
         <div className="flex items-center gap-3">
           <span className="relative flex h-9 w-9 items-center justify-center">
             <span className="absolute inset-0 rounded-full border border-accent/50" />
@@ -384,7 +386,17 @@ export default function SettingsPanel() {
           </div>
         </div>
         <div className="flex items-center gap-2.5">
-          {(updateSnapshot.status === 'checking' ||
+          {updateFeedUnavailable ? (
+            <button
+              type="button"
+              data-testid="settings-header-update-pill"
+              onClick={() => document.getElementById('sentinel-updates-title')?.scrollIntoView({ block: 'start' })}
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/10 px-2.5 py-1 text-left text-[0.65rem] font-medium text-amber-200 transition hover:bg-amber-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+            >
+              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
+              Update feed unavailable
+            </button>
+          ) : (updateSnapshot.status === 'checking' ||
             updateSnapshot.status === 'up-to-date' ||
             updateSnapshot.status === 'downloading' ||
             updateSnapshot.status === 'ready' ||
