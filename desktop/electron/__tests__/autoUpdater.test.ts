@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import { EventEmitter } from 'events'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -8,6 +9,7 @@ import {
   compareSemver,
   isNewerVersion,
   isSafeUpdateUrl,
+  launchUnattendedInstaller,
   parseSemver,
   parseUpdateManifest,
   signUpdateArtifact,
@@ -581,6 +583,7 @@ describe('AutoUpdater — background download, failure safety, and deferral beha
     const preservedStage = {
       availableVersion: '0.3.0',
       stagedReady: true,
+      stagedVersion: '0.3.0',
       promptVisible: false,
       deferredVersion: '0.3.0',
       deferredUntil,
@@ -910,5 +913,263 @@ describe('AutoUpdater — background download, failure safety, and deferral beha
     expect(mainSrc).toContain("ipcMain.handle('senti:update-apply'")
     expect(mainSrc).toContain("ipcMain.handle('senti:update-defer'")
     expect(mainSrc).toContain('$env:SENTI_AUTH_FILE')
+    // Restart & update must go through the unattended launcher, never a bare
+    // spawn of the installer (which opens the setup wizard).
+    expect(mainSrc).toContain('launchUnattendedInstaller(stagedFilePath)')
+    expect(mainSrc).not.toContain('spawn(stagedFilePath')
+  })
+})
+
+describe('AutoUpdater — unattended restart and the version it will install', () => {
+  const feedUrl = 'https://updates.example.com/latest.json'
+  const installers = {
+    '0.3.0': Buffer.from('INSTALLER-0.3.0-VALID'),
+    '0.4.0': Buffer.from('INSTALLER-0.4.0-VALID'),
+  }
+  type Version = keyof typeof installers
+  const assetUrl = (version: Version) => `https://updates.example.com/${version}/Sentinel-Setup.exe`
+  let storageDir: string
+
+  beforeEach(() => {
+    storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'senti-updater-apply-test-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(storageDir, { recursive: true, force: true })
+  })
+
+  const stagedInstallerPath = (version: Version) => path.join(storageDir, 'ready', version, 'Sentinel-Setup.exe')
+  const applyMarkerPath = () => path.join(storageDir, 'apply.json')
+
+  /**
+   * A feed whose published version can change, with every installer download
+   * held open until the test releases it (so "still downloading" is observable).
+   */
+  function makeFeed() {
+    const state = { published: '0.3.0' as Version, holdDownloads: false, releaseDownload: () => {} }
+    let signalStarted = () => {}
+    const downloadStarted = new Promise<void>((resolve) => {
+      signalStarted = resolve
+    })
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      if (url === feedUrl) {
+        const bytes = installers[state.published]
+        return makeResponse(
+          JSON.stringify({
+            version: state.published,
+            url: assetUrl(state.published),
+            sha512: sha512Base64(bytes),
+            size: bytes.length,
+            releaseNotes: `Notes for ${state.published}`,
+          })
+        )
+      }
+      const version = (Object.keys(installers) as Version[]).find((v) => assetUrl(v) === url)
+      if (!version) return makeResponse('Not found', 404)
+      if (!state.holdDownloads) return makeResponse(installers[version])
+      return new Promise<Response>((resolve, reject) => {
+        state.releaseDownload = () => resolve(makeResponse(installers[version]))
+        init?.signal?.addEventListener('abort', () => reject(new Error('download aborted')))
+        signalStarted()
+      })
+    })
+    return Object.assign(state, { fetchImpl, downloadStarted })
+  }
+
+  function makeUpdater(feed: ReturnType<typeof makeFeed>, overrides: Partial<ConstructorParameters<typeof AutoUpdater>[0]> = {}) {
+    const launchInstaller = vi.fn<(stagedFilePath: string) => Promise<boolean>>().mockResolvedValue(true)
+    const quitApp = vi.fn()
+    const snapshots: UpdateSnapshot[] = []
+    const updater = new AutoUpdater({
+      currentVersion: '0.2.0',
+      storageDir,
+      feedUrl,
+      fetchImpl: feed.fetchImpl,
+      launchInstaller,
+      quitApp,
+      onStateChange: (snap) => snapshots.push(snap),
+      ...overrides,
+    })
+    return { updater, launchInstaller, quitApp, snapshots }
+  }
+
+  /** Stages 0.3.0, then publishes 0.4.0 and pauses once its download has started. */
+  async function stageThenStartNewerDownload() {
+    const feed = makeFeed()
+    const ctx = makeUpdater(feed)
+    expect(await ctx.updater.checkForUpdates()).toMatchObject({ status: 'ready', stagedVersion: '0.3.0' })
+    feed.published = '0.4.0'
+    feed.holdDownloads = true
+    const check = ctx.updater.checkForUpdates()
+    await feed.downloadStarted
+    return { ...ctx, feed, check }
+  }
+
+  it('starts the installer silently with relaunch switches, detached and without a shell', async () => {
+    const child = Object.assign(new EventEmitter(), { unref: vi.fn() })
+    const spawnImpl = vi.fn(() => child)
+    const launched = launchUnattendedInstaller('C:\\updates\\ready\\0.3.0\\Sentinel-Setup.exe', spawnImpl as never)
+    child.emit('spawn')
+
+    expect(await launched).toBe(true)
+    expect(child.unref).toHaveBeenCalledTimes(1)
+    expect(spawnImpl).toHaveBeenCalledTimes(1)
+    expect(spawnImpl).toHaveBeenCalledWith(
+      'C:\\updates\\ready\\0.3.0\\Sentinel-Setup.exe',
+      // --updated: update of a running app; /S: no wizard; --force-run: reopen afterwards.
+      ['--updated', '/S', '--force-run'],
+      { detached: true, stdio: 'ignore', shell: false }
+    )
+  })
+
+  it('reports an installer that could not be started instead of quitting the app', async () => {
+    const child = Object.assign(new EventEmitter(), { unref: vi.fn() })
+    const failing = launchUnattendedInstaller('Sentinel-Setup.exe', (() => child) as never)
+    child.emit('error', new Error('EACCES'))
+    expect(await failing).toBe(false)
+    expect(child.unref).not.toHaveBeenCalled()
+
+    const throwing = (() => {
+      throw new Error('ENOENT')
+    }) as never
+    expect(await launchUnattendedInstaller('Sentinel-Setup.exe', throwing)).toBe(false)
+
+    const feed = makeFeed()
+    const { updater, launchInstaller, quitApp } = makeUpdater(feed)
+    await updater.checkForUpdates()
+    launchInstaller.mockResolvedValueOnce(false)
+    expect(await updater.applyUpdate('0.3.0')).toMatchObject({ ok: false, error: { code: 'apply-failed' } })
+    expect(quitApp).not.toHaveBeenCalled()
+    expect(updater.getState()).toMatchObject({ status: 'error', stagedVersion: '0.3.0', stagedReady: true })
+    // Nothing was started, so the next launch must not report an unfinished install.
+    expect(fs.existsSync(applyMarkerPath())).toBe(false)
+    expect(makeUpdater(feed).updater.getState()).toMatchObject({ status: 'ready', error: null })
+  })
+
+  it('keeps naming the staged installer while a newer release downloads, and restart installs exactly that one', async () => {
+    const { updater, launchInstaller, quitApp, snapshots, check } = await stageThenStartNewerDownload()
+
+    // The newest known release is 0.4.0, but a restart would still run 0.3.0.
+    expect(updater.getState()).toMatchObject({
+      status: 'available',
+      availableVersion: '0.4.0',
+      stagedReady: true,
+      stagedVersion: '0.3.0',
+    })
+
+    // A restart requested for the not-yet-staged 0.4.0 runs nothing and leaves the download alone.
+    const refused = await updater.applyUpdate('0.4.0')
+    expect(refused).toMatchObject({ ok: false, stagedVersionChanged: true, error: { code: 'apply-failed' } })
+    expect(refused.error?.message).toContain('v0.3.0')
+    expect(launchInstaller).not.toHaveBeenCalled()
+    expect(updater.getState()).toMatchObject({ status: 'available', availableVersion: '0.4.0', stagedVersion: '0.3.0' })
+
+    // Restarting for the version on screen installs that staged installer.
+    expect(await updater.applyUpdate('0.3.0')).toEqual({ ok: true })
+    expect(launchInstaller.mock.calls).toEqual([[stagedInstallerPath('0.3.0')]])
+    expect(quitApp).toHaveBeenCalledTimes(1)
+    expect(updater.getState()).toMatchObject({ status: 'applying', availableVersion: '0.3.0', stagedVersion: '0.3.0' })
+    await check
+    expect(fs.existsSync(stagedInstallerPath('0.4.0'))).toBe(false)
+
+    for (const snap of snapshots) expect(snap.stagedReady).toBe(snap.stagedVersion !== null)
+  })
+
+  it('switches to the newer installer only once it is verified, and refuses a restart for the replaced version', async () => {
+    const { updater, launchInstaller, quitApp, snapshots, feed, check } = await stageThenStartNewerDownload()
+    feed.releaseDownload()
+
+    expect(await check).toMatchObject({
+      status: 'ready',
+      availableVersion: '0.4.0',
+      stagedVersion: '0.4.0',
+      promptVisible: true,
+      releaseNotes: 'Notes for 0.4.0',
+    })
+    expect(fs.existsSync(stagedInstallerPath('0.3.0'))).toBe(false)
+    // Until that moment every snapshot still named 0.3.0 as the installer to run.
+    const whileDownloading = snapshots.filter((s) => s.availableVersion === '0.4.0' && s.status !== 'ready')
+    expect(whileDownloading.map((s) => s.status)).toEqual(expect.arrayContaining(['available', 'downloading']))
+    expect(whileDownloading.every((s) => s.stagedVersion === '0.3.0')).toBe(true)
+    for (const snap of snapshots) expect(snap.stagedReady).toBe(snap.stagedVersion !== null)
+
+    // A click on a control that still showed 0.3.0 must not install 0.4.0.
+    const before = updater.getState()
+    expect(await updater.applyUpdate('0.3.0')).toMatchObject({ ok: false, stagedVersionChanged: true })
+    expect(launchInstaller).not.toHaveBeenCalled()
+    expect(quitApp).not.toHaveBeenCalled()
+    expect(updater.getState()).toEqual(before)
+    expect(snapshots.at(-1)).toEqual(before)
+
+    expect(await updater.applyUpdate('0.4.0')).toEqual({ ok: true })
+    expect(launchInstaller.mock.calls).toEqual([[stagedInstallerPath('0.4.0')]])
+  })
+
+  it('reports an unattended install that never finished, without re-prompting, until it is retried', async () => {
+    let clock = 1_700_000_000_000
+    const feed = makeFeed()
+    const first = makeUpdater(feed, { now: () => clock })
+    await first.updater.checkForUpdates()
+    expect(await first.updater.applyUpdate('0.3.0')).toEqual({ ok: true })
+    expect(JSON.parse(fs.readFileSync(applyMarkerPath(), 'utf8'))).toEqual({ version: '0.3.0', startedAt: clock })
+
+    // Sentinel is opened again and is still 0.2.0: the silent install did not land.
+    clock += 60_000
+    const { updater, launchInstaller } = makeUpdater(feed, { now: () => clock })
+    const failed = {
+      status: 'error',
+      error: { code: 'apply-failed', message: expect.stringMatching(/install v0\.3\.0 did not finish.*still on v0\.2\.0/) },
+      stagedVersion: '0.3.0',
+      availableVersion: '0.3.0',
+      promptVisible: false,
+    }
+    expect(updater.getState()).toMatchObject(failed)
+    // A routine check that finds the same release keeps the failure visible and does not prompt.
+    expect(await updater.checkForUpdates()).toMatchObject(failed)
+    // ...and so does relaunching again without retrying.
+    expect(makeUpdater(feed, { now: () => clock }).updater.getState()).toMatchObject(failed)
+
+    // The staged installer is still offered; retrying clears the failure.
+    expect(await updater.applyUpdate('0.3.0')).toEqual({ ok: true })
+    expect(launchInstaller.mock.calls).toEqual([[stagedInstallerPath('0.3.0')]])
+    expect(updater.getState()).toMatchObject({ status: 'applying', error: null, stagedVersion: '0.3.0' })
+  })
+
+  it('starts clean once the installed version is running', async () => {
+    const feed = makeFeed()
+    const { updater } = makeUpdater(feed)
+    await updater.checkForUpdates()
+    expect(await updater.applyUpdate('0.3.0')).toEqual({ ok: true })
+
+    const afterInstall = makeUpdater(feed, { currentVersion: '0.3.0' }).updater
+    expect(afterInstall.getState()).toMatchObject({
+      status: 'idle',
+      currentVersion: '0.3.0',
+      error: null,
+      stagedReady: false,
+      stagedVersion: null,
+    })
+    expect(fs.existsSync(applyMarkerPath())).toBe(false)
+    expect(fs.existsSync(path.join(storageDir, 'ready'))).toBe(false)
+    expect(await afterInstall.checkForUpdates()).toMatchObject({ status: 'up-to-date', stagedVersion: null })
+  })
+
+  it('stops offering a staged installer that has gone missing from disk', async () => {
+    const feed = makeFeed()
+    const { updater, launchInstaller } = makeUpdater(feed)
+    await updater.checkForUpdates()
+    fs.rmSync(stagedInstallerPath('0.3.0'))
+    feed.fetchImpl.mockResolvedValueOnce(makeResponse('unavailable', 503))
+
+    expect(await updater.checkForUpdates()).toMatchObject({
+      status: 'error',
+      error: { code: 'network-error' },
+      stagedReady: false,
+      stagedVersion: null,
+      availableVersion: null,
+    })
+    expect(await updater.applyUpdate()).toMatchObject({ ok: false, error: { code: 'apply-failed' } })
+    expect(launchInstaller).not.toHaveBeenCalled()
   })
 })

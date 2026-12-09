@@ -89,10 +89,19 @@ function UpdateSection() {
     snapshot.status === 'downloading' ||
     snapshot.status === 'applying'
   const pct = snapshot.progress?.percent ?? null
-  const canApply = snapshot.stagedReady && Boolean(snapshot.availableVersion) && snapshot.status !== 'applying'
+  // Everything about restarting is labelled with the staged installer's
+  // version: it is the one that will run, even while a newer release
+  // (`availableVersion`) is still downloading.
+  const stagedVersion = snapshot.stagedVersion
+  const canApply = stagedVersion !== null && snapshot.status !== 'applying'
+  const newerPending =
+    canApply &&
+    (snapshot.status === 'available' || snapshot.status === 'downloading') &&
+    Boolean(snapshot.availableVersion) &&
+    snapshot.availableVersion !== stagedVersion
   const deferredActive =
     Boolean(snapshot.deferredVersion) &&
-    snapshot.deferredVersion === snapshot.availableVersion &&
+    snapshot.deferredVersion === stagedVersion &&
     snapshot.deferredUntil !== null &&
     snapshot.deferredUntil > Date.now()
 
@@ -183,12 +192,18 @@ function UpdateSection() {
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="text-sm font-semibold text-white">
-                Sentinel v{snapshot.availableVersion} is ready to install
+              <div className="text-sm font-semibold text-white" data-testid="update-ready-version">
+                Sentinel v{stagedVersion} is ready to install
               </div>
               <p className="mt-0.5 text-xs text-white/75">
-                Downloaded and verified. Sentinel will never restart while you&apos;re in the middle of something — apply when ready.
+                Downloaded and verified. Restarting installs it in the background and reopens Sentinel by itself, with no
+                setup steps. Sentinel never restarts while you&apos;re in the middle of something.
               </p>
+              {newerPending && (
+                <p className="mt-1 text-[0.7rem] text-white/60" data-testid="update-ready-newer-pending">
+                  v{snapshot.availableVersion} is still downloading. Restarting now installs v{stagedVersion}.
+                </p>
+              )}
               {deferredActive && snapshot.deferredUntil !== null && (
                 <p className="mt-1 text-[0.7rem] text-emerald-200/80">
                   Prompt deferred until {formatDateTime.format(snapshot.deferredUntil)}.
@@ -209,7 +224,7 @@ function UpdateSection() {
               )}
               <button
                 type="button"
-                onClick={() => void applyUpdate()}
+                onClick={() => void applyUpdate(stagedVersion)}
                 data-testid="update-settings-apply"
                 className="rounded-full bg-accent px-4 py-1.5 text-xs font-semibold text-black transition hover:brightness-110"
               >
@@ -218,12 +233,19 @@ function UpdateSection() {
             </div>
           </div>
 
-          {snapshot.releaseNotes && (
+          {snapshot.releaseNotes && snapshot.availableVersion === stagedVersion && (
             <p className="mt-3 whitespace-pre-line rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-xs text-white/75">
               {snapshot.releaseNotes}
             </p>
           )}
         </div>
+      )}
+
+      {/* Unattended install in progress */}
+      {snapshot.status === 'applying' && stagedVersion !== null && (
+        <p data-testid="update-applying-note" className="mt-3 text-xs text-white/70">
+          Installing v{stagedVersion}. Sentinel will close and reopen by itself in a moment — there is nothing to click.
+        </p>
       )}
 
       {/* Up-to-date reassurance */}

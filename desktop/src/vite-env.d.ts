@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import type { UpdateApplyResult, UpdateSnapshot } from '../../shared/updateTypes'
 import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveTypes'
+import type { DueReminder, Reminder, ReminderAddResult, ReminderRequest } from '../../shared/reminderTypes'
 
 export interface ApiRequest {
   baseUrl?: string
@@ -67,6 +68,8 @@ interface SentinelAPI {
   /** Screenshots — only ever taken because you asked for one. */
   screenshotSave: () => Promise<{ ok: boolean; path?: string }>
   screenshotGrab: () => Promise<string | null>
+  /** Open the folder saved screenshots live in, from a direct click in Settings. */
+  openScreenshotsFolder: () => Promise<boolean>
   /** Desktop capture source ids for the live remote screen view. */
   screenSources: () => Promise<{ id: string; name: string; displayId: string; selected: boolean }[]>
   /** Switch which monitor gets shared/controlled (takes effect on the next session). */
@@ -144,6 +147,8 @@ interface SentinelAPI {
   /** Returns only a newly saved fact whose reason and exact-id Undo are already in native history. */
   memoryAddLearned: (text: string) => Promise<SentinelMemory | null>
   memoryForget: (id: string) => Promise<SentinelMemory[]>
+  /** Rewrite one fact in place; the entry keeps the date it was learned on. */
+  memoryUpdate: (id: string, text: string) => Promise<SentinelMemory[]>
   memoryClear: () => Promise<SentinelMemory[]>
 
   /** The local, aggregated activity journal Sentinel learns your habits from. */
@@ -154,15 +159,28 @@ interface SentinelAPI {
   /** Background auto-updater controls (main-process verified staging). */
   updateGetState: () => Promise<UpdateSnapshot>
   updateCheck: () => Promise<UpdateSnapshot>
-  updateApply: () => Promise<UpdateApplyResult>
+  /** Pass the staged version shown to the user; a different staged installer is never run. */
+  updateApply: (expectedVersion?: string) => Promise<UpdateApplyResult>
   updateDefer: (durationMs?: number) => Promise<UpdateSnapshot>
   onUpdateState: (cb: (snapshot: UpdateSnapshot) => void) => () => void
+
+  /** Reminders and timers — stored and timed in the main process, so they outlive the window. */
+  reminderList: () => Promise<Reminder[]>
+  reminderAdd: (request: ReminderRequest) => Promise<ReminderAddResult>
+  /** Cancel one before it fires. False when there was no such reminder. */
+  reminderCancel: (id: string) => Promise<boolean>
+  /** Collect the ones that have fired since the last call; each is handed over once. */
+  reminderTakeDue: () => Promise<DueReminder[]>
+  onRemindersChanged: (cb: (pending: Reminder[]) => void) => () => void
+  onReminderDue: (cb: () => void) => () => void
 }
 
 export interface SentinelMemory {
   id: string
   text: string
   createdAt: number
+  /** How it got here: added on request, or worked out from the activity journal. */
+  source?: 'manual' | 'learned'
 }
 
 /** One aggregated slice of how you spent time — never a raw activity log. */

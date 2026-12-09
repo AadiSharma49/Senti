@@ -41,7 +41,13 @@ export interface UpdateError {
 export interface UpdateSnapshot {
   status: UpdateStatus
   currentVersion: string
+  /**
+   * Newest version the updater currently knows about. While a newer release is
+   * still downloading this can be ahead of `stagedVersion`, so never use it to
+   * label the restart action.
+   */
   availableVersion: string | null
+  /** Release notes and date for `availableVersion`. */
   releaseNotes: string | null
   releaseDate: string | null
   progress: UpdateProgress | null
@@ -59,11 +65,21 @@ export interface UpdateSnapshot {
   error: UpdateError | null
   /** True when a verified update artifact is staged safely on disk and ready to apply. */
   stagedReady: boolean
+  /**
+   * Version of the verified installer that "Restart & update" will run, or
+   * null when nothing is staged. Every restart control must show this version.
+   */
+  stagedVersion: string | null
 }
 
 export interface UpdateApplyResult {
   ok: boolean
   error?: UpdateError
+  /**
+   * True when nothing was installed because the staged installer is no longer
+   * the version the user was shown. The current snapshot has the new version.
+   */
+  stagedVersionChanged?: boolean
 }
 
 /** Delay after app ready before running the initial startup update check. */
@@ -92,5 +108,6 @@ export function createInitialUpdateSnapshot(currentVersion: string): UpdateSnaps
     deferredUntil: null,
     error: null,
     stagedReady: false,
+    stagedVersion: null,
   }
 }

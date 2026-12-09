@@ -238,3 +238,56 @@ it.each(['unreadable', 'invalid JSON', 'invalid policy'])('fails closed for %s p
   expect(existsSync(file)).toBe(false)
   expect(existsSync(join(dir, 'activity.json'))).toBe(false)
 })
+
+it('sends only the memories that still exist — a forgotten one drops out of the next turn', async () => {
+  const keepA = 'My main drive is D and it is nearly full'
+  const keepB = 'I hate apps that auto-start'
+  const doomed = 'Prefers the window on the left'
+  expect(await api.memoryAdd(keepA)).toEqual([expect.objectContaining({ text: keepA, source: 'manual' })])
+  await api.memoryAdd(keepB)
+  const stored = await api.memoryAdd(doomed)
+  expect(stored).toHaveLength(3)
+  const doomedId = stored.find((m) => m.text === doomed)!.id
+
+  // The renderer's real request pipeline: bridge → assistantService → /api/device/chat.
+  const bodies: { memories?: string[] }[] = []
+  const bridgeApi = vi.fn(async (req: { body?: { memories?: string[] } }) => {
+    bodies.push(req.body ?? {})
+    return { ok: true, status: 200, data: { reply: 'Noted.' } }
+  })
+  vi.stubGlobal('window', { senti: { ...api, api: bridgeApi as unknown as Window['senti']['api'] } })
+  const { askSenti } = await import('../../src/services/assistantService')
+  const turn = () => askSenti([{ role: 'user', content: 'What do you remember about me?' }], 'en-US')
+
+  expect((await turn()).text).toBe('Noted.')
+  expect(bodies).toHaveLength(1)
+  expect(bodies[0].memories).toEqual([keepA, keepB, doomed])
+
+  await api.memoryForget(doomedId)
+  await turn()
+  expect(bodies).toHaveLength(2)
+  expect(bodies[1].memories).toEqual([keepA, keepB])
+  expect(JSON.stringify(bodies[1])).not.toContain('window on the left')
+  expect(await api.memoryList()).toHaveLength(2)
+})
+
+it('edits a stored fact in place from the audit view, keeping when it was learned', async () => {
+  const first = await api.memoryAdd('My main drive is D')
+  await api.memoryAdd('I hate apps that auto-start')
+  const id = first[0].id
+  const learnedAt = first[0].createdAt
+
+  const updated = await api.memoryUpdate(id, '  My main drive is E, and it is nearly full  ')
+  expect(updated).toHaveLength(2)
+  expect(updated.find((m) => m.id === id)).toMatchObject({
+    text: 'My main drive is E, and it is nearly full',
+    createdAt: learnedAt,
+    source: 'manual',
+  })
+  expect(await api.memoryList()).toEqual(updated)
+
+  // An empty edit or an unknown id must change nothing at all.
+  expect(await api.memoryUpdate(id, '   ')).toEqual(updated)
+  expect(await api.memoryUpdate('no-such-id', 'Something else')).toEqual(updated)
+  expect(await api.memoryList()).toEqual(updated)
+})

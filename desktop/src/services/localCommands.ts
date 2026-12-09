@@ -1,12 +1,15 @@
-import { runLocalAppAction } from './actions'
+import { runAction, runLocalAppAction } from './actions'
 import type { Reply } from './assistantService'
 import { deviceLang } from './greetingService'
+import { parseReminderCommand, type ReminderCommand } from './reminderParse'
+import { answerReminderCommand } from './reminders'
 
 /**
  * localCommands — the fast path that never reaches the model.
  *
  * Time, date, battery, volume and "open/close app X" are all answerable from
- * this machine alone. Answering them here means a voice turn that needs no
+ * this machine alone, as are "take a screenshot", a one-line "thanks", and
+ * reminders and timers. Answering them here means a voice turn that needs no
  * brain costs zero network round-trips — which is the whole point on low-end
  * hardware, where the LLM round-trip is measured in seconds and a clock is
  * measured in microseconds.
@@ -25,8 +28,15 @@ export type LocalCommand =
   | { kind: 'date' }
   | { kind: 'battery' }
   | { kind: 'volume' }
+  | { kind: 'screenshot' }
+  /** Set, list or cancel a reminder, timer or alarm — or one whose time was not understood. */
+  | { kind: 'reminder'; command: ReminderCommand }
+  /** A one-line remark that needs a one-line answer, not a task. */
+  | { kind: 'casual'; mood: CasualMood }
   | { kind: 'open_app'; app: string }
   | { kind: 'close_app'; app: string }
+
+export type CasualMood = 'thanks' | 'praise' | 'laugh'
 
 /** Lead-ins Whisper keeps and wakeParse deliberately does not strip. */
 const LEAD_FILLERS = /^(?:(?:hey|hi|hello|yo|ok|okay|um|uh|er|so|well|right|please|pls)\s+)+/
@@ -84,7 +94,39 @@ const VOLUME_PATTERNS = [
 const OPEN_RE = /^(?:open|launch|start|pull up|bring up) (?:up )?(?:the |my |a |an )?(.+)$/
 const CLOSE_RE = /^(?:close|quit|exit|kill) (?:down |out of |the |my |a |an )?(.+)$/
 
+/**
+ * Screenshot requests, in the phrasing people actually use: "take a
+ * screenshot", "grab my screen", "screenshot this". Like every pattern here
+ * each one is anchored end to end, so "how do I take a screenshot", "my
+ * screen is frozen" and "take a screenshot and email it" are NOT captures —
+ * they go to the model like any other question.
+ */
+const SS_ART = '(?:a |an |the |my |this |that )'
+const SS_SCREEN = '(?:screens?|displays?|monitors?|desktop)'
+const SS_PICTURE = `(?:screenshots?|screen ?shots?|screen ?captures?|screen ?grabs?|snapshots?|snaps?|pics?|pictures?|photos?)`
+const SCREENSHOT_PATTERNS = [
+  // "take a screenshot", "grab a screenshot of my screen", "save a screen capture"
+  new RegExp(`^(?:take|grab|snap|capture|save|get|shoot|make) (?:${SS_ART})?(?:quick |quickly )?${SS_PICTURE}(?: of (?:the |my |this |that )?${SS_SCREEN})?$`),
+  // "grab my screen", "capture the screen", "take a snapshot of the display" is the line above
+  new RegExp(`^(?:take|grab|snap|capture|shoot|save) (?:${SS_ART})?(?:current |entire |whole |full )?${SS_SCREEN}$`),
+  // "screenshot", "a screenshot", "a quick screen capture"
+  new RegExp(`^(?:${SS_ART})?(?:quick |quickly )?(?:screenshots?|screen ?shots?|screen ?captures?|screen ?grabs?)(?: again)?$`),
+  // "screenshot this", "screenshot it", "screenshot my screen"
+  new RegExp(`^(?:screenshots?|screen ?shots?|screen ?captures?)(?: (?:this|it|that|everything))?(?: (?:the |my |this |that )?(?:screen|display|monitor|desktop))?(?: again)?$`),
+]
+/** "take a screenshot, please" — the trailing politeness is not part of the request. */
+const withoutPoliteTail = (text: string) => text.replace(/[,.!?;]+$/, '').replace(/ (?:please|pls)$/, '').replace(/[,.!?;]+$/, '')
+
 const hits = (patterns: RegExp[], text: string): boolean => patterns.some((p) => p.test(text))
+
+/**
+ * One-line remarks that are conversation, not a task: thanks, a compliment, a
+ * laugh. Each entry is the WHOLE utterance, so "thanks for the help, now open
+ * Chrome" is still a real request and reaches the model.
+ */
+const CASUAL_THANKS = /^(?:(?:thanks|thank you|thx|ty|cheers)(?: (?:a lot|a million|so much|very much|again|lots|man|dude|pal|buddy|bro|mate|girl))*|many thanks|much (?:appreciated|obliged)|(?:i (?:really |so )?appreciate (?:it|that|this|you)|appreciate (?:it|that|this|you))|(?:that|this) (?:was|is|'s) (?:very |really )?(?:helpful|useful|kind|generous)|that helps|you (?:saved me|are a lifesaver|'re a lifesaver))(?: (?:very|so) much)?$/
+const CASUAL_PRAISE = /^(?:(?:very |so |really )?(?:nice|good|great|cool|sweet|lovely|impressive)|nice (?:one|work|job)|good (?:job|work|one|stuff)|great (?:job|work|stuff)|well done|brilliant|excellent|awesome|amazing|fantastic|superb|stellar|perfect|job well done|(?:i )?love (?:it|this)|you (?:rock|are (?:the best|a star|a legend|a lifesaver|amazing|a genius)|'re (?:the best|a star|a legend|a lifesaver|amazing|a genius))|(?:that|it)(?:'s| is| was) (?:great|awesome|amazing|perfect|brilliant|excellent|fantastic|cool|sweet|just (?:great|perfect)|exactly (?:what i (?:needed|wanted|asked for)|it)|just what i (?:needed|wanted)|very (?:helpful|useful)|really (?:helpful|useful))|(?:it|that) (?:worked|works|did (?:the trick|it)|fixed it|was easy)|worked (?:perfectly|like a charm|a treat)|exactly what i (?:needed|wanted|asked for)|just what i (?:needed|wanted)|just (?:great|perfect))$/
+const CASUAL_LAUGH = /^(?:ha(?:ha)*|he(?:he)*|hee(?:hee)*|lol(?:z)?(?: lol)*|lmao|lmfao|rofl)(?: (?:ha(?:ha)*|lol|thanks|thank you|nice|nice one|good job|great))*$/
 
 /**
  * Does this transcript ask for one of the local things — purely as text?
@@ -93,6 +135,9 @@ const hits = (patterns: RegExp[], text: string): boolean => patterns.some((p) =>
  * whole table of accepts and rejects can be tested directly.
  */
 export function matchLocalCommand(raw: string): LocalCommand | null {
+  // "Well done" is a phrase of its own — not the filler "well" in front of
+  // some other word, which the normalizer below would otherwise strip.
+  if (/^[\s'"“]*well done[.!,;?]*$/i.test(raw)) return { kind: 'casual', mood: 'praise' }
   const text = normalize(raw)
   if (!text) return null
 
@@ -100,6 +145,17 @@ export function matchLocalCommand(raw: string): LocalCommand | null {
   if (hits(DATE_PATTERNS, text)) return { kind: 'date' }
   if (hits(BATTERY_PATTERNS, text)) return { kind: 'battery' }
   if (hits(VOLUME_PATTERNS, text)) return { kind: 'volume' }
+
+  const shot = withoutPoliteTail(text)
+  if (hits(SCREENSHOT_PATTERNS, shot)) return { kind: 'screenshot' }
+
+  // Reminders and timers keep the speaker's own words for the task, so they
+  // are read from the transcript as it was said rather than the lowered copy.
+  const reminder = parseReminderCommand(raw)
+  if (reminder) return { kind: 'reminder', command: reminder }
+
+  const casual = matchCasual(text)
+  if (casual) return casual
 
   // App commands are only ever a PROPOSAL: execution goes through the real
   // permission dial and the real OS resolver, and an app this machine doesn't
@@ -109,6 +165,24 @@ export function matchLocalCommand(raw: string): LocalCommand | null {
   const close = CLOSE_RE.exec(text)
   if (close) return { kind: 'close_app', app: close[1].trim() }
 
+  return null
+}
+
+/**
+ * Short replies to short remarks. Every one is a handful of words on purpose:
+ * the failure this fixes is "thanks" being sent to the model and coming back
+ * as a paragraph.
+ */
+export const CASUAL_REPLIES: Record<CasualMood, readonly string[]> = {
+  thanks: ['Anytime.', "You're welcome.", 'No worries.', 'Happy to help.', 'Sure thing.'],
+  praise: ['Thanks!', 'Glad it helped.', 'Glad it worked.', 'Happy to help.', 'Nice.'],
+  laugh: ['Haha.', 'Ha!', 'Heh.'],
+}
+
+function matchCasual(text: string): LocalCommand | null {
+  if (CASUAL_THANKS.test(text)) return { kind: 'casual', mood: 'thanks' }
+  if (CASUAL_PRAISE.test(text)) return { kind: 'casual', mood: 'praise' }
+  if (CASUAL_LAUGH.test(text)) return { kind: 'casual', mood: 'laugh' }
   return null
 }
 
@@ -193,6 +267,30 @@ export async function answerLocalCommand(raw: string): Promise<Reply | null> {
       return batteryReply()
     case 'volume':
       return volumeReply()
+    case 'casual': {
+      const pool = CASUAL_REPLIES[command.mood]
+      return localReply(pool[Math.floor(Math.random() * pool.length)])
+    }
+    case 'screenshot':
+      // The real action, so the `seeScreen` permission, the confirmation
+      // prompt and the action log apply exactly as for any other capture.
+      // With the permission off this returns the plain refusal and nothing
+      // is ever captured. It only falls through when the desktop bridge for
+      // saving one is missing altogether (a browser preview, an old build).
+      if (typeof window.senti?.screenshotSave !== 'function') return null
+      try {
+        const outcome = await runAction({ name: 'take_screenshot', args: {} }, 'voice')
+        return outcome ? localReply(outcome) : null
+      } catch {
+        return null
+      }
+    case 'reminder': {
+      // Stored and timed by the main process, so it outlives this window. A
+      // time that was not understood is answered here too — "I didn't catch
+      // when" — and nothing is scheduled.
+      const text = await answerReminderCommand(command.command)
+      return text === null ? null : localReply(text)
+    }
     case 'open_app':
     case 'close_app':
       return appReply(command)

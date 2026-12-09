@@ -22,11 +22,15 @@ import RemoteControlWindow from '../remote/RemoteControlWindow'
 import RemoteFiles from '../remote/RemoteFiles'
 import CodeBridgeSettings from './CodeBridgeSettings'
 import ScreenContextHistory from './ScreenContextHistory'
+import ScreenshotFolderLink from './ScreenshotFolderLink'
 import DesktopActionLog from './DesktopActionLog'
 import PermissionList from './PermissionList'
+import MemorySection from './MemorySection'
+import RemindersSection from './RemindersSection'
 import ProactiveControls from './ProactiveControls'
 import UpdateSection from './UpdateSection'
 import { useUpdateStore } from '../../state/updateStore'
+import type { SentinelMemory } from '../../vite-env'
 
 /**
  * Control Center — local permissions, microphone & language diagnostics,
@@ -66,7 +70,7 @@ export default function SettingsPanel() {
   const [serverMsg, setServerMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
   // What Sentinel remembers about you — loaded fresh whenever the panel opens.
-  const [memories, setMemories] = useState<{ id: string; text: string; createdAt: number }[]>([])
+  const [memories, setMemories] = useState<SentinelMemory[]>([])
   useEffect(() => {
     if (!open) return
     let alive = true
@@ -277,6 +281,20 @@ export default function SettingsPanel() {
       setForgetError(all ? 'Couldn’t forget all memories. Try again.' : 'Couldn’t forget this memory. Try again.')
     }
   }
+  // Editing from the audit view. Main keeps the original "learned on" date and
+  // returns false (via a list without the new text) if it refused the write.
+  const editMemory = async (id: string, text: string): Promise<boolean> => {
+    const trimmed = text.trim().slice(0, 300)
+    if (!trimmed) return false
+    try {
+      const list = await window.senti?.memoryUpdate?.(id, trimmed)
+      if (!Array.isArray(list)) return false
+      setMemories(list)
+      return list.some((m) => m.id === id && m.text === trimmed)
+    } catch {
+      return false
+    }
+  }
   // Reflect on demand, so you can watch it learn instead of waiting hours.
   const [learning, setLearning] = useState(false)
   const [learnMsg, setLearnMsg] = useState('')
@@ -363,6 +381,11 @@ export default function SettingsPanel() {
   }
 
   const updateFeedUnavailable = updateSnapshot.status === 'error' && updateSnapshot.error?.code === 'update-feed-unavailable'
+  // The header names the staged installer (what a restart would run), which a
+  // failed check must not hide. A newer release still downloading is shown
+  // as a download instead.
+  const stagedUpdateVersion =
+    updateSnapshot.status === 'ready' || updateSnapshot.status === 'error' ? updateSnapshot.stagedVersion : null
 
   const panel = (
     <motion.div
@@ -404,8 +427,7 @@ export default function SettingsPanel() {
             <span
               data-testid="settings-header-update-pill"
               className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[0.65rem] font-medium sm:inline-flex ${
-                updateSnapshot.status === 'ready' ||
-                (updateSnapshot.status === 'error' && updateSnapshot.stagedReady && updateSnapshot.availableVersion)
+                stagedUpdateVersion !== null
                   ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
                   : updateSnapshot.status === 'up-to-date'
                   ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-300/90'
@@ -416,9 +438,7 @@ export default function SettingsPanel() {
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  updateSnapshot.status === 'ready' ||
-                  updateSnapshot.status === 'up-to-date' ||
-                  (updateSnapshot.status === 'error' && updateSnapshot.stagedReady && updateSnapshot.availableVersion)
+                  stagedUpdateVersion !== null || updateSnapshot.status === 'up-to-date'
                     ? 'bg-emerald-400'
                     : updateSnapshot.status === 'error'
                     ? 'bg-rose-400'
@@ -429,9 +449,8 @@ export default function SettingsPanel() {
                 ? 'Checking for updates'
                 : updateSnapshot.status === 'downloading'
                 ? `Downloading v${updateSnapshot.availableVersion}`
-                : updateSnapshot.status === 'ready' ||
-                  (updateSnapshot.status === 'error' && updateSnapshot.stagedReady && updateSnapshot.availableVersion)
-                ? `Update ready · v${updateSnapshot.availableVersion}`
+                : stagedUpdateVersion !== null
+                ? `Update ready · v${stagedUpdateVersion}`
                 : updateSnapshot.status === 'error'
                 ? 'Update issue'
                 : 'Up to date'}
@@ -480,6 +499,7 @@ export default function SettingsPanel() {
             renderExtra={(key) => (
               <>
                 {key === 'watchScreen' && <ScreenContextHistory />}
+                {key === 'seeScreen' && <ScreenshotFolderLink />}
                 {key === 'proactive' && (
                   <ProactiveControls
                     onMemoryUndone={(id) => setMemories((prev) => prev.filter((memory) => memory.id !== id))}
@@ -616,58 +636,21 @@ export default function SettingsPanel() {
         <CodeBridgeSettings />
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h4 className="section-title">What Sentinel remembers</h4>
-              <p className="section-sub">
-                Facts it keeps about you, so it stops asking twice — some you told it, some it
-                worked out from how you actually use this PC. All stored only on this machine.
-              </p>
-            </div>
-            <div className="flex shrink-0 gap-2">
-              <button
-                onClick={() => void learnNow()}
-                className="rounded-full border border-accent/40 bg-accent/10 px-3 py-1 text-xs text-accent hover:bg-accent/20"
-              >
-                {learning ? 'Thinking…' : 'Learn from my habits'}
-              </button>
-              {(memories.length > 0 || hasLoggedMemories) && (
-                <button
-                  onClick={() => void forgetMemories()}
-                  className="rounded-full border border-red-400/30 px-3 py-1 text-xs text-red-300 hover:bg-red-500/10"
-                >
-                  Forget all
-                </button>
-              )}
-            </div>
-          </div>
-          {forgetError && <div role="alert" className="mb-2 text-xs text-red-300">{forgetError}</div>}
-          {learnMsg && <div className="mb-2 text-xs text-accent">{learnMsg}</div>}
-          {memories.length === 0 ? (
-            <div className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/45">
-              Nothing yet. Tell Sentinel something about you or your setup — &ldquo;my main drive
-              is D&rdquo;, &ldquo;I hate apps that auto-start&rdquo; — and it&apos;ll keep it.
-              It also works this out on its own over time from how you actually use the PC.
-            </div>
-          ) : (
-            <div className="grid gap-2">
-              {memories.map((m) => (
-                <div
-                  key={m.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3"
-                >
-                  <span className="text-sm text-white/85">{m.text}</span>
-                  <button
-                    onClick={() => void forgetMemories(m.id)}
-                    className="shrink-0 text-xs text-white/40 hover:text-red-300"
-                    aria-label="Forget this"
-                  >
-                    Forget
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+          <RemindersSection />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <MemorySection
+            memories={memories}
+            canForgetAll={memories.length > 0 || hasLoggedMemories}
+            onForget={(id) => void forgetMemories(id)}
+            onForgetAll={() => void forgetMemories()}
+            onEdit={editMemory}
+            onLearnNow={() => void learnNow()}
+            learning={learning}
+            notice={learnMsg}
+            error={forgetError}
+          />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">

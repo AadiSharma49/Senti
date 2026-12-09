@@ -8,7 +8,7 @@ import http from 'http'
 import os from 'os'
 import electron from 'electron'
 import type { BrowserWindow as BrowserWindowType, Display, IpcMainInvokeEvent } from 'electron'
-const { app, BrowserWindow, screen, ipcMain, globalShortcut, safeStorage, session, shell, Tray, Menu, nativeImage, powerSaveBlocker, desktopCapturer, clipboard, dialog, net } = electron
+const { app, BrowserWindow, screen, ipcMain, globalShortcut, safeStorage, session, shell, Tray, Menu, nativeImage, powerSaveBlocker, desktopCapturer, clipboard, dialog, net, Notification, powerMonitor } = electron
 import { randomBytes, randomUUID } from 'node:crypto'
 import { CodeBridgeServer, type CodeBridgeResult } from './codeBridge'
 import path from 'path'
@@ -39,9 +39,12 @@ import { installNavigationGuards } from './navigationGuard'
 import { InputOrder, RemoteKeyboard, type InputEvent } from './remoteKeyboard'
 import { drainInjector } from './drainInjector'
 import { BATTERY_PS, VOLUME_LEVEL_PS, parseBatteryOutput, parseVolumeOutput } from './localReads'
-import { AutoUpdater, type AuthenticodeResult } from './autoUpdater'
+import { AutoUpdater, launchUnattendedInstaller, type AuthenticodeResult } from './autoUpdater'
 import { proactivePreferences } from './proactivePreferences'
 import { PROACTIVE_LOG_LIMIT } from '../../shared/proactiveTypes'
+import { SCREENSHOTS_FOLDER_NAME } from '../../shared/screenshots'
+import { ReminderScheduler } from './reminders'
+import { describeMoment, reminderAlert, reminderLabel, type DueReminder, type Reminder } from '../../shared/reminderTypes'
 import {
   createInitialUpdateSnapshot,
   DEFAULT_UPDATE_FEED_URL,
@@ -437,12 +440,14 @@ function currentContentSecurityPolicy(): string {
 // what it already knows: "my main drive is D", "I hate auto-start apps", your
 // name. Plain text in a local file — no API, no cloud, no embeddings service.
 // The model decides what is worth keeping (the `remember` tool) and the file
-// is read back into every conversation as context. Yours to see and wipe in
-// the Control Center.
+// is read back into every conversation as context. Yours to see, search, edit,
+// and wipe in the Control Center — with the date each fact was learned on.
 export interface Memory {
   id: string
   text: string
   createdAt: number
+  /** How it got here: added on request, or worked out from the activity journal. */
+  source?: 'manual' | 'learned'
 }
 
 const proactivePrefs = proactivePreferences(() => path.join(app.getPath('userData'), 'proactive.json'))
@@ -572,7 +577,7 @@ function addMemory(textRaw: unknown, source: 'manual' | 'learned'): { list: Memo
   if (source === 'learned' && list.length >= MEMORY_CAP) return { list, added: null }
   const norm = text.toLowerCase().replace(/\s+/g, ' ')
   if (!text || list.some((m) => m.text.toLowerCase().replace(/\s+/g, ' ') === norm)) return { list, added: null }
-  const added = { id: randomUUID(), text, createdAt: Date.now() }
+  const added = { id: randomUUID(), text, createdAt: Date.now(), source }
   const trimmed = [...list, added].slice(-MEMORY_CAP)
   if (source === 'learned') {
     if (!proactivePrefs.allowsProactiveAction()) return { list, added: null }
@@ -1920,7 +1925,8 @@ function createWindow(): void {
 // fullscreen — is gone. Senti no longer fights you for your own screen.)
 
 // A second Senti would fight the first for focus and the lock state. Keep one.
-if (!app.requestSingleInstanceLock()) {
+const isPrimaryInstance = app.requestSingleInstanceLock()
+if (!isPrimaryInstance) {
   app.quit()
 } else {
   // Launching Senti again (double-click the icon) opens the control center,
@@ -2042,6 +2048,14 @@ app.whenReady().then(async () => {
   // periodically while running, downloads & verifies silently, and only prompts
   // once ready.
   initAutoUpdater()
+
+  // Windows only shows a toast for an app it can name, and names it by this id
+  // (the installer's shortcut carries the same one).
+  if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID)
+  // Timers are counted in elapsed time, which stands still while the PC
+  // sleeps. Look at the real clock the moment it wakes rather than up to half
+  // a minute later.
+  powerMonitor.on('resume', () => reminders.check())
 })
 
 app.on('activate', () => {
@@ -2065,6 +2079,8 @@ let waitingForShutdown = false
 app.on('before-quit', (event) => {
   quitting = true
   updater?.stop()
+  // Pending reminders stay in their file and are picked up on the next launch.
+  reminders.stop()
   pairing?.abort()
   const bridgeDrain = stopBridge()
   if (!bridgeDrain && !inputProc && !inputDrain) return
@@ -2256,21 +2272,46 @@ async function captureScreen(maxWidth = 1600): Promise<string | null> {
   }
 }
 
-/** Save a screenshot to Pictures\Senti and return where it went. */
+/** The one folder every screenshot you ask for is kept in, inside Pictures. */
+const SCREENSHOTS_FOLDER = SCREENSHOTS_FOLDER_NAME
+/** Where it lives on this machine — shown in Settings and used for every save. */
+export function screenshotsDir(): string {
+  return path.join(app.getPath('pictures'), SCREENSHOTS_FOLDER)
+}
+
+/**
+ * `screenshot-2026-12-09T14-03-07-123.png`: sortable by name, and unique to
+ * the millisecond so two asks in quick succession never overwrite each other.
+ */
+export function screenshotFileName(at: Date = new Date()): string {
+  return `screenshot-${at.toISOString().replace(/[:.]/g, '-').slice(0, 23)}.png`
+}
+
+/** Save a screenshot to Pictures\Sentinel Screenshots and return where it went. */
 async function saveScreenshot(): Promise<{ ok: boolean; path?: string }> {
   // Full resolution for a saved file — downscaling is for the vision model,
   // where the image is about to be described, not kept.
   const dataUrl = await captureScreen(4096)
   if (!dataUrl) return { ok: false }
   try {
-    const dir = path.join(app.getPath('pictures'), 'Senti')
+    const dir = screenshotsDir()
     mkdirSync(dir, { recursive: true })
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-    const file = path.join(dir, `screenshot-${stamp}.png`)
+    const file = path.join(dir, screenshotFileName())
     writeFileSync(file, Buffer.from(dataUrl.split(',')[1], 'base64'))
     return { ok: true, path: file }
   } catch {
     return { ok: false }
+  }
+}
+
+/** Open the screenshots folder in Explorer, creating it first if it isn't there yet. */
+async function openScreenshotsFolder(): Promise<boolean> {
+  try {
+    const dir = screenshotsDir()
+    mkdirSync(dir, { recursive: true })
+    return (await shell.openPath(dir)) === ''
+  } catch {
+    return false
   }
 }
 
@@ -2280,6 +2321,8 @@ async function saveScreenshot(): Promise<{ ok: boolean; path?: string }> {
 // Save a screenshot; and grab one for the vision model to describe.
 ipcMain.handle('senti:screenshot-save', () => saveScreenshot())
 ipcMain.handle('senti:screenshot-grab', () => captureScreen(1600))
+// From the Control Center — a direct click, like the screen-share button.
+ipcMain.handle('senti:open-screenshots-folder', () => openScreenshotsFolder())
 
 ipcMain.handle('senti:screen-sources', async () => {
   if (pairing) return []
@@ -2326,6 +2369,21 @@ ipcMain.handle('senti:memory-forget', (_e: unknown, id: unknown) => {
 ipcMain.handle('senti:memory-clear', () => {
   saveMemories([])
   return []
+})
+// Editing a fact from the audit view. Strict read, same as forgetting: a file
+// we cannot fully parse is never rewritten. An unknown id or empty text leaves
+// the file untouched rather than inventing or dropping anything, and the entry
+// keeps its original `createdAt` — that is when the fact was learned.
+ipcMain.handle('senti:memory-update', (_e: unknown, id: unknown, text: unknown) => {
+  const memories = loadMemories('strict')
+  const key = String(id)
+  const trimmed = String(text ?? '').trim().slice(0, 300)
+  if (!trimmed) return memories
+  const index = memories.findIndex((m) => m.id === key)
+  if (index === -1) return memories
+  const updated = memories.map((m, i) => (i === index ? { ...m, text: trimmed } : m))
+  saveMemories(updated)
+  return updated
 })
 
 // The activity journal Senti learns your habits from. Local, aggregated.
@@ -2635,12 +2693,15 @@ function updateTrayMenu(): void {
   if (!tray) return
   const isHidden = mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()
   const upd = updater?.getState()
-  const readyToApply = Boolean(upd?.stagedReady && upd.availableVersion && upd.status !== 'applying')
+  // Label the restart item with the staged installer's version (not the newest
+  // known release) and apply exactly that version when it is clicked.
+  const stagedVersion = upd && upd.status !== 'applying' ? upd.stagedVersion : null
+  const readyToApply = stagedVersion !== null
   const updateItem: Electron.MenuItemConstructorOptions = readyToApply
     ? {
-        label: `Update ready (v${upd!.availableVersion}) — Restart to apply`,
+        label: `Update ready (v${stagedVersion}) — Restart to apply`,
         click: () => {
-          void updater?.applyUpdate()
+          void updater?.applyUpdate(stagedVersion)
         },
       }
     : {
@@ -2650,6 +2711,25 @@ function updateTrayMenu(): void {
           void updater?.checkForUpdates()
         },
       }
+  // What is pending, with a way to call one off without opening the window.
+  // Shown by the time it is due — a menu is built once and cannot count down.
+  const pending = reminders.list()
+  const reminderItem: Electron.MenuItemConstructorOptions = pending.length
+    ? {
+        label: `Reminders & timers (${pending.length})`,
+        submenu: [
+          ...pending.slice(0, TRAY_REMINDER_ROWS).map((r): Electron.MenuItemConstructorOptions => ({
+            label: `${trayLabel(reminderLabel(r))} — ${describeMoment(r.dueAt, Date.now())}`,
+            submenu: [{ label: 'Cancel', click: () => void reminders.cancel(r.id) }],
+          })),
+          ...(pending.length > TRAY_REMINDER_ROWS
+            ? [{ label: `…and ${pending.length - TRAY_REMINDER_ROWS} more`, enabled: false }]
+            : []),
+          { type: 'separator' },
+          { label: 'Open in Settings', click: () => openSettingsWindow() },
+        ],
+      }
+    : { label: 'No reminders or timers', enabled: false }
   const template: Electron.MenuItemConstructorOptions[] = [
     {
       label: isHidden ? 'Show Sentinel' : 'Hide Sentinel',
@@ -2659,6 +2739,7 @@ function updateTrayMenu(): void {
       },
     },
     { type: 'separator' },
+    reminderItem,
     updateItem,
     {
       label: 'Settings',
@@ -2675,7 +2756,7 @@ function updateTrayMenu(): void {
   tray.setContextMenu(Menu.buildFromTemplate(template))
   tray.setToolTip(
     readyToApply
-      ? `Sentinel — update v${upd!.availableVersion} ready`
+      ? `Sentinel — update v${stagedVersion} ready`
       : isHidden
       ? 'Sentinel — hidden, listening'
       : 'Sentinel — listening for you'
@@ -2777,7 +2858,8 @@ ipcMain.handle('senti:quit', () => {
 // Checks for releases on startup and periodically while running, downloads to
 // an isolated staging folder, verifies size + SHA-512/SHA-256 + optional
 // cryptographic / Authenticode signature, and only restarts when the user
-// explicitly chooses "Restart & update".
+// explicitly chooses "Restart & update". That restart is unattended: the
+// verified installer runs silently and reopens Sentinel by itself.
 
 const AUTHENTICODE_PS = `
 $ErrorActionPreference = 'Stop'
@@ -2824,35 +2906,6 @@ function verifyWindowsAuthenticode(filePath: string): Promise<AuthenticodeResult
   })
 }
 
-function launchVerifiedInstaller(stagedFilePath: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      const child = spawn(stagedFilePath, [], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: false,
-        shell: false,
-      })
-      let settled = false
-      child.once('error', () => {
-        if (!settled) {
-          settled = true
-          resolve(false)
-        }
-      })
-      child.once('spawn', () => {
-        child.unref()
-        if (!settled) {
-          settled = true
-          resolve(true)
-        }
-      })
-    } catch {
-      resolve(false)
-    }
-  })
-}
-
 let updater: AutoUpdater | null = null
 
 function broadcastUpdateState(snapshot: UpdateSnapshot): void {
@@ -2878,7 +2931,7 @@ function initAutoUpdater(): void {
     requireSignature: Boolean(publicKeyPem) || process.env.SENTI_UPDATE_REQUIRE_SIGNATURE === '1',
     verifyAuthenticode: verifyAuth ? verifyWindowsAuthenticode : undefined,
     isOnline: () => (typeof net?.isOnline === 'function' ? net.isOnline() : true),
-    launchInstaller: launchVerifiedInstaller,
+    launchInstaller: (stagedFilePath) => launchUnattendedInstaller(stagedFilePath),
     quitApp: () => {
       quitting = true
       app.quit()
@@ -2898,7 +2951,7 @@ ipcMain.handle('senti:update-check', () => {
   return updater!.checkForUpdates()
 })
 
-ipcMain.handle('senti:update-apply', () => {
+ipcMain.handle('senti:update-apply', (_e: unknown, expectedVersion: unknown) => {
   if (!updater) {
     return {
       ok: false,
@@ -2909,7 +2962,8 @@ ipcMain.handle('senti:update-apply', () => {
       },
     }
   }
-  return updater.applyUpdate()
+  // The renderer sends the version it showed on the button it was clicked on.
+  return updater.applyUpdate(typeof expectedVersion === 'string' ? expectedVersion : undefined)
 })
 
 ipcMain.handle('senti:update-defer', (_e: unknown, durationMs: unknown) => {
@@ -2917,3 +2971,92 @@ ipcMain.handle('senti:update-defer', (_e: unknown, durationMs: unknown) => {
   const ms = typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0 ? durationMs : undefined
   return updater!.deferUpdate(ms)
 })
+
+// --- Reminders and timers ---------------------------------------------
+//
+// "Remind me to take a break in 20 minutes", "set a timer for 10 minutes".
+// The renderer hears the request and works out the time; from then on the
+// reminder belongs to this process. It is written to a file the moment it is
+// accepted, timed here — where there is no window to be hidden, minimised or
+// throttled — and announced from here with a system notification, so it still
+// reaches you with only the tray icon left on screen.
+//
+// The spoken half of the alert needs the renderer's voice. Everything that
+// fires is queued for it and collected with `senti:reminder-take-due`, rather
+// than pushed in an event that a still-loading window would simply miss —
+// which is exactly the case after a restart with something overdue.
+
+const APP_USER_MODEL_ID = 'com.senti.desktop'
+const TRAY_REMINDER_ROWS = 10
+const DUE_QUEUE_LIMIT = 20
+
+const trayLabel = (text: string) => (text.length > 44 ? `${text.slice(0, 43)}…` : text)
+
+/** Fired, shown as a notification, and waiting for the renderer to say aloud. */
+const dueQueue: Omit<DueReminder, 'speak'>[] = []
+/** Held so a toast is not garbage-collected while it is still on screen. */
+const liveToasts = new Set<Electron.Notification>()
+
+function tellRenderer(channel: string, payload?: unknown): void {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload)
+  } catch {
+    // The window is still loading or already gone; the renderer asks on start.
+  }
+}
+
+function showReminderToast(due: Omit<DueReminder, 'speak'>): void {
+  try {
+    if (!Notification.isSupported()) return
+    const { title, body } = reminderAlert(due)
+    const toast = new Notification({ title, body })
+    const release = () => liveToasts.delete(toast)
+    toast.on('close', release)
+    toast.on('click', release)
+    toast.on('failed', release)
+    liveToasts.add(toast)
+    toast.show()
+  } catch (err) {
+    console.error('[Reminders] Could not show the notification:', err)
+  }
+}
+
+function announceReminder(reminder: Reminder, lateMs: number): void {
+  const due = { reminder, firedAt: Date.now(), lateMs }
+  dueQueue.push(due)
+  if (dueQueue.length > DUE_QUEUE_LIMIT) dueQueue.shift()
+  // One overdue from before a restart fires while the app is still starting,
+  // and a notification cannot be shown until Electron is ready.
+  if (app.isReady()) showReminderToast(due)
+  else void app.whenReady().then(() => showReminderToast(due))
+  tellRenderer('senti:reminder-due')
+}
+
+const reminders = new ReminderScheduler({
+  file: () => path.join(app.getPath('userData'), 'reminders.json'),
+  onDue: announceReminder,
+  onChange: (pending) => {
+    tellRenderer('senti:reminders-changed', pending)
+    updateTrayMenu()
+  },
+})
+
+ipcMain.handle('senti:reminder-list', () => reminders.list())
+ipcMain.handle('senti:reminder-add', (_e: unknown, request: unknown) => reminders.add(request))
+ipcMain.handle('senti:reminder-cancel', (_e: unknown, id: unknown) => reminders.cancel(id) !== null)
+/**
+ * Hand over what has fired since the renderer last asked, each exactly once.
+ * `speak` is whether Sentinel may talk unprompted at this moment — the same
+ * switch and quiet hours that govern everything else it says first.
+ */
+ipcMain.handle('senti:reminder-take-due', (): DueReminder[] => {
+  let speak = false
+  try { speak = proactivePrefs.allowsProactiveAction() } catch { speak = false }
+  return dueQueue.splice(0).map((due) => ({ ...due, speak }))
+})
+
+// The clock runs from the moment the process starts, not from the first
+// window: a reminder set before a restart is read back here and, if it came
+// due while Sentinel was closed, fires straight away. A second copy of the app
+// is about to quit and must not announce anything.
+if (isPrimaryInstance) reminders.start()

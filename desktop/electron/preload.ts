@@ -85,6 +85,8 @@ contextBridge.exposeInMainWorld('senti', {
   /** Screenshots — only ever taken because you asked for one. */
   screenshotSave: () => ipcRenderer.invoke('senti:screenshot-save'),
   screenshotGrab: () => ipcRenderer.invoke('senti:screenshot-grab'),
+  /** Open the folder saved screenshots live in (created if needed). */
+  openScreenshotsFolder: () => ipcRenderer.invoke('senti:open-screenshots-folder'),
 
   /** Desktop capture source ids for the live remote screen view. */
   screenSources: () => ipcRenderer.invoke('senti:screen-sources'),
@@ -118,6 +120,7 @@ contextBridge.exposeInMainWorld('senti', {
     return result.added
   },
   memoryForget: (id: string) => ipcRenderer.invoke('senti:memory-forget', id),
+  memoryUpdate: (id: string, text: string) => ipcRenderer.invoke('senti:memory-update', id, text),
   memoryClear: () => ipcRenderer.invoke('senti:memory-clear'),
 
   /** The local, aggregated activity journal Senti learns your habits from. */
@@ -176,11 +179,28 @@ contextBridge.exposeInMainWorld('senti', {
   // Background auto-updater (main-process verified staging + user-controlled restart).
   updateGetState: () => ipcRenderer.invoke('senti:update-get-state'),
   updateCheck: () => ipcRenderer.invoke('senti:update-check'),
-  updateApply: () => ipcRenderer.invoke('senti:update-apply'),
+  updateApply: (expectedVersion?: string) => ipcRenderer.invoke('senti:update-apply', expectedVersion),
   updateDefer: (durationMs?: number) => ipcRenderer.invoke('senti:update-defer', durationMs),
   onUpdateState: (cb: (snapshot: unknown) => void) => {
     const handler = (_e: unknown, snapshot: unknown) => cb(snapshot)
     ipcRenderer.on('senti:update-state', handler)
     return () => ipcRenderer.removeListener('senti:update-state', handler)
+  },
+
+  // Reminders and timers: stored and timed in main, so they outlive the window.
+  reminderList: () => ipcRenderer.invoke('senti:reminder-list'),
+  reminderAdd: (request: unknown) => ipcRenderer.invoke('senti:reminder-add', request),
+  reminderCancel: (id: string) => ipcRenderer.invoke('senti:reminder-cancel', id),
+  /** Collect the ones that have fired since the last call — each is handed over once. */
+  reminderTakeDue: () => ipcRenderer.invoke('senti:reminder-take-due'),
+  onRemindersChanged: (cb: (pending: unknown) => void) => {
+    const handler = (_e: unknown, pending: unknown) => cb(pending)
+    ipcRenderer.on('senti:reminders-changed', handler)
+    return () => ipcRenderer.removeListener('senti:reminders-changed', handler)
+  },
+  onReminderDue: (cb: () => void) => {
+    const handler = () => cb()
+    ipcRenderer.on('senti:reminder-due', handler)
+    return () => ipcRenderer.removeListener('senti:reminder-due', handler)
   },
 })

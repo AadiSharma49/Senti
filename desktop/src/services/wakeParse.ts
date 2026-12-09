@@ -15,6 +15,7 @@
  * addressed — "how are you", "what time is it" — or a private conversation
  * would be transcribed and sent off to answer something nobody asked Sentinel.
  */
+import { parseReminderCommand } from './reminderParse'
 
 /** The name, plus the ways Whisper mishears it. */
 const NAME_PATTERNS = [
@@ -252,7 +253,24 @@ export function parseWake(textRaw: string): WakeMatch {
   // Match editor-specific objects, not broad verbs like "read" or "run" —
   // "read my book" and "run to the store" are not addressed to this machine.
   const editorOrder = /^(?:read (?:my |the )?(?:active|current) file|run (?:my |the |workspace |project )?tests|list (?:my |the )?(?:workspace|project) files|(?:show|get) (?:my |the )?(?:git status|editor diagnostics))$/
-  if (COMMAND_VERBS.includes(norm[i]) || COMMAND_VERBS.includes(norm[afterPolite]) || editorOrder.test(norm.slice(afterPolite).join(' '))) {
+  // Likewise a screenshot is only ever asked of a machine: "take a screenshot",
+  // "grab my screen", "screenshot this". "My screen is frozen" is not a request.
+  const screenshotOrder = /^(?:(?:take|grab|snap|capture|save|get|shoot|make) (?:a |an |the |my |this |that )?(?:quick |quickly )?(?:screenshots?|screen ?shots?|screen ?captures?|screen ?grabs?|snapshots?|snaps?|pics?|pictures?|photos?)(?: of (?:the |my |this |that )?(?:screens?|displays?|monitors?|desktop))?|(?:take|grab|snap|capture|shoot|save) (?:a |an |the |my |this |that )?(?:current |entire |whole |full )?(?:screens?|displays?|monitors?|desktop)|(?:screenshots?|screen ?shots?|screen ?captures?)(?: (?:this|it|that|everything))?(?: (?:the |my |this |that )?(?:screens?|displays?|monitors?|desktop))?)$/
+  // A timer, or a reminder with a time on it, is likewise an order: "set a
+  // timer for 10 minutes", "remind me in 20 minutes to stretch", "cancel the
+  // timer". "Remind me to call Sam" with no time is something you also say to
+  // the person next to you, so that one still needs the name — and then gets
+  // "I didn't catch when" rather than silence.
+  const reminderOrder = (from: number): boolean => {
+    if (from >= words.length) return false
+    const order = parseReminderCommand(words.slice(from).join(' '))
+    return !!order && (order.type === 'set' || order.type === 'cancel' || (order.type === 'unclear' && order.kind !== 'reminder'))
+  }
+  const isOrder = (from: number): boolean => {
+    const rest = norm.slice(from).join(' ')
+    return editorOrder.test(rest) || screenshotOrder.test(rest) || reminderOrder(from)
+  }
+  if (COMMAND_VERBS.includes(norm[i]) || COMMAND_VERBS.includes(norm[afterPolite]) || isOrder(i) || isOrder(afterPolite)) {
     return { woke: true, command }
   }
 

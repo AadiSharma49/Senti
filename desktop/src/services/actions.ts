@@ -4,6 +4,8 @@ import { recordActionAttempt, type ActionAttemptStatus, type ActionRejectionReas
 import { useSettingsStore } from '../state/settingsStore'
 import { ACTION_LABELS, ACTION_PERMISSIONS, DENIED_PHRASE, isActionAllowed, isKnownSafeAction } from './actionPermissions'
 import { startScreenShare, stopScreenShare } from './screenShare'
+import { scheduleFromModel } from './reminders'
+import { SCREENSHOTS_FOLDER_LABEL, screenshotSavedReply } from './screenshots'
 import { lookAtScreen } from './vision'
 
 const deniedMessage = (what: string) => `I'm not allowed to ${what}. You can turn that on in Settings.`
@@ -542,12 +544,13 @@ export async function runAction(
     case 'take_screenshot': {
       const res = await senti?.screenshotSave?.()
       if (!res?.ok) {
-        const text = "I couldn't grab your screen just now."
-        logAttempt(actionName, 'Pictures/Senti', source, 'failed', text)
+        const text = "Hmm — I couldn't grab your screen just now."
+        logAttempt(actionName, SCREENSHOTS_FOLDER_LABEL, source, 'failed', text)
         return text
       }
-      const text = 'Got it. Saved to your Pictures folder, under Senti.'
-      logAttempt(actionName, 'Pictures/Senti', source, 'executed', text)
+      // Where it went is said once; after that a short "got it" is enough.
+      const text = screenshotSavedReply()
+      logAttempt(actionName, SCREENSHOTS_FOLDER_LABEL, source, 'executed', text)
       return text
     }
 
@@ -565,6 +568,17 @@ export async function runAction(
       if (!fact) return null
       await senti?.memoryAdd?.(fact)
       return null
+    }
+
+    case 'set_reminder': {
+      // For phrasing the local fast path did not recognise. The model passes
+      // the time as it was said and it is parsed here, by the same parser — a
+      // time that does not parse is refused ("I didn't catch when"), never
+      // scheduled. Like `remember`, it only writes to Sentinel's own file.
+      const outcome = await scheduleFromModel(args)
+      const target = [args.task, args.when].filter((v) => typeof v === 'string' && v.trim()).join(' — ').slice(0, 80)
+      logAttempt(actionName, target || 'Reminder', source, outcome.ok ? 'executed' : 'failed', outcome.text)
+      return outcome.text
     }
 
     case 'empty_recycle_bin': {

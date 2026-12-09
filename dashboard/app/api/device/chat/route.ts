@@ -299,6 +299,33 @@ const TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'set_reminder',
+      description:
+        'Set a one-off reminder, timer or alarm on the owner\'s PC. Use it whenever they ask to be reminded of something or to time something — "in twenty minutes tell me to take a break", "wake me at 7", "time ten minutes for the pasta". Pass the time EXACTLY as they said it; never convert it or work out a clock time yourself. If they gave no time, do not call this — ask them when.',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: ['reminder', 'timer', 'alarm'],
+            description: 'reminder: something to be told at a time. timer: a countdown. alarm: a wake-up at a clock time.',
+          },
+          task: {
+            type: 'string',
+            description: 'What to remind them of, in their words — e.g. "call Priya". Empty for a plain timer or alarm.',
+          },
+          when: {
+            type: 'string',
+            description: 'The time as spoken, in English: "in 20 minutes", "at 3pm", "tomorrow at 9am", "10 minutes".',
+          },
+        },
+        required: ['when'],
+      },
+    },
+  },
 ]
 
 // Editor tools have a separately negotiated, stricter argument contract below.
@@ -446,7 +473,7 @@ function persona(name: string | null, language: string): string {
     'frontmost window (including a game), show desktop (minimise everything at once), open files and folders, ' +
     'TAKE A SCREENSHOT, LOOK AT THE SCREEN and help with what is on it, empty the ' +
     'recycle bin, clean temp files, control volume, lock/sleep/restart/shut down the PC, share the screen to ' +
-    "their phone, search the web, read live tech news, and remember things about them — do those through " +
+    "their phone, search the web, read live tech news, set reminders, timers and alarms, and remember things about them — do those through " +
     "your tools rather than saying you can't. Never claim you can't open an app or game before trying. " +
     `Default spoken language for this session: BCP-47 "${language}". Always reply in the language the user speaks to you in.`
   )
@@ -602,6 +629,10 @@ export async function POST(req: Request) {
     if (typeof call.args?.fact === 'string') args.fact = call.args.fact.slice(0, 300)
     if (typeof call.args?.on === 'boolean') args.on = call.args.on
     if (typeof call.args?.mode === 'string') args.mode = call.args.mode.slice(0, 20)
+    // set_reminder: the time stays as spoken; the desktop parses it and refuses what it cannot.
+    if (typeof call.args?.kind === 'string') args.kind = call.args.kind.slice(0, 20)
+    if (typeof call.args?.task === 'string') args.task = call.args.task.slice(0, 200)
+    if (typeof call.args?.when === 'string') args.when = call.args.when.slice(0, 80)
     action = { name: call.name, args }
 
     // The desktop replaces this with the real outcome, but we always have
@@ -634,6 +665,8 @@ export async function POST(req: Request) {
           ? `${args.mode === 'sleep' ? 'Putting your PC to sleep' : args.mode === 'restart' ? 'Restarting your PC' : 'Shutting your PC down'}.`
           : call.name === 'remember'
           ? "Got it, I'll remember that."
+          : call.name === 'set_reminder'
+          ? 'Setting that up.'
           : 'Done.'
     }
   }

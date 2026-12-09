@@ -27,11 +27,12 @@ export default function UpdateReadyBanner() {
 
   const midVoiceTurn =
     wakeTalking || wakeState === 'heard' || wakeState === 'working' || wakeState === 'speaking'
+  // The prompt always names the staged installer — the one a restart will run.
+  const stagedVersion = snapshot.stagedVersion
   const visible =
     snapshot.status === 'ready' &&
-    snapshot.stagedReady &&
+    stagedVersion !== null &&
     snapshot.promptVisible &&
-    Boolean(snapshot.availableVersion) &&
     !midVoiceTurn &&
     !wakeHidden &&
     !pendingConfirm &&
@@ -91,16 +92,17 @@ export default function UpdateReadyBanner() {
             Update ready
           </span>
           <span className="font-mono text-[0.7rem] text-white/60">
-            v{snapshot.currentVersion} → v{snapshot.availableVersion}
+            v{snapshot.currentVersion} → v{stagedVersion}
           </span>
         </div>
 
         <h3 id="senti-update-ready-title" className="mt-1.5 text-sm font-semibold text-white">
-          Sentinel v{snapshot.availableVersion} is ready to install
+          Sentinel v{stagedVersion} is ready to install
         </h3>
 
         <p id="senti-update-ready-desc" className="mt-1 text-xs text-white/75">
-          Downloaded and verified in the background. Restart whenever you&apos;re ready, or defer until later.
+          Downloaded and verified in the background. Restarting installs it and reopens Sentinel by itself, with no
+          setup steps — or defer until later.
         </p>
 
         <div className="mt-3.5 flex items-center justify-end gap-2">
@@ -115,7 +117,7 @@ export default function UpdateReadyBanner() {
           </button>
           <button
             type="button"
-            onClick={() => void applyUpdate()}
+            onClick={() => void applyUpdate(stagedVersion)}
             data-testid="update-banner-restart"
             className="rounded-full bg-accent px-4 py-1.5 text-xs font-semibold text-black transition hover:brightness-110"
           >

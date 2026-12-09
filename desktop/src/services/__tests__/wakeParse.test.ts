@@ -146,6 +146,96 @@ describe('parseWake — must stay quiet', () => {
   })
 })
 
+describe('parseWake — a screenshot is only ever asked of a machine', () => {
+  const asks: [string, string][] = [
+    ['take a screenshot', 'take a screenshot'],
+    ['Take a screenshot?', 'Take a screenshot?'],
+    ['grab my screen', 'grab my screen'],
+    ['screenshot this', 'screenshot this'],
+    ['capture the screen', 'capture the screen'],
+    ['can you take a screenshot of my screen', 'can you take a screenshot of my screen'],
+  ]
+
+  it.each(asks)('runs %j directly', (input, command) => {
+    const r = parseWake(input)
+    expect(r.woke).toBe(true)
+    expect(r.command).toBe(command)
+  })
+
+  it('does not mistake talk ABOUT a screen for a request to capture one', () => {
+    for (const talk of [
+      'my screen is frozen',
+      'how do I take a screenshot',
+      'where do screenshots go',
+      'can you see my screen',
+      'take a screenshot and email it to John',
+      'grab me a coffee',
+      'capture the flag',
+      'take a picture of the dog',
+    ]) {
+      expect(parseWake(talk).woke, talk).toBe(false)
+    }
+  })
+})
+
+describe('parseWake — a timer or a timed reminder is an order', () => {
+  const orders: [string, string][] = [
+    ['set a timer for 10 minutes', 'set a timer for 10 minutes'],
+    ['Set a timer for 10 minutes.', 'Set a timer for 10 minutes.'],
+    ['10 minute timer', '10 minute timer'],
+    ['remind me to take a break in 20 minutes', 'remind me to take a break in 20 minutes'],
+    ['remind me at 3pm to call Xavier', 'remind me at 3pm to call Xavier'],
+    ['in 20 minutes remind me to stretch', 'in 20 minutes remind me to stretch'],
+    ['can you remind me in an hour to call mom', 'can you remind me in an hour to call mom'],
+    ['set an alarm for 7am', 'set an alarm for 7am'],
+    ['cancel the timer', 'cancel the timer'],
+    ['stop the timer', 'stop the timer'],
+    ['cancel my reminders', 'cancel my reminders'],
+    // A timer asked for without a length still gets an answer ("how long?"), not silence.
+    ['set a timer', 'set a timer'],
+    ['Hey Senti, remind me in an hour to call mom', 'remind me in an hour to call mom'],
+  ]
+
+  it.each(orders)('runs %j directly', (input, command) => {
+    const r = parseWake(input)
+    expect(r.woke).toBe(true)
+    expect(r.command).toBe(command)
+  })
+
+  it('still needs the name for what you might be saying to someone else', () => {
+    for (const talk of [
+      // No time on it: this is how you ask the person next to you.
+      'remind me to call Sam',
+      'remind me later',
+      'at the meeting remind me to mention the budget',
+      // Questions and talk about reminders and timers.
+      'remind me what he said',
+      'what reminders do I have',
+      'how much time is left on the timer',
+      'the timer went off',
+      'my alarm did not go off this morning',
+      'how do I set a timer on my phone',
+      // Reported speech and suggestions are not orders.
+      'i told him to set a timer for 10 minutes',
+      'she said remind me at 3pm to call',
+      'we should set an alarm for 7am',
+      'cancel my subscription',
+    ]) {
+      expect(parseWake(talk).woke, talk).toBe(false)
+    }
+  })
+
+  it('answers the same things once it is named', () => {
+    expect(parseWake('Senti, remind me to call Sam')).toEqual({ woke: true, command: 'remind me to call Sam' })
+    expect(parseWake('hey sentinel what reminders do I have')).toEqual({ woke: true, command: 'what reminders do I have' })
+  })
+
+  it('does not take "stop the timer" for being told to go away', () => {
+    expect(parseDismiss('stop the timer').dismissed).toBe(false)
+    expect(parseDismiss('cancel the alarm').dismissed).toBe(false)
+  })
+})
+
 describe('parseDismiss', () => {
   const shouldDismiss = [
     'close',

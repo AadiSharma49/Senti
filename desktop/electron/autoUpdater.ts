@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess, type SpawnOptions } from 'child_process'
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
@@ -30,6 +31,11 @@ import {
  *     an explicit status + message.
  *  5. Never forces a restart mid-task. Prompts only once an update is verified
  *     and ready, and persists user deferrals so it never nags on every check.
+ *  6. `stagedVersion` in every snapshot is derived from the installer that
+ *     "Restart & update" will run, so the UI can never name a different one.
+ *  7. Applying runs the installer unattended and reopens Sentinel. Because a
+ *     silent install has no window of its own, an install that does not finish
+ *     is reported the next time Sentinel starts.
  */
 
 export interface ParsedSemver {
@@ -69,6 +75,12 @@ interface PersistedDeferral {
   deferUntil: number
 }
 
+/** Written just before the installer starts; still present if the install never finished. */
+interface PendingApplyMarker {
+  version: string
+  startedAt: number
+}
+
 export interface AuthenticodeResult {
   valid: boolean
   reason?: string
@@ -88,7 +100,10 @@ export interface AutoUpdaterOptions {
   fetchImpl?: typeof fetch
   /** Optional connectivity hint (e.g. Electron `net.isOnline`). */
   isOnline?: () => boolean
-  /** Launch the verified staged installer (must be detached, `shell: false`). */
+  /**
+   * Start the verified staged installer unattended (see `launchUnattendedInstaller`).
+   * Resolves true once the installer process is running.
+   */
   launchInstaller?: (stagedFilePath: string) => Promise<boolean> | boolean
   /** Gracefully quit the app so the installer can replace files. */
   quitApp?: () => void
@@ -114,6 +129,49 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 const SAFE_FILENAME_RE = /^[A-Za-z0-9._-]+$/
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const MAX_MANIFEST_REDIRECTS = 20
+
+/**
+ * Switches that make the electron-builder NSIS installer update in place with
+ * no wizard, the same contract electron-updater uses:
+ *  - `--updated`   this is an update of a running app, so wait for it to exit
+ *  - `/S`          silent: no pages, reuse the existing install mode and folder
+ *  - `--force-run` reopen Sentinel when the silent install finishes
+ */
+export const UNATTENDED_INSTALLER_ARGS: readonly string[] = ['--updated', '/S', '--force-run']
+
+type InstallerSpawn = (
+  command: string,
+  args: readonly string[],
+  options: SpawnOptions
+) => Pick<ChildProcess, 'once' | 'unref'>
+
+/**
+ * Start a verified installer so it replaces the running app without any
+ * clicks and then relaunches it. The process is detached so it outlives
+ * Sentinel, and is never run through a shell. Resolves false if it could not
+ * be started.
+ */
+export function launchUnattendedInstaller(
+  installerPath: string,
+  spawnImpl: InstallerSpawn = spawn
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const child = spawnImpl(installerPath, UNATTENDED_INSTALLER_ARGS, {
+        detached: true,
+        stdio: 'ignore',
+        shell: false,
+      })
+      child.once('error', () => resolve(false))
+      child.once('spawn', () => {
+        child.unref()
+        resolve(true)
+      })
+    } catch {
+      resolve(false)
+    }
+  })
+}
 
 export function parseSemver(raw: unknown): ParsedSemver | null {
   if (typeof raw !== 'string') return null
@@ -477,6 +535,7 @@ export class AutoUpdater {
   private readonly readyDir: string
   private readonly readyMetaPath: string
   private readonly deferPath: string
+  private readonly applyMarkerPath: string
   private readonly feedUrl: string
   private readonly publicKeyPem: string | null
   private readonly requireSignature: boolean
@@ -497,6 +556,8 @@ export class AutoUpdater {
   private state: UpdateSnapshot
   private deferral: PersistedDeferral | null = null
   private stagedMeta: StagedReadyMetadata | null = null
+  /** Set when the staged version was started on a previous run but is still not installed. */
+  private failedApply: { version: string; error: UpdateError } | null = null
   private startupTimer: ReturnType<typeof setTimeout> | null = null
   private periodicTimer: ReturnType<typeof setInterval> | null = null
   private inFlightCheck: Promise<UpdateSnapshot> | null = null
@@ -511,6 +572,7 @@ export class AutoUpdater {
     this.readyDir = path.join(this.storageDir, 'ready')
     this.readyMetaPath = path.join(this.readyDir, 'ready.json')
     this.deferPath = path.join(this.storageDir, 'defer.json')
+    this.applyMarkerPath = path.join(this.storageDir, 'apply.json')
     this.feedUrl = options.feedUrl || DEFAULT_UPDATE_FEED_URL
     this.publicKeyPem = options.publicKeyPem ?? null
     this.requireSignature = options.requireSignature === true || Boolean(options.publicKeyPem)
@@ -628,8 +690,27 @@ export class AutoUpdater {
    * Re-verify the staged artifact on disk (size, cryptographic hash, and
    * signature) and launch the installer only after all checks pass.
    * Never runs automatically — only when explicitly requested by the user.
+   *
+   * Pass the version the user was shown as `expectedVersion`. If a different
+   * installer has been staged since, nothing runs and the result reports
+   * `stagedVersionChanged` so the user can confirm the version now on offer.
    */
-  applyUpdate(): Promise<UpdateApplyResult> {
+  applyUpdate(expectedVersion?: string): Promise<UpdateApplyResult> {
+    if (
+      expectedVersion !== undefined &&
+      this.stagedMeta &&
+      this.stagedMeta.version !== expectedVersion.replace(/^v/i, '')
+    ) {
+      // Leave the state (and any download in progress) alone; just make sure
+      // every surface is showing the version that is staged now.
+      this.updateState({})
+      const error: UpdateError = {
+        ...this.makeError('apply-failed'),
+        message: `A different update (v${this.stagedMeta.version}) is now ready, so nothing was installed. Check the version and choose Restart & update again.`,
+      }
+      return Promise.resolve({ ok: false, error, stagedVersionChanged: true })
+    }
+
     if (this.inFlightApply) return this.inFlightApply
     const run = this.runApplyUpdate().finally(() => {
       if (this.inFlightApply === run) this.inFlightApply = null
@@ -676,37 +757,42 @@ export class AutoUpdater {
       return { ok: false, error: err }
     }
 
+    this.failedApply = null
     this.updateState({
       status: 'applying',
       availableVersion: meta.version,
       releaseNotes: meta.releaseNotes,
       releaseDate: meta.releaseDate,
-      stagedReady: true,
       promptVisible: false,
       error: null,
     })
 
-    try {
-      const launched = this.launchInstaller ? await this.launchInstaller(stagedPath) : false
-      if (!launched) {
-        const err = this.makeError('apply-failed', 'Installer process failed to start.')
-        this.updateState({
-          status: 'error',
-          error: err,
-          ...this.stagedRecoveryPatch(),
-        })
-        return { ok: false, error: err }
-      }
-      this.quitApp?.()
-      return { ok: true }
-    } catch (e) {
-      const err = this.makeError('apply-failed', e instanceof Error ? e.message : String(e))
+    const launchFailed = (detail: string): UpdateApplyResult => {
+      safeUnlink(this.applyMarkerPath)
+      const err = this.makeError('apply-failed', detail)
       this.updateState({
         status: 'error',
         error: err,
         ...this.stagedRecoveryPatch(),
       })
       return { ok: false, error: err }
+    }
+
+    try {
+      // The unattended installer cannot show its own errors, so leave a marker
+      // that the next launch uses to tell whether this version was installed.
+      const marker: PendingApplyMarker = { version: meta.version, startedAt: this.now() }
+      try {
+        writeJsonAtomic(this.applyMarkerPath, marker)
+      } catch {
+        // the install can still go ahead without failure reporting
+      }
+      const launched = this.launchInstaller ? await this.launchInstaller(stagedPath) : false
+      if (!launched) return launchFailed('Installer process failed to start.')
+      this.quitApp?.()
+      return { ok: true }
+    } catch (e) {
+      return launchFailed(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -738,7 +824,39 @@ export class AutoUpdater {
       safeUnlink(this.deferPath)
     }
 
-    // 3. Check for a previously verified staged update in ready/.
+    // 3. Restore a previously verified staged update from ready/, and report it
+    //    as a failed install if it was already started once but never landed.
+    const interruptedVersion = this.readApplyMarkerVersion()
+    this.restoreStagedUpdate()
+    if (this.stagedMeta) {
+      if (interruptedVersion === this.stagedMeta.version) {
+        this.failedApply = {
+          version: interruptedVersion,
+          error: {
+            ...this.makeError('apply-failed'),
+            message: `The last attempt to install v${interruptedVersion} did not finish, so Sentinel is still on v${this.currentVersion}. Choose Restart & update to try again.`,
+          },
+        }
+      }
+      this.state = { ...this.state, ...this.readyPatch(), ...this.stagedFields() }
+    }
+    if (!this.failedApply) safeUnlink(this.applyMarkerPath)
+  }
+
+  private readApplyMarkerVersion(): string | null {
+    try {
+      if (!fs.existsSync(this.applyMarkerPath)) return null
+      const parsed = JSON.parse(fs.readFileSync(this.applyMarkerPath, 'utf8')) as Partial<PendingApplyMarker>
+      return typeof parsed?.version === 'string' && parseSemver(parsed.version)
+        ? parsed.version.replace(/^v/i, '')
+        : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Loads `stagedMeta` from ready/ if the staged installer is still newer, present, and intact. */
+  private restoreStagedUpdate(): void {
     try {
       if (!fs.existsSync(this.readyMetaPath)) return
       const meta = JSON.parse(fs.readFileSync(this.readyMetaPath, 'utf8')) as Partial<StagedReadyMetadata>
@@ -790,20 +908,35 @@ export class AutoUpdater {
       }
 
       this.stagedMeta = fullMeta
-      const suppressed = this.isVersionDeferred(fullMeta.version)
-      this.state = {
-        ...this.state,
-        status: 'ready',
-        availableVersion: fullMeta.version,
-        releaseNotes: fullMeta.releaseNotes,
-        releaseDate: fullMeta.releaseDate,
-        stagedReady: true,
-        promptVisible: !suppressed,
-        deferredVersion: suppressed ? this.deferral!.version : null,
-        deferredUntil: suppressed ? this.deferral!.deferUntil : null,
-      }
     } catch {
       this.clearStagedReady()
+    }
+  }
+
+  /** The staged fields of every snapshot come from the installer that apply will run. */
+  private stagedFields(): Pick<UpdateSnapshot, 'stagedReady' | 'stagedVersion'> {
+    return { stagedReady: this.stagedMeta !== null, stagedVersion: this.stagedMeta?.version ?? null }
+  }
+
+  /**
+   * Snapshot fields describing the staged update as the newest known version.
+   * A staged install that was started but never landed stays an explicit
+   * error, without re-prompting, until the user retries it.
+   */
+  private readyPatch(): Partial<UpdateSnapshot> {
+    const meta = this.stagedMeta
+    if (!meta) return {}
+    const suppressed = this.isVersionDeferred(meta.version)
+    const failed = this.failedApply?.version === meta.version ? this.failedApply.error : null
+    return {
+      status: failed ? 'error' : 'ready',
+      error: failed,
+      availableVersion: meta.version,
+      releaseNotes: meta.releaseNotes,
+      releaseDate: meta.releaseDate,
+      promptVisible: !failed && !suppressed,
+      deferredVersion: suppressed ? this.deferral!.version : null,
+      deferredUntil: suppressed ? this.deferral!.deferUntil : null,
     }
   }
 
@@ -813,7 +946,9 @@ export class AutoUpdater {
 
   private clearStagedReady(): void {
     this.stagedMeta = null
+    this.failedApply = null
     safeRmDir(this.readyDir)
+    safeUnlink(this.applyMarkerPath)
   }
 
   private clearDeferral(): void {
@@ -841,7 +976,7 @@ export class AutoUpdater {
   }
 
   private updateState(patch: Partial<UpdateSnapshot>): void {
-    this.state = { ...this.state, ...patch }
+    this.state = { ...this.state, ...patch, ...this.stagedFields() }
     try {
       this.onStateChange?.(this.getState())
     } catch {
@@ -850,17 +985,15 @@ export class AutoUpdater {
   }
 
   private async runCheckCycle(): Promise<UpdateSnapshot> {
-    const previousReady = this.stagedMeta
-
     if (this.isOnline && !this.isOnline()) {
-      return this.handleNonFatalError(this.makeError('offline', 'Device reported offline.'), previousReady)
+      return this.handleNonFatalError(this.makeError('offline', 'Device reported offline.'))
     }
 
     if (!isSafeUpdateUrl(this.feedUrl)) {
       const error = this.makeFeedUnavailableError(
         'The configured update feed URL is unsafe. Check your custom feed and use HTTPS without embedded credentials.'
       )
-      return this.handleNonFatalError(error, previousReady)
+      return this.handleNonFatalError(error)
     }
 
     this.updateState({
@@ -872,7 +1005,7 @@ export class AutoUpdater {
     // 1. Fetch release manifest with timeout.
     const result = await this.fetchManifestText()
     if (typeof result !== 'string') {
-      return this.handleNonFatalError(result, previousReady)
+      return this.handleNonFatalError(result)
     }
 
     const checkedAt = this.now()
@@ -880,7 +1013,6 @@ export class AutoUpdater {
     if (!manifest) {
       return this.handleNonFatalError(
         this.makeError('invalid-manifest', 'Manifest missing valid semver version, safe URL, or SHA-512/SHA-256 digest.'),
-        previousReady,
         checkedAt
       )
     }
@@ -899,7 +1031,6 @@ export class AutoUpdater {
         deferredVersion: null,
         deferredUntil: null,
         error: null,
-        stagedReady: false,
       })
       return this.getState()
     }
@@ -914,19 +1045,12 @@ export class AutoUpdater {
       const stagedPath = this.stagedFilePath(this.stagedMeta)
       const stillValid = await this.verifyStagedArtifact(stagedPath, this.stagedMeta)
       if (stillValid.ok) {
-        const suppressed = this.isVersionDeferred(manifest.version)
         this.updateState({
-          status: 'ready',
-          availableVersion: manifest.version,
+          ...this.readyPatch(),
           releaseNotes: manifest.releaseNotes ?? this.stagedMeta.releaseNotes,
           releaseDate: manifest.releaseDate ?? this.stagedMeta.releaseDate,
           progress: null,
           lastCheckedAt: checkedAt,
-          promptVisible: !suppressed,
-          deferredVersion: suppressed ? this.deferral!.version : null,
-          deferredUntil: suppressed ? this.deferral!.deferUntil : null,
-          error: null,
-          stagedReady: true,
         })
         return this.getState()
       }
@@ -935,6 +1059,8 @@ export class AutoUpdater {
     }
 
     // 4. Download the newer release in the background into staging/ without touching ready/ or the app install.
+    //    An older verified stage stays applicable meanwhile: `availableVersion` now names the release being
+    //    downloaded, while `stagedVersion` keeps naming the installer a restart would run.
     this.updateState({
       status: 'available',
       availableVersion: manifest.version,
@@ -948,23 +1074,24 @@ export class AutoUpdater {
     return this.downloadAndVerify(manifest, checkedAt)
   }
 
-  private stagedRecoveryPatch(
-    candidate: StagedReadyMetadata | null = this.stagedMeta
-  ): Partial<UpdateSnapshot> {
-    if (candidate && fs.existsSync(this.stagedFilePath(candidate))) {
-      const suppressed = this.isVersionDeferred(candidate.version)
+  /** Fields to fall back to after a failure: the intact staged update if there is one, else nothing. */
+  private stagedRecoveryPatch(): Partial<UpdateSnapshot> {
+    if (this.stagedMeta && !fs.existsSync(this.stagedFilePath(this.stagedMeta))) {
+      // Never keep offering an installer that is no longer on disk.
+      this.clearStagedReady()
+    }
+    if (this.stagedMeta) {
+      const suppressed = this.isVersionDeferred(this.stagedMeta.version)
       return {
-        stagedReady: true,
-        availableVersion: candidate.version,
-        releaseNotes: candidate.releaseNotes,
-        releaseDate: candidate.releaseDate,
+        availableVersion: this.stagedMeta.version,
+        releaseNotes: this.stagedMeta.releaseNotes,
+        releaseDate: this.stagedMeta.releaseDate,
         deferredVersion: suppressed ? this.deferral!.version : null,
         deferredUntil: suppressed ? this.deferral!.deferUntil : null,
         promptVisible: false,
       }
     }
     return {
-      stagedReady: false,
       availableVersion: null,
       releaseNotes: null,
       releaseDate: null,
@@ -974,19 +1101,15 @@ export class AutoUpdater {
     }
   }
 
-  private handleNonFatalError(
-    error: UpdateError,
-    previousReady: StagedReadyMetadata | null,
-    checkedAt?: number
-  ): UpdateSnapshot {
-    // If a verified update was already staged on disk, keep its metadata and
-    // `stagedReady: true` intact while clearly reporting the failed check.
+  private handleNonFatalError(error: UpdateError, checkedAt?: number): UpdateSnapshot {
+    // If a verified update was already staged on disk, keep it available to
+    // apply while clearly reporting the failed check.
     this.updateState({
       status: 'error',
       error,
       progress: null,
       ...(checkedAt !== undefined ? { lastCheckedAt: checkedAt } : {}),
-      ...this.stagedRecoveryPatch(previousReady),
+      ...this.stagedRecoveryPatch(),
     })
     return this.getState()
   }
@@ -1244,20 +1367,13 @@ export class AutoUpdater {
       }
       writeJsonAtomic(this.readyMetaPath, nextMeta)
       this.stagedMeta = nextMeta
+      this.failedApply = null
+      safeUnlink(this.applyMarkerPath)
 
-      const suppressed = this.isVersionDeferred(manifest.version)
       this.updateState({
-        status: 'ready',
-        availableVersion: manifest.version,
-        releaseNotes: manifest.releaseNotes,
-        releaseDate: manifest.releaseDate,
+        ...this.readyPatch(),
         progress: { bytesReceived, totalBytes: bytesReceived, percent: 100 },
         lastCheckedAt: checkedAt,
-        promptVisible: !suppressed,
-        deferredVersion: suppressed ? this.deferral!.version : null,
-        deferredUntil: suppressed ? this.deferral!.deferUntil : null,
-        error: null,
-        stagedReady: true,
       })
       return this.getState()
     } catch (err) {

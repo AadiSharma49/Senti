@@ -13,7 +13,7 @@ Speech is recognised on-device by Whisper across ten languages. The voice
 activity detector adapts to your microphone's level and your room's noise floor
 so quiet microphones don't clip whole sentences down to a single syllable.
 
-**Core tools (15 desktop actions + live web search).** Opening apps, games, and
+**Core tools (16 desktop actions + live web search).** Opening apps, games, and
 websites (focusing an already-open window instead of launching duplicates),
 closing named apps or the active foreground app, showing the desktop, opening
 folders, finding and opening files, visible or silent temp cleanup, emptying the

@@ -20,8 +20,9 @@ export type PermissionKey =
 
 /**
  * null means "needs no permission" — and every one of those is deliberate:
- * `remember` only writes to Sentinel's own local memory file. It touches
- * nothing on the machine.
+ * `remember` only writes to Sentinel's own local memory file, and
+ * `set_reminder` only to its own reminder list. Neither touches anything on
+ * the machine.
  */
 export const ACTION_PERMISSIONS: Record<string, PermissionKey | null> = {
   ...Object.fromEntries(Object.keys(EDITOR_COMMANDS).map(name => [name, 'codeBridge' as const])),
@@ -42,6 +43,7 @@ export const ACTION_PERMISSIONS: Record<string, PermissionKey | null> = {
   power: 'systemControl',
   set_volume: 'systemControl',
   remember: null,
+  set_reminder: null,
 }
 
 export const DENIED_PHRASE: Record<string, string> = {
@@ -85,6 +87,7 @@ export const ACTION_LABELS: Record<string, string> = {
   power: 'Power action',
   set_volume: 'Change volume',
   remember: 'Save memory',
+  set_reminder: 'Set reminder',
 }
 
 /** True when `action` is part of the explicit known-safe desktop action allowlist. */

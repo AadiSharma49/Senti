@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { answerLocalCommand, matchLocalCommand, type LocalCommand } from '../src/services/localCommands'
+import { answerLocalCommand, CASUAL_REPLIES, matchLocalCommand, type LocalCommand } from '../src/services/localCommands'
 import { DEFAULT_PERMISSIONS, useSettingsStore } from '../src/state/settingsStore'
 
 // The local fast-path must never reach the network — assert it directly.
@@ -66,6 +66,67 @@ const ACCEPTS: [string, LocalCommand][] = [
   ['quit spotify', { kind: 'close_app', app: 'spotify' }],
   ['kill chrome', { kind: 'close_app', app: 'chrome' }],
   ['exit notepad', { kind: 'close_app', app: 'notepad' }],
+  // --- screenshot, in the phrasing people actually use ---
+  ['take a screenshot', { kind: 'screenshot' }],
+  ['take a screenshot of my screen', { kind: 'screenshot' }],
+  ['take a screenshot of the screen', { kind: 'screenshot' }],
+  ['grab my screen', { kind: 'screenshot' }],
+  ['grab the screen', { kind: 'screenshot' }],
+  ['grab a screenshot of the display', { kind: 'screenshot' }],
+  ['screenshot this', { kind: 'screenshot' }],
+  ['screenshot it', { kind: 'screenshot' }],
+  ['screenshot my screen', { kind: 'screenshot' }],
+  ['screenshot', { kind: 'screenshot' }],
+  ['take a quick screenshot', { kind: 'screenshot' }],
+  ['snap a screenshot', { kind: 'screenshot' }],
+  ['capture the screen', { kind: 'screenshot' }],
+  ['take a screen capture', { kind: 'screenshot' }],
+  ['save a screenshot', { kind: 'screenshot' }],
+  ['take a picture of my screen', { kind: 'screenshot' }],
+  ['take a snapshot of my desktop', { kind: 'screenshot' }],
+  ['screenshot again', { kind: 'screenshot' }],
+  ['can you take a screenshot', { kind: 'screenshot' }],
+  ['could you please grab my screen', { kind: 'screenshot' }],
+  ['please take a screenshot', { kind: 'screenshot' }],
+  ['take a screenshot please', { kind: 'screenshot' }],
+  ['take a screenshot, please', { kind: 'screenshot' }],
+  ['take a screenshot?', { kind: 'screenshot' }],
+  ['screenshot this, senti', { kind: 'screenshot' }],
+  // --- one-line remarks that are conversation, not a task ---
+  ['thanks', { kind: 'casual', mood: 'thanks' }],
+  ['Thank you', { kind: 'casual', mood: 'thanks' }],
+  ['thanks a lot', { kind: 'casual', mood: 'thanks' }],
+  ['thanks so much', { kind: 'casual', mood: 'thanks' }],
+  ['thanks again', { kind: 'casual', mood: 'thanks' }],
+  ['thx', { kind: 'casual', mood: 'thanks' }],
+  ['cheers', { kind: 'casual', mood: 'thanks' }],
+  ['much appreciated', { kind: 'casual', mood: 'thanks' }],
+  ['I appreciate it', { kind: 'casual', mood: 'thanks' }],
+  ['thanks man', { kind: 'casual', mood: 'thanks' }],
+  ['thanks bro', { kind: 'casual', mood: 'thanks' }],
+  ['ok thanks', { kind: 'casual', mood: 'thanks' }],
+  ['that was helpful', { kind: 'casual', mood: 'thanks' }],
+  ['nice', { kind: 'casual', mood: 'praise' }],
+  ['nice one', { kind: 'casual', mood: 'praise' }],
+  ['nice work', { kind: 'casual', mood: 'praise' }],
+  ['good job', { kind: 'casual', mood: 'praise' }],
+  ['great work', { kind: 'casual', mood: 'praise' }],
+  ['well done', { kind: 'casual', mood: 'praise' }],
+  ['awesome', { kind: 'casual', mood: 'praise' }],
+  ['perfect', { kind: 'casual', mood: 'praise' }],
+  ['very nice', { kind: 'casual', mood: 'praise' }],
+  ["that's great", { kind: 'casual', mood: 'praise' }],
+  ['it worked', { kind: 'casual', mood: 'praise' }],
+  ['that did the trick', { kind: 'casual', mood: 'praise' }],
+  ['worked like a charm', { kind: 'casual', mood: 'praise' }],
+  ['exactly what I needed', { kind: 'casual', mood: 'praise' }],
+  ['you rock', { kind: 'casual', mood: 'praise' }],
+  ['lol', { kind: 'casual', mood: 'laugh' }],
+  ['lmao', { kind: 'casual', mood: 'laugh' }],
+  ['haha', { kind: 'casual', mood: 'laugh' }],
+  ['hahahaha', { kind: 'casual', mood: 'laugh' }],
+  ['rofl', { kind: 'casual', mood: 'laugh' }],
+  ['lol thanks', { kind: 'casual', mood: 'laugh' }],
 ]
 
 /**
@@ -86,9 +147,24 @@ const REJECTS = [
   "it's time for lunch",
   'is it time to wake up yet',
   'best time to visit italy',
-  'set a timer for the eggs',
   'we are out of time',
-  'remind me in ten minutes',
+  // reminder- and timer-shaped, but not asking Sentinel to set, list or cancel one
+  'remind me what he said',
+  'remind me how to do this',
+  'remind me of that song',
+  'in that case remind me what the plan was',
+  'how do I set a timer on my phone',
+  'what is a timer',
+  'the timer is annoying',
+  'does windows have a timer app',
+  'I set a timer earlier',
+  'my alarm did not go off this morning',
+  'the reminder app is broken',
+  'cancel my subscription',
+  'cancel that',
+  'set a timer for 10 minutes and then open chrome',
+  'in 20 minutes',
+  'at 3pm',
   // date-shaped, but not asking for today's date
   'set a date for the meeting',
   'what date should I send the invoice',
@@ -110,6 +186,30 @@ const REJECTS = [
   'adjust the volume please',
   'what volume should I use for the party',
   'increase the volume a bit',
+  // screenshot-shaped, but not asking Sentinel to take one now
+  'how do I take a screenshot',
+  'where do my screenshots go',
+  'what is a screenshot',
+  'why is my screenshot black',
+  'do screenshots take up much space',
+  'take a screenshot and email it to me',
+  'take a screenshot of the error and send it to John',
+  'take a picture of my dog',
+  'grab me a coffee',
+  'capture the flag',
+  'my screen is frozen',
+  'can you see my screen',
+  'is my screen being recorded',
+  'screen',
+  'take it',
+  'take this',
+  // thanks-shaped, but with a real request attached
+  'no thanks',
+  'thanks for the help but Chrome is still broken',
+  'thanks, now open Chrome',
+  'can you thank John for me',
+  'that was nice of him to say',
+  'what is a good job for me',
   // not local questions at all
   "what's my ram usage",
   'how are you',
@@ -129,6 +229,135 @@ describe('matchLocalCommand — accepts', () => {
 describe('matchLocalCommand — rejects (no false positives)', () => {
   it.each(REJECTS)('returns null for %j', (utterance) => {
     expect(matchLocalCommand(utterance)).toBeNull()
+  })
+})
+
+describe('matchLocalCommand — reminders and timers', () => {
+  // The phrasing is tabled in full in reminderParse.test.ts; this pins that it is routed here at all.
+  it.each([
+    ['remind me to take a break in 20 minutes', 'set'],
+    ['set a timer for 10 minutes', 'set'],
+    ['remind me at 3pm to call Xavier', 'set'],
+    ['Remind me in ten minutes.', 'set'],
+    ['in 20 minutes remind me to stretch', 'set'],
+    ['what reminders do I have', 'list'],
+    ['how much time is left on the timer', 'list'],
+    ['cancel the timer', 'cancel'],
+    // A reminder with no usable time is still claimed — to be answered "I didn't
+    // catch when" here, not handed to a model that might invent one.
+    ['remind me to call Sam', 'unclear'],
+    ['set a timer for the eggs', 'unclear'],
+    ['remind me at 25:00 to sleep', 'unclear'],
+  ])('routes %j to the reminder path as %j', (utterance, type) => {
+    expect(matchLocalCommand(utterance)).toMatchObject({ kind: 'reminder', command: { type } })
+  })
+})
+
+describe('answerLocalCommand — reminders and timers', () => {
+  const NOW = new Date(2026, 11, 7, 15, 42, 0).getTime() // Monday, 7 December 2026, 15:42 local
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    vi.clearAllMocks()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => (k === 'senti:language' ? 'en-US' : null),
+      setItem: () => {},
+      removeItem: () => {},
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  function stubReminders(pending: Record<string, unknown>[] = []) {
+    const reminderAdd = vi.fn(async (request: Record<string, unknown>) => ({
+      ok: true,
+      reminder: { id: 'r-1', createdAt: NOW, ...request },
+    }))
+    const reminderCancel = vi.fn().mockResolvedValue(true)
+    stubSenti({ reminderAdd, reminderCancel, reminderList: vi.fn().mockResolvedValue(pending) })
+    return { reminderAdd, reminderCancel }
+  }
+
+  it('hands the main process the exact moment and says it back, with no model call', async () => {
+    const { reminderAdd } = stubReminders()
+
+    expect((await answerLocalCommand('remind me to take a break in 20 minutes'))?.text).toBe(
+      "Okay — I'll remind you to take a break in 20 minutes."
+    )
+    expect(reminderAdd).toHaveBeenLastCalledWith({
+      kind: 'reminder', text: 'take a break', dueAt: NOW + 20 * 60_000, durationMs: 20 * 60_000,
+    })
+
+    expect((await answerLocalCommand('set a timer for 10 minutes'))?.text).toBe('Timer set for 10 minutes.')
+    expect(reminderAdd).toHaveBeenLastCalledWith({ kind: 'timer', text: '', dueAt: NOW + 10 * 60_000, durationMs: 10 * 60_000 })
+
+    // 3 PM has gone by today (it is 3:42 PM), so this is tomorrow's — and the reply says so.
+    expect((await answerLocalCommand('remind me at 3pm to call Xavier'))?.text).toBe(
+      "Okay — I'll remind you to call Xavier tomorrow at 3:00 PM."
+    )
+    expect(reminderAdd).toHaveBeenLastCalledWith({
+      kind: 'reminder', text: 'call Xavier', dueAt: new Date(2026, 11, 8, 15, 0, 0).getTime(), durationMs: undefined,
+    })
+
+    expect((await answerLocalCommand('remind me to call my mom at 5:30 pm'))?.text).toBe(
+      "Okay — I'll remind you to call your mom at 5:30 PM."
+    )
+    expect(apiMock).not.toHaveBeenCalled()
+  })
+
+  it('says "I didn\'t catch when" and asks main for nothing when the time is unclear', async () => {
+    const { reminderAdd } = stubReminders()
+    for (const phrase of ['remind me to call Sam', 'remind me later', 'remind me at 25:00 to sleep', 'set a timer for the eggs']) {
+      const reply = await answerLocalCommand(phrase)
+      expect(reply?.text, phrase).toMatch(/^I didn't catch when\b/)
+      expect(reply).toMatchObject({ audio: null, action: null })
+    }
+    expect(reminderAdd).not.toHaveBeenCalled()
+    expect(apiMock).not.toHaveBeenCalled()
+  })
+
+  it('says so when the main process refuses or cannot save it, rather than claiming it is set', async () => {
+    const reminderAdd = vi.fn().mockResolvedValue({ ok: false, reason: 'storage' })
+    stubSenti({ reminderAdd, reminderList: vi.fn().mockResolvedValue([]) })
+    expect((await answerLocalCommand('set a timer for 10 minutes'))?.text).toBe(
+      "I couldn't save that, so I haven't set it. Try again in a moment."
+    )
+
+    reminderAdd.mockResolvedValue({ ok: false, reason: 'full' })
+    expect((await answerLocalCommand('set a timer for 10 minutes'))?.text).toBe(
+      'You already have 50 reminders and timers. Cancel one first.'
+    )
+
+    reminderAdd.mockRejectedValue(new Error('ipc closed'))
+    expect((await answerLocalCommand('set a timer for 10 minutes'))?.text).toBe(
+      "Something went wrong with that reminder, so I haven't changed anything."
+    )
+  })
+
+  it('cancels by what was said about it', async () => {
+    const { reminderCancel } = stubReminders([
+      { id: 't-1', kind: 'timer', text: '', dueAt: NOW + 4 * 60_000, createdAt: NOW, durationMs: 10 * 60_000 },
+      { id: 'r-1', kind: 'reminder', text: 'call Xavier', dueAt: NOW + 60 * 60_000, createdAt: NOW },
+    ])
+    expect((await answerLocalCommand('cancel the 10 minute timer'))?.text).toBe('Okay — cancelled your 10 minute timer.')
+    expect(reminderCancel).toHaveBeenCalledWith('t-1')
+    expect((await answerLocalCommand('cancel the reminder about Xavier'))?.text).toBe('Okay — cancelled your “call Xavier” reminder.')
+    expect(reminderCancel).toHaveBeenLastCalledWith('r-1')
+    expect((await answerLocalCommand('cancel the pasta timer'))?.text).toBe(
+      "I couldn't find that one. You have one timer: 10 minute timer with 4 minutes left."
+    )
+    expect(reminderCancel).toHaveBeenCalledTimes(2)
+  })
+
+  it('falls through to the model when this build has no reminder bridge', async () => {
+    stubSenti({})
+    expect(await answerLocalCommand('set a timer for 10 minutes')).toBeNull()
+    expect(await answerLocalCommand('remind me to call Sam')).toBeNull()
+    expect(apiMock).not.toHaveBeenCalled()
   })
 })
 
@@ -280,6 +509,118 @@ describe('answerLocalCommand — falls through to the normal flow', () => {
     const reply = await answerLocalCommand('open chrome')
     expect(reply?.text).toMatch(/not allowed to open apps/)
     expect(openApp).not.toHaveBeenCalled()
+    expect(apiMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('answerLocalCommand — screenshot', () => {
+  let storage = new Map<string, string>()
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => void storage.set(k, v),
+      removeItem: (k: string) => void storage.delete(k),
+    })
+    storage = new Map()
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS, seeScreen: true, watchScreen: false } })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS } })
+  })
+
+  it('never fires without the screen permission and says so plainly', async () => {
+    const screenshotSave = vi.fn().mockResolvedValue({ ok: true, path: 'C:\\Pictures\\x.png' })
+    stubSenti({ screenshotSave })
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS, seeScreen: false, watchScreen: false } })
+    for (const phrase of ['take a screenshot', 'grab my screen', 'screenshot this', 'please take a screenshot']) {
+      const reply = await answerLocalCommand(phrase)
+      expect(reply?.text).toBe("I'm not allowed to take screenshots. You can turn that on in Settings.")
+    }
+    // Background watching being on is not a way round a switched-off screen permission.
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS, seeScreen: false, watchScreen: true } })
+    expect((await answerLocalCommand('take a screenshot'))?.text).toMatch(/not allowed to take screenshots/)
+    expect(screenshotSave).not.toHaveBeenCalled()
+    expect(apiMock).not.toHaveBeenCalled()
+
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS, seeScreen: true, watchScreen: false } })
+    expect(await answerLocalCommand('take a screenshot')).toMatchObject({ text: expect.stringContaining('Sentinel Screenshots') })
+    expect(screenshotSave).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls through to the model when this build cannot save a screenshot at all', async () => {
+    stubSenti({})
+    expect(await answerLocalCommand('take a screenshot')).toBeNull()
+    expect(apiMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('answerLocalCommand — one-line remarks get one-line replies', () => {
+  /** What the model path would have returned for the same word: the "verbose generic response". */
+  const VERBOSE =
+    "You're very welcome! I'm really glad I could help you with that. If there's anything else you need — " +
+    'whether it is opening apps, checking your battery, taking a screenshot or anything at all — just say the word.'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => (k === 'senti:language' ? 'en-US' : null),
+      setItem: () => {},
+      removeItem: () => {},
+    })
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS } })
+    stubSenti({})
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS } })
+  })
+
+  it.each(['thanks', 'nice', 'lol', 'good job', 'thanks a lot', "that's great", 'it worked'])(
+    'answers %j briefly instead of sending it to the model',
+    async (remark) => {
+      apiMock.mockResolvedValue({ ok: true, status: 200, data: { reply: VERBOSE } })
+      const reply = await answerLocalCommand(remark)
+      expect(reply).not.toBeNull()
+      expect(reply?.text.split(/\s+/).length).toBeLessThanOrEqual(5)
+      expect(reply?.text.length).toBeLessThan(40)
+      expect(reply).toMatchObject({ audio: null, action: null })
+      // No system-speak: no listing of things it can do, no instructions.
+      expect(reply?.text).not.toMatch(/settings|permission|screenshot|open apps|can I|let me know/i)
+      expect(apiMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it('is the difference between a one-liner and the paragraph the model would return', async () => {
+    apiMock.mockResolvedValue({ ok: true, status: 200, data: { reply: VERBOSE } })
+    const { askSenti } = await import('../src/services/assistantService')
+    const fromTheModel = await askSenti([{ role: 'user', content: 'thanks' }], 'en-US')
+    expect(fromTheModel.text).toBe(VERBOSE)
+    apiMock.mockClear()
+
+    const local = await answerLocalCommand('thanks')
+    expect(local!.text.length).toBeLessThan(fromTheModel.text.length / 10)
+    expect(apiMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps every casual reply short and varied', () => {
+    for (const pool of Object.values(CASUAL_REPLIES)) {
+      expect(new Set(pool).size).toBeGreaterThanOrEqual(3)
+      for (const text of pool) {
+        expect(text).toMatch(/[.!]$/)
+        expect(text.split(/\s+/).length).toBeLessThanOrEqual(5)
+      }
+    }
+  })
+
+  it('still treats a remark with a request attached as a real request', async () => {
+    stubSenti({ openApp: vi.fn() })
+    expect(await answerLocalCommand('thanks, now open Chrome')).toBeNull()
+    expect(await answerLocalCommand('nice, but can you take a screenshot')).toBeNull()
+    expect(await answerLocalCommand('no thanks')).toBeNull()
+    expect(await answerLocalCommand('what is a good job for me')).toBeNull()
     expect(apiMock).not.toHaveBeenCalled()
   })
 })

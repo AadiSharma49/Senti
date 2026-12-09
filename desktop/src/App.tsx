@@ -16,6 +16,8 @@ import { startCommandPolling, stopCommandPolling } from './services/commandPolle
 import { startClipboardSync, stopClipboardSync } from './services/clipboardSync'
 import { startRemoteHost, stopRemoteHost } from './services/remoteHost'
 import { startProactive, stopProactive, withProactivePermission } from './services/proactive'
+import { startReminderAlerts, stopReminderAlerts } from './services/reminderAlerts'
+import { useReminderStore } from './state/reminderStore'
 import { startFileHost, stopFileHost } from './services/fileHost'
 import { startScreenContext, stopScreenContext } from './services/screenContext'
 import { AudioCapture } from './services/audioCapture'
@@ -58,6 +60,18 @@ function App() {
   // Subscribe to background auto-updater state from main.
   useEffect(() => {
     return useUpdateStore.getState().init()
+  }, [])
+
+  // Reminders and timers are stored and timed by the main process. Mirror the
+  // pending list for Settings, and say each one aloud when it comes due —
+  // including any that came due while Sentinel was closed.
+  useEffect(() => {
+    const off = useReminderStore.getState().init()
+    startReminderAlerts()
+    return () => {
+      off()
+      stopReminderAlerts()
+    }
   }, [])
 
   // Listen for "Senti" in the background — hands-free from anywhere.

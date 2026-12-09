@@ -13,7 +13,12 @@ interface UpdateStoreState {
   setSnapshot: (snapshot: UpdateSnapshot) => void
   init: () => () => void
   checkForUpdates: () => Promise<UpdateSnapshot>
-  applyUpdate: () => Promise<UpdateApplyResult>
+  /**
+   * `shownVersion` is the staged version on the button that was clicked. Main
+   * refuses to install anything else, so a restart can never run an installer
+   * other than the one the user was looking at.
+   */
+  applyUpdate: (shownVersion?: string | null) => Promise<UpdateApplyResult>
   deferUpdate: (durationMs?: number) => Promise<UpdateSnapshot>
   reset: () => void
 }
@@ -115,7 +120,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     return get().snapshot
   },
 
-  applyUpdate: async () => {
+  applyUpdate: async (shownVersion) => {
     const bridge = window.senti?.updateApply
     if (typeof bridge !== 'function') {
       return {
@@ -128,7 +133,12 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       }
     }
 
-    const res = await bridge()
+    const res = await bridge(shownVersion ?? get().snapshot.stagedVersion ?? undefined)
+    if (res?.stagedVersionChanged) {
+      // Nothing was installed, and main has already pushed the snapshot naming
+      // the installer that is staged now; keep showing that, not an error.
+      return res
+    }
     if (!res?.ok && res?.error) {
       stateSeq++
       set({
@@ -145,7 +155,8 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
 
   deferUpdate: async (durationMs) => {
     const current = get().snapshot
-    const version = current.availableVersion
+    // "Later" always refers to the staged installer the prompt is offering.
+    const version = current.stagedVersion ?? current.availableVersion
     const ms =
       typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0
         ? Math.floor(durationMs)

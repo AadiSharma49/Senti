@@ -102,7 +102,7 @@ describe('action permissions', () => {
       .filter(([, k]) => k === null)
       .map(([a]) => a)
       .sort()
-    // remember only writes Sentinel's own memory file.
-    expect(exempt).toEqual(['remember'])
+    // remember only writes Sentinel's own memory file; set_reminder its own reminder list.
+    expect(exempt).toEqual(['remember', 'set_reminder'])
   })
 })

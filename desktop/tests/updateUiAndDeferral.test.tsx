@@ -60,7 +60,7 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
         return {
           ...cur,
           promptVisible: false,
-          deferredVersion: cur.availableVersion,
+          deferredVersion: cur.stagedVersion ?? cur.availableVersion,
           deferredUntil: Date.now() + (durationMs ?? 86_400_000),
         }
       }),
@@ -127,6 +127,7 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
       status: 'ready',
       availableVersion: '0.3.0',
       stagedReady: true,
+      stagedVersion: '0.3.0',
       promptVisible: true,
       releaseNotes: 'Performance and security improvements.',
     })
@@ -136,6 +137,8 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
     expect(readyHtml).toContain('Restart &amp; update')
     expect(readyHtml).toContain('Later')
     expect(readyHtml).toContain('Performance and security improvements.')
+    // The restart is described as unattended: no installer steps to click through.
+    expect(readyHtml).toContain('reopens Sentinel by itself')
 
     // 5. Explicit error states (offline, corrupted download, checksum mismatch, signature rejected)
     const errorCases = [
@@ -201,6 +204,7 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
       status: 'ready',
       availableVersion: '0.3.0',
       stagedReady: true,
+      stagedVersion: '0.3.0',
       promptVisible: true,
     }
     stateListeners.forEach((cb) => cb(readySnap))
@@ -237,6 +241,86 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
     off()
   })
 
+  it('labels every restart control with the staged installer, not a newer release that is still downloading', async () => {
+    const mixed: UpdateSnapshot = {
+      ...createInitialUpdateSnapshot('0.2.0'),
+      status: 'downloading',
+      availableVersion: '0.4.0',
+      releaseNotes: 'Notes for 0.4.0',
+      progress: { bytesReceived: 1024, totalBytes: 4096, percent: 25 },
+      stagedReady: true,
+      stagedVersion: '0.3.0',
+      promptVisible: true,
+    }
+    useUpdateStore.getState().setSnapshot(mixed)
+    useWakeStore.setState({ state: 'listening', detail: '', talking: false, hidden: false })
+
+    const downloadingHtml = renderClientMarkup(React.createElement(UpdateSection))
+    expect(downloadingHtml).toMatch(/Downloading <strong[^>]*>v0\.4\.0<\/strong>/)
+    expect(downloadingHtml).toContain('Sentinel v0.3.0 is ready to install')
+    expect(downloadingHtml).toContain('Restarting now installs v0.3.0')
+    expect(downloadingHtml).toContain('Restart &amp; update')
+    expect(downloadingHtml).not.toContain('Sentinel v0.4.0 is ready to install')
+    // 0.4.0's notes do not describe what the restart button installs.
+    expect(downloadingHtml).not.toContain('Notes for 0.4.0')
+    // The HUD prompt waits for a settled state rather than naming either version mid-download.
+    expect(renderClientMarkup(React.createElement(UpdateReadyBanner))).toBe('')
+
+    // Clicking restart asks main for exactly the version that was on the button.
+    await useUpdateStore.getState().applyUpdate('0.3.0')
+    await useUpdateStore.getState().applyUpdate()
+    expect(sentiMocks.updateApply.mock.calls).toEqual([['0.3.0'], ['0.3.0']])
+
+    // Once 0.4.0 is verified and staged, every surface moves to it together.
+    const ready: UpdateSnapshot = { ...mixed, status: 'ready', progress: null, stagedVersion: '0.4.0' }
+    useUpdateStore.getState().setSnapshot(ready)
+    const readyHtml = renderClientMarkup(React.createElement(UpdateSection))
+    expect(readyHtml).toContain('Sentinel v0.4.0 is ready to install')
+    expect(readyHtml).toContain('Notes for 0.4.0')
+    expect(readyHtml).not.toContain('v0.3.0')
+    const bannerHtml = renderClientMarkup(React.createElement(UpdateReadyBanner))
+    expect(bannerHtml).toContain('Sentinel v0.4.0 is ready to install')
+    expect(bannerHtml).toContain('v0.2.0 → v0.4.0')
+    expect(bannerHtml).not.toContain('v0.3.0')
+
+    // A click that raced the switch (button still showed 0.3.0) installs nothing
+    // and leaves the prompt for 0.4.0 on screen instead of an error.
+    sentiMocks.updateApply.mockResolvedValueOnce({
+      ok: false,
+      stagedVersionChanged: true,
+      error: { code: 'apply-failed', message: 'A different update (v0.4.0) is now ready.', occurredAt: Date.now() },
+    })
+    expect(await useUpdateStore.getState().applyUpdate('0.3.0')).toMatchObject({ ok: false, stagedVersionChanged: true })
+    expect(sentiMocks.updateApply).toHaveBeenLastCalledWith('0.3.0')
+    expect(useUpdateStore.getState().snapshot).toEqual(ready)
+  })
+
+  it('keeps the restart button and names the version when an unattended install did not finish', () => {
+    useUpdateStore.getState().setSnapshot({
+      ...createInitialUpdateSnapshot('0.2.0'),
+      status: 'error',
+      availableVersion: '0.3.0',
+      stagedReady: true,
+      stagedVersion: '0.3.0',
+      error: {
+        code: 'apply-failed',
+        message: 'The last attempt to install v0.3.0 did not finish, so Sentinel is still on v0.2.0. Choose Restart & update to try again.',
+        occurredAt: Date.now(),
+      },
+    })
+    const html = renderClientMarkup(React.createElement(UpdateSection))
+    expect(html).toMatch(/role="alert"[^>]*>.*Install failed.*install v0\.3\.0 did not finish/)
+    expect(html).toContain('Sentinel v0.3.0 is ready to install')
+    expect(html).toContain('Restart &amp; update')
+    expect(renderClientMarkup(React.createElement(UpdateReadyBanner))).toBe('')
+
+    useUpdateStore.getState().setSnapshot({ ...useUpdateStore.getState().snapshot, status: 'applying', error: null })
+    const applyingHtml = renderClientMarkup(React.createElement(UpdateSection))
+    expect(applyingHtml).toContain('Restarting to update')
+    expect(applyingHtml).toMatch(/Installing v0\.3\.0.*reopen by itself/)
+    expect(applyingHtml).not.toContain('update-settings-apply')
+  })
+
   it('ignores a stale initial updateGetState response that resolves after a newer update push or deferral', async () => {
     let resolveInitial!: (snap: UpdateSnapshot) => void
     sentiMocks.updateGetState.mockReturnValueOnce(
@@ -251,6 +335,7 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
       status: 'ready',
       availableVersion: '0.3.0',
       stagedReady: true,
+      stagedVersion: '0.3.0',
       promptVisible: true,
     }
     stateListeners.forEach((cb) => cb(readySnap))
