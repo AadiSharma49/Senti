@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { SignOutButton } from '@clerk/nextjs'
 import SentinelMark from '@/components/SentinelMark'
+import { DashboardMobileNav, DashboardSidebarNav } from '@/components/DashboardNav'
 import { clerkEnabled } from '@/lib/auth'
 import { ensureUser } from '@/lib/user'
 
@@ -18,43 +19,71 @@ export default async function DashboardLayout({ children }: { children: React.Re
   // before they can click anything that writes.
   await ensureUser()
 
+  const signOutControl = clerkEnabled ? (
+    <SignOutButton redirectUrl="/login">
+      <button className="flex items-center gap-2.5 rounded-ds-md px-3 py-2 text-sm font-medium text-secondary transition hover:bg-bg-elevated hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        <span aria-hidden="true" className="font-mono text-xs text-muted">←</span>
+        Sign out
+      </button>
+    </SignOutButton>
+  ) : (
+    <Link
+      href="/login"
+      className="flex items-center gap-2.5 rounded-ds-md px-3 py-2 text-sm font-medium text-secondary transition hover:bg-bg-elevated hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      <span aria-hidden="true" className="font-mono text-xs text-muted">←</span>
+      Sign out
+    </Link>
+  )
+
   return (
-    <div className="bg-ambient flex min-h-screen">
-      {/* Sidebar */}
-      <aside className="hidden w-64 shrink-0 border-r border-white/5 p-6 md:block">
-        <Link href="/" className="mb-10 flex items-center gap-3">
-          <SentinelMark size={30} />
-          <span className="text-lg font-semibold tracking-wide">Sentinel</span>
-        </Link>
-        <nav className="grid gap-1">
-          {nav.map((n) => (
-            <Link
-              key={n.href}
-              href={n.href}
-              className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-white/60 transition hover:bg-white/5 hover:text-white"
-            >
-              <span className="w-5 text-center opacity-70">{n.icon}</span>
-              {n.label}
-            </Link>
-          ))}
-        </nav>
-        <div className="mt-10 border-t border-white/5 pt-6">
-          {clerkEnabled ? (
-            <SignOutButton redirectUrl="/login">
-              <button className="flex items-center gap-3 px-3 text-sm text-white/40 transition hover:text-white">
-                ← Sign out
-              </button>
-            </SignOutButton>
-          ) : (
-            <Link href="/login" className="flex items-center gap-3 px-3 text-sm text-white/40 transition hover:text-white">
-              ← Sign out
-            </Link>
-          )}
+    <div className="bg-ambient flex min-h-screen flex-col md:flex-row">
+      {/* Mobile top bar */}
+      <header className="border-b border-line-subtle bg-bg-soft backdrop-blur-md md:hidden">
+        <div className="flex items-center justify-between px-4 py-3">
+          <Link href="/" className="flex items-center gap-2.5">
+            <SentinelMark size={26} />
+            <div>
+              <div className="font-display text-base font-semibold tracking-[-0.015em] text-primary">
+                Sentinel
+              </div>
+              <div className="font-mono text-[0.6rem] uppercase tracking-[0.18em] text-accent">
+                Console
+              </div>
+            </div>
+          </Link>
+          {signOutControl}
+        </div>
+        <DashboardMobileNav items={nav} />
+      </header>
+
+      {/* Desktop sidebar */}
+      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-line-subtle bg-bg-soft p-6 md:flex">
+        <div>
+          <Link
+            href="/"
+            className="mb-8 flex items-center gap-3 rounded-ds-md py-1 outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <SentinelMark size={30} />
+            <div>
+              <div className="font-display text-lg font-semibold tracking-[-0.015em] text-primary">
+                Sentinel
+              </div>
+              <div className="font-mono text-[0.6rem] uppercase tracking-[0.18em] text-accent">
+                Command Console
+              </div>
+            </div>
+          </Link>
+          <DashboardSidebarNav items={nav} />
+        </div>
+
+        <div className="mt-10 border-t border-line-subtle pt-5">
+          {signOutControl}
         </div>
       </aside>
 
       {/* Content */}
-      <main className="flex-1 px-6 py-8 md:px-10">{children}</main>
+      <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-8 md:px-10 md:py-10">{children}</main>
     </div>
   )
 }

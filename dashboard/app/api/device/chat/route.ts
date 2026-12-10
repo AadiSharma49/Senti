@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server'
 import { CODE_BRIDGE_VERSION, editorArgs, isEditorAction } from '../../../../../shared/codeBridgeActions'
+import { CLIPBOARD_MAX_CHARS, clipboardPromptBlock, toClipboardContext } from '../../../../../shared/clipboardTypes'
 import { EDITOR_TOOLS } from '@/lib/editorChatTools'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
 import { languageTag, readJson } from '@/lib/http'
 import { llmChatRich, type ChatMsg } from '@/lib/llm'
 import { answerFromWeb, webSearchEnabled } from '@/lib/websearch'
+import { CHAT_RESPONSE_BUDGET_MS, LLM_BUDGET_MS, deadlineIn } from '@/lib/deadline'
 
 /**
  * What Sentinel is allowed to DO on the machine. The desktop enforces this too —
@@ -410,6 +412,23 @@ function memoryContext(memories: string[]): string {
   )
 }
 
+/**
+ * What the user just copied, handed over for THIS answer only. The desktop read
+ * it because the request named it, capped it, and showed it to the user; here
+ * it is capped again — the prompt never trusts a client's idea of a bound.
+ */
+function clipboardContextPrompt(value: unknown): string {
+  const ctx = toClipboardContext(value)
+  if (!ctx) return ''
+  return (
+    '\n\nWHAT THE USER JUST ASKED YOU TO USE FROM THEIR CLIPBOARD (they copied this ' +
+    'themselves, just now, and it has been shown to them):\n' +
+    `${clipboardPromptBlock({ ...ctx, text: ctx.text.slice(0, CLIPBOARD_MAX_CHARS) })}\n` +
+    'Use it to answer — quote or explain what is there. If nothing is shown above, you ' +
+    'cannot read their clipboard: say so plainly instead of inventing contents.'
+  )
+}
+
 function screenContextPrompt(ctx: unknown): string {
   if (!ctx || typeof ctx !== 'object') return ''
   const c = ctx as { summary?: string; apps?: string[]; activity?: string; label?: string }
@@ -484,7 +503,7 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response
   const { device } = auth
 
-  let body: { messages?: ChatMsg[]; language?: unknown; system?: string; memories?: unknown; screenContext?: unknown; codeBridgeVersion?: unknown }
+  let body: { messages?: ChatMsg[]; language?: unknown; system?: string; memories?: unknown; screenContext?: unknown; clipboard?: unknown; codeBridgeVersion?: unknown }
   const read = await readJson(req, MAX_BODY)
   if (!read.ok) return read.response
   body = (read.body && typeof read.body === 'object' ? read.body : {}) as typeof body
@@ -533,14 +552,25 @@ export async function POST(req: Request) {
   const screenCtx = body.screenContext
   const devicesBlock = await deviceContext(device)
 
+  // One clock for the whole reply. The desktop stops waiting after 25 s, so
+  // every model call below — fallbacks, the rescue, the web answer — shares a
+  // single budget, and the voice only gets whatever is left after that. An
+  // unreachable model backend therefore costs seconds and ends in an honest
+  // `degraded` reply, instead of a request that outlives its listener.
+  const llmDeadline = deadlineIn(LLM_BUDGET_MS)
+  const replyDeadline = deadlineIn(CHAT_RESPONSE_BUDGET_MS)
+  const voiceBudget = () => replyDeadline - Date.now()
+
   const result = await llmChatRich({
     system: persona(name, language) + systemContext(system) + memoryContext(memories) + devicesBlock + screenContextPrompt(screenCtx) +
+      clipboardContextPrompt(body.clipboard) +
       (supportsEditor ? '\nFor explicit editor/workspace requests, use the corresponding VS Code tool, not open_app, OS file search, a screenshot, or web search. Never claim an editor result yourself. If the complete write will not fit, ask for a smaller change.' : ''),
     messages,
     search: true,
     maxTokens: 400,
     temperature: 0.85,
     tools: supportsEditor ? [...TOOLS, ...EDITOR_TOOLS] : TOOLS,
+    deadline: llmDeadline,
   })
 
   // Groq/Llama sometimes writes the tool call as PLAIN TEXT instead of a
@@ -598,7 +628,7 @@ export async function POST(req: Request) {
   if (wantsWeb) {
     const question =
       typeof call?.args?.question === 'string' ? call.args.question.slice(0, 300) : lastUserTurn.slice(0, 300)
-    const answer = webSearchEnabled && question ? await answerFromWeb(question, persona(name, language)) : null
+    const answer = webSearchEnabled && question ? await answerFromWeb(question, persona(name, language), llmDeadline) : null
 
     // Either way we answer HERE and return, because both alternatives are bad:
     // "Done." (the generic action fallback) is a lie, and the model's own
@@ -607,7 +637,7 @@ export async function POST(req: Request) {
     const spoken =
       answer ||
       "I can't reach the web right now, so I'd only be guessing — and I'd rather not."
-    const audio = await generateSpeech(spoken)
+    const audio = await generateSpeech(spoken, voiceBudget())
     return NextResponse.json({ reply: spoken, audio, action: null }, { headers: NO_STORE })
   }
 
@@ -681,9 +711,16 @@ export async function POST(req: Request) {
       messages,
       maxTokens: 200,
       temperature: 0.7,
+      deadline: llmDeadline,
     })
     if (rescue?.text) reply = rescue.text
   }
+
+  // No model produced anything: every provider is unreachable, failing, or out
+  // of time. Say so in words (older desktops speak `reply` as-is) AND as a
+  // flag, so a current desktop can show that it is running in limited mode,
+  // keep doing what it can do locally, and not mistake this line for an answer.
+  const degraded = !reply && result === null
 
   if (!reply) {
     // Keep it human. "Check your connection" reads as broken for what's usually
@@ -694,7 +731,9 @@ export async function POST(req: Request) {
         : "I'm here — what do you need?"
   }
 
-  const audio = await generateSpeech(reply)
+  // The apology is spoken by the desktop's own voice: there is no point
+  // spending more of the wait on a provider call for it.
+  const audio = degraded ? null : await generateSpeech(reply, voiceBudget())
 
-  return NextResponse.json({ reply, audio, action }, { headers: NO_STORE })
+  return NextResponse.json({ reply, audio, action, ...(degraded ? { degraded: true } : {}) }, { headers: NO_STORE })
 }

@@ -33,7 +33,7 @@ export default function ActionConfirmationModal() {
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
       style={{ pointerEvents: 'auto' }}
     >
       <div
@@ -42,45 +42,43 @@ export default function ActionConfirmationModal() {
         aria-labelledby="senti-action-confirm-title"
         aria-describedby="senti-action-confirm-desc"
         data-testid="action-confirmation-modal"
-        className="w-full max-w-sm rounded-2xl border border-accent/40 bg-[#0a1017] p-5 text-white shadow-2xl"
+        className="ds-shell w-full max-w-sm border-line-accent p-5 text-primary"
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[0.65rem] font-semibold uppercase tracking-[0.25em] text-accent">
-            Confirm desktop action
-          </span>
-          <span className="rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[0.65rem] uppercase tracking-wider text-white/70">
+          <span className="ds-eyebrow">Confirm desktop action</span>
+          <span className="ds-badge ds-badge-neutral font-mono uppercase tracking-[0.1em]">
             {pending.source === 'remote' ? 'From remote' : 'Voice'}
           </span>
         </div>
 
-        <h3 id="senti-action-confirm-title" className="mt-2 text-base font-semibold text-white">
+        <h3 id="senti-action-confirm-title" className="mt-2.5 font-display text-base font-semibold text-primary">
           {pending.label}
         </h3>
 
-        <p id="senti-action-confirm-desc" className="mt-1.5 text-sm text-white/80">
+        <p id="senti-action-confirm-desc" className="mt-1.5 text-sm leading-relaxed text-secondary">
           {pending.summary}
         </p>
 
         {pending.target && (
-          <div className="mt-3 rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs text-white/70">
-            <span className="text-white/40">Target: </span>
-            <code className="break-all text-accent">{pending.target}</code>
+          <div className="ds-well mt-3 px-3 py-2 text-xs text-secondary">
+            <span className="text-muted">Target: </span>
+            <code className="break-all font-mono text-accent">{pending.target}</code>
           </div>
         )}
 
         {queueLength > 1 && (
-          <p className="mt-2 text-[0.7rem] text-white/45">
+          <p className="mt-2 font-mono text-xs text-muted">
             +{queueLength - 1} more pending request{queueLength - 1 === 1 ? '' : 's'}
           </p>
         )}
 
-        <div className="mt-4 flex items-center justify-end gap-2.5">
+        <div className="mt-5 flex items-center justify-end gap-2.5">
           <button
             ref={denyRef}
             type="button"
             onClick={deny}
             data-testid="action-confirm-deny"
-            className="rounded-full border border-white/20 bg-white/5 px-4 py-1.5 text-xs font-medium text-white transition hover:bg-white/15"
+            className="ds-btn ds-btn-secondary ds-btn-sm"
           >
             Deny
           </button>
@@ -88,7 +86,7 @@ export default function ActionConfirmationModal() {
             type="button"
             onClick={approve}
             data-testid="action-confirm-allow"
-            className="rounded-full bg-accent px-4 py-1.5 text-xs font-semibold text-black transition hover:brightness-110"
+            className="ds-btn ds-btn-primary ds-btn-sm"
           >
             Allow
           </button>

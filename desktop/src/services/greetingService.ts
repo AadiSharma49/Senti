@@ -1,4 +1,5 @@
 import { api } from './api'
+import { connectivityMode } from './connectivity'
 
 /**
  * greetingService - fetches the AI greeting to play on unlock and speaks it
@@ -8,6 +9,8 @@ import { api } from './api'
  * linked; otherwise a varied local greeting is used. No API key on the device.
  */
 const GREETING_PATH = '/api/device/greeting'
+/** A greeting that arrives late is worse than the local one that is ready now. */
+const GREETING_TIMEOUT_MS = 8_000
 
 const LANG_KEY = 'senti:language'
 
@@ -91,8 +94,11 @@ export interface Greeting {
 
 /** Get a greeting: from the account (in the device's language) if linked, else local. */
 export async function fetchGreeting(lang: string): Promise<Greeting> {
+  // Known to be offline: greet from here, at once, rather than spend the
+  // wait finding out again.
+  if (connectivityMode() === 'offline') return { text: localGreeting(), audio: null }
   const res = await api<{ greeting?: string; audio?: string }>(
-    `${GREETING_PATH}?lang=${encodeURIComponent(lang)}`, { proactive: true }
+    `${GREETING_PATH}?lang=${encodeURIComponent(lang)}`, { proactive: true, timeoutMs: GREETING_TIMEOUT_MS }
   )
   // Unlinked, offline, or rate limited — never block an unlock on the network.
   if (!res.ok) return { text: localGreeting(), audio: null }
@@ -210,6 +216,18 @@ function pickVoice(voices: SpeechSynthesisVoice[], lang: string): SpeechSynthesi
 }
 
 /**
+ * The voices worth choosing from right now. Private text only ever goes to an
+ * on-device voice. Offline, an online voice would simply say nothing — so
+ * when this machine has on-device voices they are used instead, and "I'm
+ * offline right now" is actually heard.
+ */
+function speakable(voices: SpeechSynthesisVoice[], localOnly: boolean): SpeechSynthesisVoice[] {
+  const onDevice = voices.filter(v => v.localService)
+  if (localOnly) return onDevice
+  return connectivityMode() === 'offline' && onDevice.length ? onDevice : voices
+}
+
+/**
  * Speak a greeting: play the human-voice audio when available, otherwise
  * fall back to the browser's built-in voice. onStarted reports accepted playback.
  */
@@ -243,7 +261,7 @@ export async function say(greeting: Greeting, lang: string, signal?: AbortSignal
     // Keep the actual result on the HUD and voice a clearly bounded preview.
     const text = localOnly && greeting.text.length > 320
       ? `${greeting.text.slice(0, 320)}… End of preview.` : greeting.text
-    const voice = pickVoice(localOnly ? cachedVoices.filter(v => v.localService) : cachedVoices, lang)
+    const voice = pickVoice(speakable(cachedVoices, !!localOnly), lang)
     // An unspecified/default voice can also be online. When there is no offline
     // voice, speak only this non-sensitive notice and leave the result on screen.
     const utter = new SpeechSynthesisUtterance(localOnly && !voice ? 'The editor result is on screen. No offline voice is available.' : text)

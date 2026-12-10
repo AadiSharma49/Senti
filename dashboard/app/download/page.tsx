@@ -30,27 +30,34 @@ export default function PublicDownloadPage() {
 
       <section className="mx-auto max-w-3xl px-6 pb-16 pt-36 text-center">
         <div className="mb-6 flex justify-center">
-          <SentinelMark size={72} />
+          <div className="rounded-full border border-line bg-bg-panel p-3.5 shadow-ds-card">
+            <SentinelMark size={64} />
+          </div>
         </div>
-        <h1 className="text-4xl font-bold text-white md:text-5xl">Download Sentinel</h1>
-        <p className="mx-auto mt-4 max-w-xl text-white/60">
+        <div className="ds-eyebrow mb-3">Desktop Installer</div>
+        <h1 className="font-display text-4xl font-semibold tracking-[-0.028em] text-primary md:text-5xl">
+          Download Sentinel
+        </h1>
+        <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed text-secondary">
           Install it, link it to a free account, and start talking. Free to start, no credit
           card.
         </p>
 
         <div className="mt-10 flex flex-col items-center gap-4">
-          <a
-            href={RELEASE_URL}
-            className="rounded-full bg-accent px-9 py-4 text-sm font-semibold text-black transition hover:bg-accent-glow accent-ring"
-          >
+          <a href={RELEASE_URL} className="ds-btn ds-btn-primary ds-btn-lg accent-ring px-8">
             Download for Windows
           </a>
-          <div className="text-sm text-white/45">v0.1.0 · Windows 10 &amp; 11 · ~250 MB</div>
-          <div className="max-w-md text-xs text-white/40">
+          <div className="font-mono text-xs text-muted">v0.1.0 · Windows 10 &amp; 11 · ~250 MB</div>
+          <div className="max-w-md text-xs leading-relaxed text-secondary">
             Large because the speech models ship inside it, so your voice is transcribed with no
             internet. Not code-signed yet, so Windows will say &ldquo;unknown
-            publisher&rdquo; — choose <span className="text-white/70">More info → Run anyway</span>.{' '}
-            <a href={RELEASES_PAGE} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+            publisher&rdquo; — choose <span className="font-medium text-primary">More info → Run anyway</span>.{' '}
+            <a
+              href={RELEASES_PAGE}
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-accent hover:text-accent-hover hover:underline"
+            >
               All releases
             </a>
             .
@@ -58,28 +65,36 @@ export default function PublicDownloadPage() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-5xl px-6 pb-20">
+      <section className="mx-auto max-w-5xl px-6 pb-24">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {steps.map((s) => (
-            <div key={s.n} className="glass rounded-3xl p-5">
-              <div className="font-mono text-xl text-accent">{s.n}</div>
-              <div className="mt-2 font-semibold text-white">{s.t}</div>
-              <div className="mt-1 text-sm text-white/55">{s.b}</div>
+            <div key={s.n} className="ds-card p-5">
+              <div className="inline-flex h-7 items-center rounded-ds-md border border-line-accent bg-accent-soft px-2 font-mono text-xs font-semibold text-accent">
+                {s.n}
+              </div>
+              <div className="mt-3 font-display font-semibold text-primary">{s.t}</div>
+              <div className="mt-1.5 text-sm leading-relaxed text-secondary">{s.b}</div>
             </div>
           ))}
         </div>
 
-        <div className="glass-strong mt-6 rounded-3xl p-6">
-          <div className="text-xs uppercase tracking-[0.3em] text-accent">Good to know</div>
-          <ul className="mt-3 grid gap-2 text-sm text-white/55">
-            <li>Speech is transcribed on your own machine and never uploaded as audio.</li>
-            <li>It only acts on the permissions you switch on — nothing runs in the background by default.</li>
-            <li>Remote control of this PC from another device needs a PIN you set yourself.</li>
+        <div className="ds-shell mt-6 p-6 md:p-8">
+          <div className="ds-eyebrow">Good to know</div>
+          <ul className="mt-3.5 grid gap-2 text-sm leading-relaxed text-secondary">
+            <li className="flex items-start gap-2.5">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+              <span>Speech is transcribed on your own machine and never uploaded as audio.</span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+              <span>It only acts on the permissions you switch on — nothing runs in the background by default.</span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+              <span>Remote control of this PC from another device needs a PIN you set yourself.</span>
+            </li>
           </ul>
-          <Link
-            href="/signup"
-            className="mt-5 inline-block rounded-full bg-white/10 px-5 py-2 text-sm font-semibold text-white transition hover:bg-white/15"
-          >
+          <Link href="/signup" className="ds-btn ds-btn-secondary mt-6">
             Create your free account
           </Link>
         </div>

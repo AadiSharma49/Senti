@@ -46,16 +46,16 @@ export default function RemoteFiles({ deviceId, deviceName }: { deviceId: string
     n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`
 
   return (
-    <div className="mt-3 rounded-2xl border border-white/10 bg-white/5 p-4">
+    <div className="ds-well mt-3 p-4">
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <span className="text-xs text-white/40">Files on {deviceName}</span>
+        <span className="ds-label">Files on {deviceName}</span>
         <select
           value={root}
           onChange={(e) => {
             setRoot(e.target.value as FileRoot)
             setRel('')
           }}
-          className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs capitalize text-white outline-none focus:border-accent/60"
+          className="ds-select w-auto px-2.5 py-1 text-xs capitalize"
         >
           {FILE_ROOTS.map((r) => (
             <option key={r} value={r}>
@@ -64,31 +64,31 @@ export default function RemoteFiles({ deviceId, deviceName }: { deviceId: string
           ))}
         </select>
         {rel && (
-          <button onClick={up} className="rounded-full border border-white/15 px-3 py-1 text-xs hover:bg-white/10">
+          <button onClick={up} className="ds-btn ds-btn-secondary ds-btn-sm">
             ← Back
           </button>
         )}
-        <span className="truncate text-xs text-white/30">/{rel}</span>
+        <span className="truncate font-mono text-xs text-muted">/{rel}</span>
       </div>
 
-      {msg && <div className="mb-2 text-xs text-accent">{msg}</div>}
+      {msg && <div className="mb-2 font-mono text-xs text-accent">{msg}</div>}
 
       {busy ? (
-        <div className="py-4 text-center text-xs text-white/35">Asking {deviceName}…</div>
+        <div className="py-4 text-center text-xs text-muted">Asking {deviceName}…</div>
       ) : items.length === 0 ? (
-        <div className="py-4 text-center text-xs text-white/35">Nothing here.</div>
+        <div className="py-4 text-center text-xs text-muted">Nothing here.</div>
       ) : (
         <div className="max-h-72 overflow-auto">
           {items.map((it) => (
             <div
               key={it.name}
-              className="flex items-center justify-between gap-3 border-b border-white/5 py-2 last:border-0"
+              className="flex items-center justify-between gap-3 border-b border-line-subtle py-2 last:border-0"
             >
               <button
                 onClick={() => it.dir && enter(it.name)}
                 disabled={!it.dir}
                 className={`min-w-0 flex-1 truncate text-left text-sm ${
-                  it.dir ? 'text-accent hover:underline' : 'cursor-default text-white/85'
+                  it.dir ? 'font-medium text-accent hover:underline' : 'cursor-default text-primary'
                 }`}
               >
                 {it.dir ? '📁 ' : ''}
@@ -96,10 +96,10 @@ export default function RemoteFiles({ deviceId, deviceName }: { deviceId: string
               </button>
               {!it.dir && (
                 <>
-                  <span className="shrink-0 text-xs text-white/30">{size(it.size)}</span>
+                  <span className="shrink-0 font-mono text-xs text-muted">{size(it.size)}</span>
                   <button
                     onClick={() => void get(it.name)}
-                    className="shrink-0 rounded-full border border-accent/40 bg-accent/10 px-3 py-1 text-xs text-accent hover:bg-accent/20"
+                    className="ds-btn ds-btn-accent ds-btn-sm shrink-0"
                   >
                     Get
                   </button>

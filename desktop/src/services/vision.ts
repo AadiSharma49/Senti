@@ -21,6 +21,8 @@ export async function lookAtScreen(question: string): Promise<string> {
   })
 
   if (!res.ok || !res.data?.reply) {
+    // Looking is done on the server, so there is nothing to look with offline.
+    if (res.status === 0) return "I can't look at your screen while I'm offline."
     return res.status === 429
       ? "I'm looking at too much at once — give me a second and ask again."
       : "I had a look but couldn't make sense of it just now."

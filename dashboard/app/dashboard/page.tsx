@@ -30,20 +30,32 @@ export default async function OverviewPage() {
 
       <div className="mt-8">
         <Card>
-          <h2 className="mb-4 text-lg font-semibold text-white">Devices</h2>
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="font-display text-lg font-semibold tracking-[-0.012em] text-primary">
+              Devices
+            </h2>
+            <span className="font-mono text-xs text-muted">
+              {devices.length} registered
+            </span>
+          </div>
           {devices.length === 0 ? (
-            <div className="text-sm text-white/45">
+            <div className="ds-well border-dashed px-4 py-6 text-center text-sm text-secondary">
               No devices linked. Go to Devices → Link a device.
             </div>
           ) : (
-            <div className="grid gap-2">
+            <div className="grid gap-2.5">
               {devices.map((d) => (
-                <div key={d.id} className="flex items-center justify-between rounded-2xl bg-white/[0.03] px-4 py-3">
+                <div
+                  key={d.id}
+                  className="ds-well flex items-center justify-between px-4 py-3"
+                >
                   <div>
-                    <div className="text-sm text-white/85">{d.name}</div>
-                    <div className="text-xs text-white/40">{d.os}</div>
+                    <div className="text-sm font-medium text-primary">{d.name}</div>
+                    <div className="mt-0.5 font-mono text-xs text-muted">{d.os}</div>
                   </div>
-                  <Badge tone={d.linked ? d.status : 'offline'}>{d.linked ? d.status : 'not linked'}</Badge>
+                  <Badge tone={d.linked ? d.status : 'offline'}>
+                    {d.linked ? d.status : 'not linked'}
+                  </Badge>
                 </div>
               ))}
             </div>

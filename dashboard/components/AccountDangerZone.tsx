@@ -107,7 +107,7 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
 
   if (!clerkEnabled) {
     return (
-      <p className="mt-3 text-sm text-white/45">
+      <p className="mt-3 text-sm text-muted">
         Account session revocation and deletion become available once Clerk authentication is configured.
       </p>
     )
@@ -125,7 +125,7 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
             setError(null)
             setMode(mode === 'confirm-signout' ? 'idle' : 'confirm-signout')
           }}
-          className="rounded-full border border-red-400/30 px-5 py-2.5 text-sm text-red-300 transition hover:bg-red-500/10 disabled:opacity-50"
+          className="ds-btn ds-btn-danger"
         >
           Sign out all devices
         </button>
@@ -137,25 +137,25 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
             setConfirmText('')
             setMode(mode === 'confirm-delete' ? 'idle' : 'confirm-delete')
           }}
-          className="rounded-full border border-red-400/30 px-5 py-2.5 text-sm text-red-300 transition hover:bg-red-500/10 disabled:opacity-50"
+          className="ds-btn ds-btn-danger"
         >
           Delete account
         </button>
       </div>
 
       {mode === 'confirm-signout' && (
-        <div className="mt-4 rounded-2xl border border-red-400/25 bg-red-500/[0.06] p-4">
-          <p className="text-sm text-white/85">
+        <div className="ds-callout-danger mt-4 p-4">
+          <p className="text-sm leading-relaxed text-primary">
             This signs out every active browser session and unlinks all paired Sentinel PCs (revoking
             their device tokens and ending any live remote sessions). You will need to sign back in and
             re-link your PCs.
           </p>
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div className="mt-3.5 flex flex-wrap gap-2">
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleSignOutAll()}
-              className="rounded-full bg-red-500/80 px-4 py-2 text-xs font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
+              className="ds-btn ds-btn-danger-solid ds-btn-sm"
             >
               {busy ? 'Signing out everywhere…' : 'Confirm sign out everywhere'}
             </button>
@@ -163,7 +163,7 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
               type="button"
               disabled={busy}
               onClick={() => setMode('idle')}
-              className="rounded-full border border-white/15 px-4 py-2 text-xs text-white/75 transition hover:bg-white/5 disabled:opacity-50"
+              className="ds-btn ds-btn-secondary ds-btn-sm"
             >
               Cancel
             </button>
@@ -174,14 +174,14 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
       {mode === 'confirm-delete' && (
         <form
           onSubmit={(e) => void handleDeleteAccount(e)}
-          className="mt-4 rounded-2xl border border-red-400/25 bg-red-500/[0.06] p-4"
+          className="ds-callout-danger mt-4 p-4"
         >
-          <p className="text-sm text-white/85">
+          <p className="text-sm leading-relaxed text-primary">
             This permanently deletes your Sentinel account, unlinks every paired PC, and removes all
             devices, remote sessions, and shared clipboard data stored on the server. Type{' '}
-            <span className="font-mono font-semibold text-red-300">DELETE</span> to confirm.
+            <span className="font-mono font-semibold text-status-danger-ink">DELETE</span> to confirm.
           </p>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div className="mt-3.5 flex flex-wrap items-center gap-2">
             <input
               type="text"
               value={confirmText}
@@ -189,12 +189,12 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
               onChange={(e) => setConfirmText(e.target.value)}
               placeholder="Type DELETE"
               aria-label="Type DELETE to confirm account deletion"
-              className="w-40 rounded-lg border border-white/15 bg-black/40 px-3 py-2 font-mono text-xs text-white outline-none focus:border-red-400/60"
+              className="ds-input w-40 px-3 py-1.5 font-mono text-xs focus:border-status-danger"
             />
             <button
               type="submit"
               disabled={busy || confirmText !== 'DELETE'}
-              className="rounded-full bg-red-500/80 px-4 py-2 text-xs font-semibold text-white transition hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-40"
+              className="ds-btn ds-btn-danger-solid ds-btn-sm"
             >
               {busy ? 'Deleting account…' : 'Permanently delete account'}
             </button>
@@ -205,7 +205,7 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
                 setConfirmText('')
                 setMode('idle')
               }}
-              className="rounded-full border border-white/15 px-4 py-2 text-xs text-white/75 transition hover:bg-white/5 disabled:opacity-50"
+              className="ds-btn ds-btn-secondary ds-btn-sm"
             >
               Cancel
             </button>
@@ -213,7 +213,7 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
         </form>
       )}
 
-      {error && <p className="mt-3 text-xs text-red-300">{error}</p>}
+      {error && <p className="mt-3 text-xs text-status-danger-ink">{error}</p>}
     </div>
   )
 }

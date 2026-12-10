@@ -7,18 +7,22 @@ import { clerkEnabled } from '@/lib/auth'
 
 const features = [
   {
+    tag: '01 · OS-NATIVE',
     title: 'It lives on your machine',
     body: 'Not a browser tab you paste your problem into. Sentinel runs on the PC itself — so it can see this file, this system, this screen, and actually do something about it.',
   },
   {
+    tag: '02 · PERMISSION DIAL',
     title: 'You hold the dial',
     body: 'An AI with access to your PC is frightening. An AI with exactly the access you gave it is not. Grant nothing, one folder, opening apps, or acting on its own while you are out — you set it, and it can never quietly widen it.',
   },
   {
+    tag: '03 · LOCAL MEMORY',
     title: 'It remembers you',
-    body: 'What you told it stays on your machine, not in someone else\'s database. Sentinel keeps a local memory of your habits and preferences, and gets more useful the more you use it.',
+    body: "What you told it stays on your machine, not in someone else's database. Sentinel keeps a local memory of your habits and preferences, and gets more useful the more you use it.",
   },
   {
+    tag: '04 · VOICE ACTION',
     title: 'Talk, and it acts',
     body: 'Say what you need — open an app, clean up temp files, check what is eating your RAM — and it does it, out loud, in a real human voice, in any language.',
   },
@@ -72,10 +76,10 @@ const vision: { title: string; body: string; stage: Stage }[] = [
   },
 ]
 
-const stageStyle: Record<Stage, string> = {
-  Live: 'border-green-400/30 bg-green-500/10 text-green-300',
-  Building: 'border-accent/30 bg-accent/10 text-accent',
-  Planned: 'border-white/15 bg-white/5 text-white/50',
+const stageStyle: Record<Stage, { badge: string; dot: string }> = {
+  Live: { badge: 'ds-badge-success', dot: 'bg-status-success' },
+  Building: { badge: 'ds-badge-accent', dot: 'bg-accent' },
+  Planned: { badge: 'ds-badge-neutral', dot: 'bg-line-strong' },
 }
 
 export default async function Home() {
@@ -87,78 +91,82 @@ export default async function Home() {
   const Cta = () =>
     signedIn ? (
       <div className="flex flex-col items-center gap-3">
-        <Link
-          href="/dashboard"
-          className="rounded-full bg-accent px-7 py-3 text-sm font-semibold text-black transition hover:bg-accent-glow"
-        >
+        <Link href="/dashboard" className="ds-btn ds-btn-primary ds-btn-lg">
           Open your dashboard
         </Link>
-        <Link href="/dashboard/download" className="text-xs text-white/45 transition hover:text-white">
+        <Link
+          href="/dashboard/download"
+          className="text-xs font-medium text-secondary transition hover:text-primary"
+        >
           or download the desktop app
         </Link>
       </div>
     ) : (
       <div className="flex flex-col items-center gap-3">
         <div className="flex flex-wrap items-center justify-center gap-3">
-          <Link
-            href="/signup"
-            className="rounded-full bg-accent px-7 py-3 text-sm font-semibold text-black transition hover:bg-accent-glow"
-          >
+          <Link href="/signup" className="ds-btn ds-btn-primary ds-btn-lg">
             Get started free
           </Link>
-          <Link
-            href="/login"
-            className="rounded-full border border-white/15 px-7 py-3 text-sm font-semibold text-white transition hover:bg-white/5"
-          >
+          <Link href="/login" className="ds-btn ds-btn-secondary ds-btn-lg">
             Sign in
           </Link>
         </div>
-        <div className="text-xs text-white/35">Free to start. No credit card.</div>
+        <div className="font-mono text-xs text-muted">Free to start · No credit card</div>
       </div>
     )
 
   return (
-    <div className="bg-ambient">
+    <div className="bg-ambient min-h-screen">
       <SiteHeader />
 
       {/* Hero */}
-      <section className="relative mx-auto flex max-w-4xl flex-col items-center px-6 pb-24 pt-40 text-center">
-        <div className="mb-8">
-          <SentinelMark size={96} />
-        </div>
-
-        {name && (
-          <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-accent/20 bg-accent/5 px-4 py-1.5 text-xs uppercase tracking-[0.25em] text-accent">
-            Welcome back, {name}
+      <section className="relative overflow-hidden border-b border-line-subtle">
+        <div className="ds-grid-backdrop pointer-events-none absolute inset-0 opacity-60 [mask-image:radial-gradient(ellipse_at_center,black_30%,transparent_75%)]" />
+        <div className="relative mx-auto flex max-w-4xl flex-col items-center px-6 pb-24 pt-36 text-center md:pt-40">
+          <div className="mb-7 rounded-full border border-line bg-bg-panel p-4 shadow-ds-card">
+            <SentinelMark size={84} />
           </div>
-        )}
 
-        <h1 className="max-w-3xl text-5xl font-bold leading-tight text-white md:text-6xl">
-          The AI that actually <span className="text-accent text-glow">lives on your PC.</span>
-        </h1>
-        <p className="mt-6 max-w-2xl text-lg text-white/60">
-          Most AI lives in a browser tab, waiting for you to paste your problem in. Sentinel lives
-          on the machine — it watches, it acts, and it only ever has the access you give it.
-        </p>
+          {name ? (
+            <div className="ds-badge ds-badge-accent mb-5 uppercase tracking-[0.16em]">
+              Welcome back, {name}
+            </div>
+          ) : (
+            <div className="ds-badge ds-badge-neutral mb-5 font-mono uppercase tracking-[0.14em]">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
+              OS-level Desktop Co-Pilot
+            </div>
+          )}
 
-        <div className="mt-10">
-          <Cta />
+          <h1 className="max-w-3xl font-display text-4xl font-semibold leading-[1.08] tracking-[-0.03em] text-primary sm:text-5xl md:text-6xl">
+            The AI that actually <span className="text-accent">lives on your PC.</span>
+          </h1>
+          <p className="mt-6 max-w-2xl text-base leading-relaxed text-secondary md:text-lg">
+            Most AI lives in a browser tab, waiting for you to paste your problem in. Sentinel lives
+            on the machine — it watches, it acts, and it only ever has the access you give it.
+          </p>
+
+          <div className="mt-10">
+            <Cta />
+          </div>
+
+          <div className="mt-8 font-mono text-xs text-muted">
+            On-device speech recognition · You set the access dial
+          </div>
         </div>
-
-        <div className="mt-8 text-xs text-white/35">On-device speech recognition • You set the access dial</div>
       </section>
 
       {/* The argument — access on a dial */}
-      <section className="border-y border-white/5 bg-white/[0.02] py-20">
+      <section className="border-b border-line-subtle bg-bg-soft py-20">
         <div className="mx-auto max-w-3xl px-6 text-center">
-          <div className="text-xs uppercase tracking-[0.3em] text-accent">The question nobody is answering</div>
-          <h2 className="mt-4 text-2xl font-bold leading-snug text-white md:text-4xl">
+          <div className="ds-eyebrow">The question nobody is answering</div>
+          <h2 className="mt-4 font-display text-2xl font-semibold leading-snug tracking-[-0.022em] text-primary md:text-4xl">
             When an AI can act on your machine, how much should it be allowed to do?
           </h2>
-          <p className="mx-auto mt-6 max-w-2xl text-white/60">
+          <p className="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-secondary">
             Agents are getting powerful enough to delete files, spend money, and run commands —
             and most of them ship with either everything or nothing. Sentinel starts from
-            <span className="text-white"> a dial, not a switch:</span> nothing, one folder, opening
+            <span className="font-medium text-primary"> a dial, not a switch:</span> nothing, one folder, opening
             apps, or acting on its own while you are out. You set it, and it can never quietly widen it.
           </p>
         </div>
@@ -166,43 +174,58 @@ export default async function Home() {
 
       {/* Features */}
       <section id="features" className="mx-auto max-w-6xl px-6 py-20">
-        <div className="mb-14 text-center">
-          <div className="text-xs uppercase tracking-[0.3em] text-accent">Why Sentinel is different</div>
-          <h2 className="mt-3 text-3xl font-bold text-white md:text-4xl">Not another chat window</h2>
+        <div className="mb-12 text-center">
+          <div className="ds-eyebrow">Why Sentinel is different</div>
+          <h2 className="mt-3 font-display text-3xl font-semibold tracking-[-0.022em] text-primary md:text-4xl">
+            Not another chat window
+          </h2>
         </div>
         <div className="grid gap-5 md:grid-cols-2">
           {features.map((f) => (
-            <div key={f.title} className="glass rounded-3xl p-6 transition hover:border-accent/30">
-              <h3 className="text-lg font-semibold text-white">{f.title}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-white/55">{f.body}</p>
+            <div key={f.title} className="ds-card ds-card-interactive p-6">
+              <div className="ds-label mb-2.5 text-accent">{f.tag}</div>
+              <h3 className="font-display text-lg font-semibold tracking-[-0.012em] text-primary">
+                {f.title}
+              </h3>
+              <p className="mt-2.5 text-sm leading-relaxed text-secondary">{f.body}</p>
             </div>
           ))}
         </div>
       </section>
 
       {/* How it works */}
-      <section id="how" className="mx-auto max-w-6xl px-6 py-20">
-        <div className="mb-14 text-center">
-          <div className="text-xs uppercase tracking-[0.3em] text-accent">How it works</div>
-          <h2 className="mt-3 text-3xl font-bold text-white md:text-4xl">Four steps to make it yours</h2>
-        </div>
-        <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-4">
-          {steps.map((s) => (
-            <div key={s.n} className="glass rounded-3xl p-6">
-              <div className="font-mono text-2xl text-accent">{s.n}</div>
-              <h3 className="mt-3 text-base font-semibold text-white">{s.title}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-white/55">{s.body}</p>
-            </div>
-          ))}
+      <section id="how" className="border-y border-line-subtle bg-bg-soft py-20">
+        <div className="mx-auto max-w-6xl px-6">
+          <div className="mb-12 text-center">
+            <div className="ds-eyebrow">How it works</div>
+            <h2 className="mt-3 font-display text-3xl font-semibold tracking-[-0.022em] text-primary md:text-4xl">
+              Four steps to make it yours
+            </h2>
+          </div>
+          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-4">
+            {steps.map((s) => (
+              <div key={s.n} className="ds-card p-6">
+                <div className="inline-flex h-8 items-center rounded-ds-md border border-line-accent bg-accent-soft px-2.5 font-mono text-xs font-semibold text-accent">
+                  {s.n}
+                </div>
+                <h3 className="mt-4 font-display text-base font-semibold tracking-[-0.01em] text-primary">
+                  {s.title}
+                </h3>
+                <p className="mt-2 text-sm leading-relaxed text-secondary">{s.body}</p>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
 
       {/* Vision / roadmap */}
       <section id="vision" className="mx-auto max-w-6xl px-6 py-20">
         <div className="mb-4 text-center">
-          <div className="text-xs uppercase tracking-[0.3em] text-accent">Where it is going</div>
-          <h2 className="mt-3 text-3xl font-bold text-white md:text-4xl">From your key to your co-pilot</h2>
-          <p className="mx-auto mt-4 max-w-2xl text-white/55">
+          <div className="ds-eyebrow">Where it is going</div>
+          <h2 className="mt-3 font-display text-3xl font-semibold tracking-[-0.022em] text-primary md:text-4xl">
+            From your key to your co-pilot
+          </h2>
+          <p className="mx-auto mt-4 max-w-2xl text-sm leading-relaxed text-secondary md:text-base">
             It starts as the assistant that knows it is you. It becomes the one that runs your
             machine, learns you, and reaches you anywhere — always behind the access dial you set.
             Built in public, so here is exactly where each piece stands. No hype.
@@ -210,36 +233,44 @@ export default async function Home() {
         </div>
 
         <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {vision.map((v) => (
-            <div key={v.title} className="glass flex flex-col rounded-3xl p-5 transition hover:border-accent/30">
-              <span
-                className={`mb-3 inline-flex w-fit items-center rounded-full border px-2.5 py-0.5 text-[0.65rem] font-semibold uppercase tracking-[0.15em] ${stageStyle[v.stage]}`}
-              >
-                {v.stage}
-              </span>
-              <h3 className="text-base font-semibold text-white">{v.title}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-white/55">{v.body}</p>
-            </div>
-          ))}
+          {vision.map((v) => {
+            const st = stageStyle[v.stage]
+            return (
+              <div key={v.title} className="ds-card ds-card-interactive flex flex-col p-5">
+                <span className={`ds-badge ${st.badge} mb-3.5 w-fit font-mono uppercase tracking-[0.12em]`}>
+                  <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} aria-hidden="true" />
+                  {v.stage}
+                </span>
+                <h3 className="font-display text-base font-semibold tracking-[-0.01em] text-primary">
+                  {v.title}
+                </h3>
+                <p className="mt-2 text-sm leading-relaxed text-secondary">{v.body}</p>
+              </div>
+            )
+          })}
         </div>
 
-        <p className="mx-auto mt-8 max-w-2xl text-center text-xs text-white/35">
+        <p className="mx-auto mt-8 max-w-2xl text-center text-xs leading-relaxed text-muted">
           One thing we will not do: silently capture your screen or your life. Sentinel only acts
           on what you ask or what you have explicitly allowed, and nothing leaves your machine unless you choose to sync it.
         </p>
       </section>
 
       {/* Closing */}
-      <section className="mx-auto max-w-6xl px-6 py-20">
-        <div className="glass-strong relative overflow-hidden rounded-[36px] p-10 text-center md:p-16">
+      <section className="mx-auto max-w-6xl px-6 pb-24 pt-4">
+        <div className="ds-shell relative overflow-hidden p-10 text-center md:p-14">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-accent to-transparent"
+          />
           <div className="relative">
             <div className="mb-6 flex justify-center">
               <SentinelMark size={56} />
             </div>
-            <h2 className="text-3xl font-bold text-white md:text-4xl">
+            <h2 className="font-display text-3xl font-semibold tracking-[-0.022em] text-primary md:text-4xl">
               {signedIn ? 'Your machine is waiting.' : 'Make your computer yours.'}
             </h2>
-            <p className="mx-auto mt-4 max-w-xl text-white/60">
+            <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-secondary md:text-base">
               {signedIn
                 ? 'Install Sentinel on this computer, link it to your account, and start talking.'
                 : 'Create a free account, install Sentinel, and speak. That is the whole setup.'}

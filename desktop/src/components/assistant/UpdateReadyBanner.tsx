@@ -84,34 +84,34 @@ export default function UpdateReadyBanner() {
         aria-labelledby="senti-update-ready-title"
         aria-describedby="senti-update-ready-desc"
         data-testid="update-ready-banner"
-        className="rounded-2xl border border-emerald-400/40 bg-[#0a1017]/95 p-4 text-white shadow-2xl backdrop-blur-md"
+        className="ds-shell border-status-success/40 p-4 text-primary backdrop-blur-md"
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-[0.65rem] font-semibold uppercase tracking-[0.22em] text-emerald-300">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          <span className="ds-badge ds-badge-success font-mono uppercase tracking-[0.14em]">
+            <span className="h-1.5 w-1.5 rounded-full bg-status-success" />
             Update ready
           </span>
-          <span className="font-mono text-[0.7rem] text-white/60">
+          <span className="font-mono text-xs text-secondary">
             v{snapshot.currentVersion} → v{stagedVersion}
           </span>
         </div>
 
-        <h3 id="senti-update-ready-title" className="mt-1.5 text-sm font-semibold text-white">
+        <h3 id="senti-update-ready-title" className="mt-2.5 font-display text-sm font-semibold text-primary">
           Sentinel v{stagedVersion} is ready to install
         </h3>
 
-        <p id="senti-update-ready-desc" className="mt-1 text-xs text-white/75">
+        <p id="senti-update-ready-desc" className="mt-1 text-xs leading-relaxed text-secondary">
           Downloaded and verified in the background. Restarting installs it and reopens Sentinel by itself, with no
           setup steps — or defer until later.
         </p>
 
-        <div className="mt-3.5 flex items-center justify-end gap-2">
+        <div className="mt-4 flex items-center justify-end gap-2">
           <button
             ref={laterRef}
             type="button"
             onClick={() => void deferUpdate()}
             data-testid="update-banner-later"
-            className="rounded-full border border-white/20 bg-white/5 px-3.5 py-1.5 text-xs font-medium text-white/85 transition hover:bg-white/15"
+            className="ds-btn ds-btn-secondary ds-btn-sm"
           >
             Later
           </button>
@@ -119,7 +119,7 @@ export default function UpdateReadyBanner() {
             type="button"
             onClick={() => void applyUpdate(stagedVersion)}
             data-testid="update-banner-restart"
-            className="rounded-full bg-accent px-4 py-1.5 text-xs font-semibold text-black transition hover:brightness-110"
+            className="ds-btn ds-btn-primary ds-btn-sm"
           >
             Restart &amp; update
           </button>

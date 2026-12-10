@@ -11,14 +11,14 @@ export default function DashboardLoading() {
       <div className="sentinel-pulse">
         <SentinelMark size={56} />
       </div>
-      <div className="text-xs uppercase tracking-[0.3em] text-secondary">Loading</div>
+      <div className="ds-eyebrow">Loading</div>
 
       {/* Skeleton rows, so the layout doesn't jump when the data lands. */}
       <div className="mt-4 grid w-full max-w-3xl gap-3 px-6">
         {[0, 1, 2].map((i) => (
           <div
             key={i}
-            className="sentinel-shimmer h-16 rounded-2xl border border-white/5 bg-white/[0.03]"
+            className="sentinel-shimmer h-16 rounded-ds-lg border border-line-subtle bg-bg-panel"
           />
         ))}
       </div>

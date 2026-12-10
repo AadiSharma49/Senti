@@ -33,9 +33,9 @@ function isLive(d: DeviceLive): boolean {
 
 const dot: Record<string, string> = {
   working: 'bg-accent',
-  online: 'bg-green-400',
-  idle: 'bg-green-400',
-  offline: 'bg-white/25',
+  online: 'bg-status-success',
+  idle: 'bg-status-success',
+  offline: 'bg-line-strong',
 }
 
 /**
@@ -121,7 +121,7 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
   if (devices.length === 0) {
     return (
       <Card>
-        <div className="py-6 text-center text-sm text-white/55">
+        <div className="py-6 text-center text-sm text-secondary">
           No devices yet. Install Sentinel and link it — then it will show up here, live.
         </div>
       </Card>
@@ -140,37 +140,43 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
             )}
             <div className="relative flex items-start justify-between gap-4">
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className={`h-2.5 w-2.5 rounded-full ${dot[state] ?? 'bg-white/25'} ${state === 'working' ? 'animate-pulse' : ''}`} />
-                  <span className="truncate font-semibold text-white">{d.name}</span>
-                  <span className="text-xs text-white/35">{d.os}</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot[state] ?? 'bg-line-strong'} ${
+                      state === 'working' ? 'animate-pulse' : ''
+                    }`}
+                  />
+                  <span className="truncate font-semibold text-primary">{d.name}</span>
+                  <span className="font-mono text-xs text-muted">{d.os}</span>
                 </div>
 
-                <div className="mt-3 text-sm text-white/80">
+                <div className="mt-3 text-sm text-primary">
                   {live ? (
                     <>
-                      <span className="text-xs uppercase tracking-[0.2em] text-accent">
+                      <span className="ds-eyebrow">
                         {state === 'working' ? 'Working' : 'Ready'}
                       </span>
-                      <div className="mt-1 line-clamp-2 text-white/85">{d.activity || 'Idle — waiting for you.'}</div>
+                      <div className="mt-1 line-clamp-2 text-primary">
+                        {d.activity || 'Idle — waiting for you.'}
+                      </div>
                     </>
                   ) : (
-                    <span className="text-white/45">Offline — last seen {ago(d.lastSeen)}.</span>
+                    <span className="text-secondary">Offline — last seen {ago(d.lastSeen)}.</span>
                   )}
                 </div>
 
-                {d.vitals && live && <div className="mt-2 text-xs text-white/45">{d.vitals}</div>}
+                {d.vitals && live && <div className="mt-2 font-mono text-xs text-muted">{d.vitals}</div>}
               </div>
 
-              <div className="shrink-0 text-right text-xs text-white/35">
+              <div className="shrink-0 text-right font-mono text-xs text-muted">
                 {live ? `updated ${ago(d.reportedAt || d.lastSeen)}` : ''}
               </div>
             </div>
 
             {/* Live screen — watch this PC from here. */}
-            <div className="relative mt-4 border-t border-white/5 pt-4">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs uppercase tracking-[0.2em] text-white/45">Live screen</span>
+            <div className="relative mt-5 border-t border-line-subtle pt-4">
+              <div className="mb-3 flex items-center justify-between">
+                <span className="ds-label">Live screen</span>
                 <button
                   onClick={() =>
                     send(
@@ -181,12 +187,12 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
                     )
                   }
                   disabled={!live}
-                  className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  className={`ds-btn ds-btn-sm ${
                     !live
-                      ? 'cursor-not-allowed border-white/5 text-white/25'
+                      ? 'ds-btn-secondary'
                       : screens[d.id]?.sharing
-                      ? 'border-red-400/40 bg-red-500/10 text-red-300 hover:bg-red-500/20'
-                      : 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/20'
+                      ? 'ds-btn-danger'
+                      : 'ds-btn-accent'
                   }`}
                 >
                   {screens[d.id]?.sharing ? 'Stop' : 'Share screen'}
@@ -196,20 +202,20 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
                 <img
                   src={screens[d.id].frame as string}
                   alt="Live screen"
-                  className="w-full rounded-lg border border-white/10"
+                  className="w-full rounded-ds-md border border-line"
                 />
               ) : (
-                <div className="flex aspect-video w-full items-center justify-center rounded-lg border border-dashed border-white/10 text-xs text-white/30">
+                <div className="ds-well flex aspect-video w-full items-center justify-center border-dashed text-xs text-muted">
                   {live ? 'Tap “Share screen” to see this PC live.' : 'PC offline.'}
                 </div>
               )}
-              {sent[d.id] && <div className="mt-2 text-xs text-accent">{sent[d.id]}</div>}
+              {sent[d.id] && <div className="mt-2.5 font-mono text-xs text-accent">{sent[d.id]}</div>}
             </div>
           </Card>
         )
       })}
 
-      <p className="text-center text-xs text-white/35">
+      <p className="mt-2 text-center text-xs leading-relaxed text-muted">
         Updates on its own. To actually control a machine — mouse, keyboard, cleanup, power —
         open Sentinel on any of your devices and use My devices there.
       </p>

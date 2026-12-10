@@ -1,5 +1,6 @@
 import { geminiGenerate, geminiEnabled } from './gemini'
 import type { ChatMsg } from './gemini'
+import { LLM_BUDGET_MS, LLM_CALL_TIMEOUT_MS, callSignal, deadlineIn } from './deadline'
 
 export type { ChatMsg } from './gemini'
 
@@ -83,6 +84,11 @@ export interface ChatOpts {
   search?: boolean
   /** OpenAI-style tool definitions, so the model can decide to ACT. */
   tools?: unknown[]
+  /**
+   * When every model call made for this request must have finished (epoch ms).
+   * Shared across retries and fallbacks; defaults to LLM_BUDGET_MS from now.
+   */
+  deadline?: number
 }
 
 /** What the model wants Sentinel to do on the machine. */
@@ -104,8 +110,9 @@ type CallOutcome =
    * 'model-gone'— retired model; a different one will work.
    * 'busy'      — rate limited or a server-side blip; ANOTHER MODEL MAY WORK.
    * 'error'     — bad key, malformed request; trying again is pointless.
+   * 'out-of-time' — the request's budget is spent; nothing more is tried.
    */
-  | { ok: false; reason: 'model-gone' | 'empty' | 'busy' | 'error' }
+  | { ok: false; reason: 'model-gone' | 'empty' | 'busy' | 'error' | 'out-of-time' }
 
 /**
  * Remove a reasoning model's private thinking from what gets SPOKEN.
@@ -133,9 +140,14 @@ async function callModel(p: Provider, model: string, opts: ChatOpts): Promise<Ca
     { role: 'system', content: opts.system },
     ...opts.messages.map((m) => ({ role: m.role, content: m.content })),
   ]
+  // A provider that accepts the connection and then stalls must not be waited
+  // on forever: each call has its own cap, inside the request's shared budget.
+  const signal = callSignal(opts.deadline, LLM_CALL_TIMEOUT_MS)
+  if (!signal) return { ok: false, reason: 'out-of-time' }
   try {
     const res = await fetch(`${p.baseUrl}/chat/completions`, {
       method: 'POST',
+      signal,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p.key}` },
       body: JSON.stringify({
         model,
@@ -179,8 +191,10 @@ async function callModel(p: Provider, model: string, opts: ChatOpts): Promise<Ca
     if (!text && !toolCall) return { ok: false, reason: 'empty' }
     return { ok: true, result: { text: text || null, toolCall } }
   } catch {
-    // A thrown fetch is a network blip, not a bad request — worth another
-    // model rather than an immediate apology to the user.
+    // A thrown fetch is a network blip or a call that ran out its clock, not a
+    // bad request — worth another model (while there is time for one) rather
+    // than an immediate apology to the user.
+    if (signal.aborted) console.error(`[sentinel] model "${model}" did not answer in time — falling back`)
     return { ok: false, reason: 'busy' }
   }
 }
@@ -208,8 +222,9 @@ async function openAICompatChat(p: Provider, opts: ChatOpts): Promise<ChatResult
     if (r.ok) return r.result
     // Keep walking the chain while another model might succeed. Only a genuine
     // client error (bad key, malformed request) is worth stopping for, since
-    // every model would reject that one identically.
-    if (r.reason === 'error') return null
+    // every model would reject that one identically. And once the budget is
+    // spent, a slow answer is no better than none: stop and say so.
+    if (r.reason === 'error' || r.reason === 'out-of-time') return null
   }
   return null
 }
@@ -218,7 +233,10 @@ async function openAICompatChat(p: Provider, opts: ChatOpts): Promise<ChatResult
  * Full result from the active brain: what to say, and optionally what to DO.
  * Only OpenAI-compatible providers support tools; Gemini falls back to text.
  */
-export async function llmChatRich(opts: ChatOpts): Promise<ChatResult | null> {
+export async function llmChatRich(input: ChatOpts): Promise<ChatResult | null> {
+  // One budget for the whole chain, so an unreachable provider costs the
+  // caller seconds — not a timeout per model, per retry.
+  const opts: ChatOpts = { ...input, deadline: input.deadline ?? deadlineIn(LLM_BUDGET_MS) }
   if (provider) {
     const out = await openAICompatChat(provider, opts)
     if (out) return out

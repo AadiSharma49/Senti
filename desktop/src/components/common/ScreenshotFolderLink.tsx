@@ -14,20 +14,20 @@ function ScreenshotFolderLink() {
   }
 
   return (
-    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/5 pt-3 text-xs">
-      <span className="text-white/45">
-        Screenshots you ask for are saved to <span className="text-white/70">{SCREENSHOTS_FOLDER_LABEL}</span>.
+    <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-3.5 text-xs">
+      <span className="text-muted">
+        Screenshots you ask for are saved to <span className="font-mono text-secondary">{SCREENSHOTS_FOLDER_LABEL}</span>.
       </span>
       <button
         type="button"
         onClick={() => void open()}
         data-testid="open-screenshots-folder"
-        className="shrink-0 rounded-full border border-white/15 px-3 py-1 text-xs text-white/80 hover:border-accent/40 hover:bg-accent/10"
+        className="ds-btn ds-btn-secondary ds-btn-sm shrink-0"
       >
         Open screenshots folder
       </button>
       {failed && (
-        <div role="alert" data-testid="open-screenshots-folder-error" className="w-full text-amber-300">
+        <div role="alert" data-testid="open-screenshots-folder-error" className="w-full text-status-warning-ink">
           Couldn&apos;t open the folder just now. It&apos;s at {SCREENSHOTS_FOLDER_LABEL}.
         </div>
       )}

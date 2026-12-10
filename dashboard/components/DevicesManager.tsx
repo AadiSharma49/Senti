@@ -11,9 +11,11 @@ interface Device {
   lastSeen: string
 }
 
-const toneClass: Record<string, string> = {
-  online: 'bg-green-400/15 text-green-300',
-  offline: 'bg-white/10 text-white/40',
+const toneClass: Record<string, { badge: string; dot: string }> = {
+  online: { badge: 'ds-badge-success', dot: 'bg-status-success' },
+  idle: { badge: 'ds-badge-success', dot: 'bg-status-success' },
+  working: { badge: 'ds-badge-accent', dot: 'bg-accent' },
+  offline: { badge: 'ds-badge-neutral', dot: 'bg-line-strong' },
 }
 
 export default function DevicesManager() {
@@ -100,33 +102,34 @@ export default function DevicesManager() {
 
   return (
     <div className="grid gap-4">
-      <div className="flex items-center justify-between">
-        <div role="status" className="text-sm text-white/50">
+      <div className="flex items-center justify-between gap-4">
+        <div role="status" className="font-mono text-xs uppercase tracking-[0.12em] text-muted">
           {loading ? 'Loading…' : `${devices.length} device${devices.length === 1 ? '' : 's'}`}
         </div>
         <button
           onClick={linkDevice}
           disabled={creating}
-          className="rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-black transition hover:bg-accent-glow disabled:opacity-60"
+          className="ds-btn ds-btn-primary"
         >
           {creating ? 'Creating…' : 'Link a device'}
         </button>
       </div>
 
       {token && (
-        <div className="rounded-2xl border border-accent/30 bg-accent/10 p-4">
-          <div className="text-sm font-semibold text-white">Pairing token</div>
-          <p className="mt-1 text-xs text-white/60">
+        <div className="ds-callout-accent p-5">
+          <div className="ds-eyebrow mb-1">One-time key</div>
+          <div className="text-sm font-semibold text-primary">Pairing token</div>
+          <p className="mt-1 text-xs leading-relaxed text-secondary">
             In Sentinel on your computer, open Settings → Link to account, and paste this token.
             It won&apos;t be shown again.
           </p>
-          <div className="mt-3 flex items-center gap-2">
-            <code className="flex-1 overflow-x-auto rounded-lg bg-black/40 px-3 py-2 text-xs text-accent">
+          <div className="mt-3.5 flex items-center gap-2.5">
+            <code className="ds-well flex-1 overflow-x-auto px-3.5 py-2.5 font-mono text-xs text-accent">
               {token}
             </code>
             <button
               onClick={() => navigator.clipboard?.writeText(token)}
-              className="rounded-lg border border-white/15 px-3 py-2 text-xs text-white/80 transition hover:bg-white/5"
+              className="ds-btn ds-btn-secondary ds-btn-sm shrink-0"
             >
               Copy
             </button>
@@ -135,7 +138,7 @@ export default function DevicesManager() {
       )}
 
       {devices.length === 0 && !loading && (
-        <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-center text-sm text-white/45">
+        <div className="ds-card border-dashed p-8 text-center text-sm text-secondary">
           No devices yet. Click “Link a device”, then paste the token into Sentinel on your computer.
         </div>
       )}
@@ -143,19 +146,23 @@ export default function DevicesManager() {
       {devices.map((d) => {
         const confirming = confirmingId === d.id
         const confirmPanelId = `remove-device-${d.id}`
+        const tone = d.linked ? (toneClass[d.status] ?? toneClass.offline) : toneClass.offline
         return (
-          <div key={d.id} className="glass rounded-3xl p-5">
+          <div key={d.id} className="ds-card p-5">
             <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
               <div className="flex items-center gap-4">
-                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-accent/10 text-white/70">▢</div>
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-ds-md border border-line-accent bg-accent-soft font-mono text-base text-accent">
+                  ▢
+                </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-white">{d.name}</span>
-                    <span className={`rounded-full px-2 py-0.5 text-xs ${toneClass[d.status] ?? toneClass.offline}`}>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="font-semibold text-primary">{d.name}</span>
+                    <span className={`ds-badge ${tone.badge}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${tone.dot}`} aria-hidden="true" />
                       {d.linked ? d.status : 'not linked'}
                     </span>
                   </div>
-                  <div className="mt-1 text-xs text-white/45">
+                  <div className="mt-1 text-xs text-muted">
                     {d.os} · last seen {new Date(d.lastSeen).toLocaleString()}
                   </div>
                 </div>
@@ -172,7 +179,7 @@ export default function DevicesManager() {
                     setRemoveError(null)
                     setConfirmingId(confirming ? null : d.id)
                   }}
-                  className="rounded-full border border-red-400/30 px-4 py-2 text-xs text-red-300 transition hover:bg-red-500/10 disabled:opacity-50"
+                  className="ds-btn ds-btn-danger ds-btn-sm"
                 >
                   Remove
                 </button>
@@ -187,20 +194,20 @@ export default function DevicesManager() {
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') cancelRemove()
                 }}
-                className="mt-4 rounded-2xl border border-red-400/25 bg-red-500/[0.06] p-4"
+                className="ds-callout-danger mt-4 p-4"
               >
-                <p className="break-words text-sm text-white/85">
-                  Remove <span className="font-semibold text-white">{d.name}</span>?{' '}
+                <p className="break-words text-sm leading-relaxed text-primary">
+                  Remove <span className="font-semibold text-primary">{d.name}</span>?{' '}
                   {d.linked
                     ? 'This permanently unlinks it from your account: its device token stops working and any live remote session with it ends. To use it again, you’ll need to link it with a new pairing token.'
                     : 'It hasn’t been linked yet, so this permanently cancels its pairing token. You’ll need to create a new one to link that computer.'}
                 </p>
-                <div className="mt-3 flex flex-wrap gap-2">
+                <div className="mt-3.5 flex flex-wrap gap-2">
                   <button
                     type="button"
                     disabled={removing}
                     onClick={() => void unlink(d)}
-                    className="rounded-full bg-red-500/80 px-4 py-2 text-xs font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
+                    className="ds-btn ds-btn-danger-solid ds-btn-sm"
                   >
                     {removing ? 'Removing…' : 'Remove device'}
                   </button>
@@ -209,13 +216,13 @@ export default function DevicesManager() {
                     type="button"
                     disabled={removing}
                     onClick={cancelRemove}
-                    className="rounded-full border border-white/15 px-4 py-2 text-xs text-white/75 transition hover:bg-white/5 disabled:opacity-50"
+                    className="ds-btn ds-btn-secondary ds-btn-sm"
                   >
                     Cancel
                   </button>
                 </div>
                 {removeError && (
-                  <p role="alert" className="mt-3 break-words text-xs text-red-300">
+                  <p role="alert" className="mt-3 break-words text-xs text-status-danger-ink">
                     {removeError}
                   </p>
                 )}

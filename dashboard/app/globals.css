@@ -4,70 +4,344 @@
 
 :root {
   color-scheme: dark;
+
+  /* Surfaces — Warm Carbon / Obsidian */
+  --ds-bg-canvas: #0C0C0E;
+  --ds-bg-inset: #08080A;
+  --ds-bg-subtle: #121216;
+  --ds-bg-card: #16161C;
+  --ds-bg-elevated: #1E1E26;
+  --ds-bg-overlay: rgba(12, 12, 14, 0.86);
+
+  /* Hairline Borders */
+  --ds-border-subtle: #23232C;
+  --ds-border-default: #2E2E3A;
+  --ds-border-strong: #424152;
+  --ds-border-accent: rgba(240, 164, 41, 0.42);
+
+  /* Typography Ink — WCAG AA/AAA verified */
+  --ds-text-primary: #F5F3EE;
+  --ds-text-secondary: #BCB8B0;
+  --ds-text-muted: #948F86;
+  --ds-text-on-accent: #0C0C0E;
+
+  /* Brand Accent — Burnished Amber / Instrument Gold */
+  --ds-accent: #F0A429;
+  --ds-accent-hover: #F7BC52;
+  --ds-accent-active: #D98E1A;
+  --ds-accent-soft: rgba(240, 164, 41, 0.12);
+  --ds-accent-muted: rgba(240, 164, 41, 0.22);
+
+  /* Semantic Status */
+  --ds-success: #34D399;
+  --ds-success-ink: #6EE7B7;
+  --ds-success-bg: rgba(52, 211, 153, 0.12);
+  --ds-success-border: rgba(52, 211, 153, 0.34);
+
+  --ds-warning: #FB923C;
+  --ds-warning-ink: #FDBA74;
+  --ds-warning-bg: rgba(251, 146, 60, 0.12);
+  --ds-warning-border: rgba(251, 146, 60, 0.36);
+
+  --ds-danger: #F87171;
+  --ds-danger-ink: #FCA5A5;
+  --ds-danger-bg: rgba(248, 113, 113, 0.12);
+  --ds-danger-border: rgba(248, 113, 113, 0.36);
+  --ds-danger-solid: #B91C1C;
+  --ds-danger-solid-hover: #DC2626;
+
+  /* 4-Tier Radius System */
+  --ds-radius-shell: 20px;
+  --ds-radius-card: 14px;
+  --ds-radius-control: 10px;
+  --ds-radius-pill: 9999px;
+
+  /* Font Stacks */
+  --ds-font-sans: 'Segoe UI Variable Text', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --ds-font-display: 'Segoe UI Variable Display', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --ds-font-mono: 'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
 }
 
 html,
 body {
-  background: #0b0c0f;
-  color: #e8e9ec;
+  background: var(--ds-bg-canvas);
+  color: var(--ds-text-primary);
+  font-family: var(--ds-font-sans);
   -webkit-font-smoothing: antialiased;
-}
-
-/* Flat graphite background — no ambient glow wash. */
-.bg-ambient {
-  background: #0b0c0f;
-}
-
-.glass {
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(12px);
-}
-
-.glass-strong {
-  background: rgba(21, 22, 27, 0.7);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(18px);
-}
-
-/* Flat accent color — no text glow. */
-.text-glow {
-  color: #8a97a8;
-}
-
-/* Flat hairline ring — no glow. */
-.accent-ring {
-  box-shadow: 0 0 0 1px rgba(107, 122, 143, 0.4);
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 ::selection {
-  background: rgba(107, 122, 143, 0.35);
+  background: rgba(240, 164, 41, 0.32);
+  color: var(--ds-text-primary);
 }
 
+/* Unified precision scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #333340;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #4B4A5E;
+}
+
+select option {
+  background-color: var(--ds-bg-card);
+  color: var(--ds-text-primary);
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--ds-accent);
+}
+
+/* Ambient warm obsidian backdrop with subtle instrument top-edge sheen */
+.bg-ambient {
+  background-color: var(--ds-bg-canvas);
+  background-image:
+    radial-gradient(880px 380px at 50% -110px, rgba(240, 164, 41, 0.085), transparent 68%),
+    radial-gradient(640px 320px at 85% 0%, rgba(240, 164, 41, 0.035), transparent 65%);
+}
+
+.ds-grid-backdrop {
+  background-image:
+    linear-gradient(to right, rgba(245, 243, 238, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(245, 243, 238, 0.025) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* Surface primitives */
+.glass,
+.ds-card {
+  background: var(--ds-bg-card);
+  border: 1px solid var(--ds-border-default);
+  border-radius: var(--ds-radius-card);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 12px 32px -14px rgba(0, 0, 0, 0.65);
+}
+
+.ds-card-interactive {
+  transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
+}
+.ds-card-interactive:hover {
+  background: #191920;
+  border-color: var(--ds-border-accent);
+}
+
+.glass-strong,
+.ds-shell {
+  background: linear-gradient(180deg, #1B1B23 0%, #15151B 100%);
+  border: 1px solid var(--ds-border-strong);
+  border-radius: var(--ds-radius-shell);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 24px 56px -18px rgba(0, 0, 0, 0.82);
+}
+
+.ds-well {
+  background: var(--ds-bg-inset);
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: var(--ds-radius-control);
+}
+
+.ds-callout-accent {
+  background: var(--ds-accent-soft);
+  border: 1px solid var(--ds-border-accent);
+  border-radius: var(--ds-radius-card);
+}
+
+.ds-callout-danger {
+  background: rgba(248, 113, 113, 0.08);
+  border: 1px solid var(--ds-danger-border);
+  border-radius: var(--ds-radius-card);
+}
+
+/* Typography helpers */
+.ds-eyebrow {
+  font-family: var(--ds-font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ds-accent);
+}
+
+.ds-label {
+  font-family: var(--ds-font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ds-text-muted);
+}
+
+.text-glow {
+  color: var(--ds-accent);
+}
+
+.accent-ring {
+  box-shadow: 0 0 0 1px rgba(240, 164, 41, 0.38), 0 10px 28px -10px rgba(240, 164, 41, 0.28);
+}
+
+/* Button primitives — unified 10px control radius */
+.ds-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: var(--ds-radius-control);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 0.6rem 1.125rem;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+  outline: none;
+}
+.ds-btn:focus-visible {
+  box-shadow: 0 0 0 2px var(--ds-bg-canvas), 0 0 0 4px rgba(240, 164, 41, 0.72);
+}
+.ds-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ds-btn-sm {
+  font-size: 0.75rem;
+  padding: 0.425rem 0.775rem;
+}
+
+.ds-btn-lg {
+  font-size: 0.9375rem;
+  padding: 0.8rem 1.5rem;
+}
+
+.ds-btn-primary {
+  background: var(--ds-accent);
+  color: var(--ds-text-on-accent);
+  border: 1px solid rgba(255, 224, 156, 0.25);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset;
+}
+.ds-btn-primary:hover:not(:disabled) {
+  background: var(--ds-accent-hover);
+}
+.ds-btn-primary:active:not(:disabled) {
+  background: var(--ds-accent-active);
+}
+
+.ds-btn-secondary {
+  background: var(--ds-bg-elevated);
+  color: var(--ds-text-primary);
+  border: 1px solid var(--ds-border-default);
+}
+.ds-btn-secondary:hover:not(:disabled) {
+  background: #262630;
+  border-color: var(--ds-border-strong);
+}
+
+.ds-btn-accent {
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent);
+  border: 1px solid var(--ds-border-accent);
+}
+.ds-btn-accent:hover:not(:disabled) {
+  background: var(--ds-accent-muted);
+}
+
+.ds-btn-danger {
+  background: var(--ds-danger-bg);
+  color: var(--ds-danger-ink);
+  border: 1px solid var(--ds-danger-border);
+}
+.ds-btn-danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.2);
+}
+
+.ds-btn-danger-solid {
+  background: var(--ds-danger-solid);
+  color: #FFFFFF;
+  border: 1px solid rgba(254, 202, 202, 0.25);
+}
+.ds-btn-danger-solid:hover:not(:disabled) {
+  background: var(--ds-danger-solid-hover);
+}
+
+/* Input primitives — unified 10px control radius */
+.ds-input,
 .auth-input {
   width: 100%;
-  border-radius: 0.9rem;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(0, 0, 0, 0.35);
-  padding: 0.75rem 1rem;
-  color: #fff;
+  border-radius: var(--ds-radius-control);
+  border: 1px solid var(--ds-border-default);
+  background: var(--ds-bg-inset);
+  padding: 0.65rem 0.875rem;
+  font-size: 0.875rem;
+  color: var(--ds-text-primary);
   outline: none;
-  transition: border-color 0.2s, box-shadow 0.2s;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
+.ds-input::placeholder,
 .auth-input::placeholder {
-  color: rgba(255, 255, 255, 0.3);
+  color: var(--ds-text-muted);
 }
+.ds-input:hover:not(:disabled),
+.auth-input:hover:not(:disabled) {
+  border-color: var(--ds-border-strong);
+}
+.ds-input:focus,
 .auth-input:focus {
-  border-color: rgba(107, 122, 143, 0.6);
-  box-shadow: 0 0 0 3px rgba(107, 122, 143, 0.15);
+  border-color: var(--ds-accent);
+  box-shadow: 0 0 0 3px rgba(240, 164, 41, 0.18);
+}
+
+/* Badge primitives — strictly 9999px capsule */
+.ds-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  border-radius: var(--ds-radius-pill);
+  padding: 0.2rem 0.625rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  border: 1px solid transparent;
+}
+.ds-badge-success {
+  background: var(--ds-success-bg);
+  color: var(--ds-success-ink);
+  border-color: var(--ds-success-border);
+}
+.ds-badge-accent {
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent);
+  border-color: var(--ds-border-accent);
+}
+.ds-badge-warning {
+  background: var(--ds-warning-bg);
+  color: var(--ds-warning-ink);
+  border-color: var(--ds-warning-border);
+}
+.ds-badge-danger {
+  background: var(--ds-danger-bg);
+  color: var(--ds-danger-ink);
+  border-color: var(--ds-danger-border);
+}
+.ds-badge-neutral {
+  background: var(--ds-bg-elevated);
+  color: var(--ds-text-secondary);
+  border-color: var(--ds-border-default);
 }
 
 /* --- Loading states -------------------------------------------------- */
-/* The dashboard reads live per-user data, so every page has a real round
-   trip. These make the wait feel like Sentinel, not a frozen tab. */
 @keyframes sentinel-pulse {
-  0%, 100% { opacity: 0.45; transform: scale(0.94); }
-  50%      { opacity: 1;    transform: scale(1.04); }
+  0%, 100% { opacity: 0.5; transform: scale(0.95); }
+  50%      { opacity: 1;   transform: scale(1.04); }
 }
 .sentinel-pulse {
   animation: sentinel-pulse 1.6s ease-in-out infinite;
@@ -80,9 +354,9 @@ body {
 .sentinel-shimmer {
   background-image: linear-gradient(
     90deg,
-    rgba(255, 255, 255, 0.02) 0%,
-    rgba(255, 255, 255, 0.07) 50%,
-    rgba(255, 255, 255, 0.02) 100%
+    rgba(245, 243, 238, 0.02) 0%,
+    rgba(240, 164, 41, 0.08) 50%,
+    rgba(245, 243, 238, 0.02) 100%
   );
   background-size: 800px 100%;
   animation: sentinel-shimmer 1.5s linear infinite;

@@ -101,13 +101,13 @@ function MemorySection({
   }
 
   return (
-    <section aria-labelledby="sentinel-memories-title" data-testid="memory-section">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+    <section aria-labelledby="sentinel-memories-title" data-testid="memory-section" className="ds-card p-5">
+      <div className="mb-3.5 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h4 id="sentinel-memories-title" className="section-title">
             What Sentinel remembers
           </h4>
-          <p className="section-sub">
+          <p className="section-sub mt-1">
             Facts it keeps about you, so it stops asking twice — some you told it, some it
             worked out from how you actually use this PC. All stored only on this machine.
           </p>
@@ -118,7 +118,7 @@ function MemorySection({
               type="button"
               onClick={onLearnNow}
               data-testid="memory-learn"
-              className="rounded-full border border-accent/40 bg-accent/10 px-3 py-1 text-xs text-accent hover:bg-accent/20"
+              className="ds-btn ds-btn-accent ds-btn-sm"
             >
               {learning ? 'Thinking…' : 'Learn from my habits'}
             </button>
@@ -128,7 +128,7 @@ function MemorySection({
               type="button"
               onClick={onForgetAll}
               data-testid="memory-forget-all"
-              className="rounded-full border border-red-400/30 px-3 py-1 text-xs text-red-300 hover:bg-red-500/10"
+              className="ds-btn ds-btn-danger ds-btn-sm"
             >
               Forget all
             </button>
@@ -137,12 +137,12 @@ function MemorySection({
       </div>
 
       {error && (
-        <div role="alert" data-testid="memory-error" className="mb-2 text-xs text-red-300">
+        <div role="alert" data-testid="memory-error" className="mb-2.5 text-xs text-status-danger-ink">
           {error}
         </div>
       )}
       {notice && (
-        <div role="status" data-testid="memory-notice" className="mb-2 text-xs text-accent">
+        <div role="status" data-testid="memory-notice" className="mb-2.5 text-xs text-accent">
           {notice}
         </div>
       )}
@@ -150,7 +150,7 @@ function MemorySection({
       {memories.length === 0 ? (
         <div
           data-testid="memory-empty"
-          className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/45"
+          className="ds-well border-dashed p-4 text-xs leading-relaxed text-secondary"
         >
           Nothing yet. Tell Sentinel something about you or your setup — &ldquo;my main drive
           is D&rdquo;, &ldquo;I hate apps that auto-start&rdquo; — and it&apos;ll keep it.
@@ -158,7 +158,7 @@ function MemorySection({
         </div>
       ) : (
         <>
-          <div className="mb-2.5 flex items-center gap-2">
+          <div className="mb-3 flex items-center gap-2.5">
             <input
               type="search"
               value={query}
@@ -169,12 +169,12 @@ function MemorySection({
               placeholder="Search what Sentinel remembers…"
               aria-label="Search memories"
               data-testid="memory-search"
-              className="min-w-0 flex-1 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-sm text-white outline-none focus:border-accent/60"
+              className="ds-input min-w-0 flex-1"
             />
             {searching && (
               <span
                 data-testid="memory-match-count"
-                className="shrink-0 text-[0.7rem] tabular-nums text-white/45"
+                className="shrink-0 font-mono text-xs tabular-nums text-muted"
               >
                 {filtered.length} of {memories.length}
               </span>
@@ -184,14 +184,14 @@ function MemorySection({
           {filtered.length === 0 ? (
             <div
               data-testid="memory-no-match"
-              className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/45"
+              className="ds-well p-4 text-xs text-secondary"
             >
               No memories match &ldquo;{query.trim()}&rdquo;.
               <button
                 type="button"
                 onClick={() => setQuery('')}
                 data-testid="memory-clear-search"
-                className="ml-2 underline hover:text-white/80"
+                className="ml-2 font-medium text-accent underline hover:text-accent-hover"
               >
                 Clear search
               </button>
@@ -205,10 +205,10 @@ function MemorySection({
                     key={memory.id}
                     data-testid="memory-item"
                     data-memory-id={memory.id}
-                    className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3"
+                    className="ds-well px-4 py-3"
                   >
                     {editingId === memory.id ? (
-                      <div className="space-y-2">
+                      <div className="space-y-2.5">
                         <textarea
                           value={draft}
                           onChange={(e) => setDraft(e.target.value)}
@@ -222,14 +222,14 @@ function MemorySection({
                           maxLength={300}
                           aria-label={`Edit memory: ${memory.text}`}
                           data-testid="memory-edit-input"
-                          className="w-full resize-y rounded-lg border border-white/15 bg-black/30 px-2.5 py-2 text-sm text-white outline-none focus:border-accent/60"
+                          className="ds-input resize-y bg-bg-panel"
                         />
                         <div className="flex items-center justify-end gap-2">
                           <button
                             type="button"
                             onClick={cancelEdit}
                             data-testid="memory-edit-cancel"
-                            className="rounded-full border border-white/20 bg-white/5 px-3 py-1 text-xs text-white/85 hover:bg-white/10"
+                            className="ds-btn ds-btn-secondary ds-btn-sm"
                           >
                             Cancel
                           </button>
@@ -238,34 +238,34 @@ function MemorySection({
                             onClick={() => void saveEdit(memory.id)}
                             disabled={saving || !draft.trim()}
                             data-testid="memory-edit-save"
-                            className="rounded-full bg-accent px-3.5 py-1 text-xs font-semibold text-black hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                            className="ds-btn ds-btn-primary ds-btn-sm"
                           >
                             {saving ? 'Saving…' : 'Save'}
                           </button>
                         </div>
                         {editError && (
-                          <div role="alert" data-testid="memory-edit-error" className="text-xs text-red-300">
+                          <div role="alert" data-testid="memory-edit-error" className="text-xs text-status-danger-ink">
                             {editError}
                           </div>
                         )}
                       </div>
                     ) : (
                       <>
-                        <p className="text-sm text-white/85" data-testid="memory-text">
+                        <p className="text-sm text-primary" data-testid="memory-text">
                           {memory.text}
                         </p>
-                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[0.7rem] text-white/45" data-testid="memory-learned-at">
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-xs text-muted" data-testid="memory-learned-at">
                             {memory.source === 'learned' ? 'Learned from your activity' : 'Learned'}
                             {when ? ` on ${when}` : ''}
                           </span>
-                          <div className="flex shrink-0 gap-3 text-xs">
+                          <div className="flex shrink-0 gap-3 text-xs font-medium">
                             <button
                               type="button"
                               onClick={() => startEdit(memory)}
                               data-testid="memory-edit"
                               aria-label={`Edit memory: ${memory.text}`}
-                              className="text-white/50 hover:text-accent"
+                              className="text-secondary transition hover:text-accent"
                             >
                               Edit
                             </button>
@@ -274,7 +274,7 @@ function MemorySection({
                               onClick={() => onForget(memory.id)}
                               data-testid="memory-forget"
                               aria-label={`Forget memory: ${memory.text}`}
-                              className="text-white/50 hover:text-red-300"
+                              className="text-secondary transition hover:text-status-danger-ink"
                             >
                               Forget
                             </button>
@@ -289,7 +289,7 @@ function MemorySection({
           )}
 
           <p
-            className="mt-3 text-[0.7rem] leading-relaxed text-white/40"
+            className="mt-3 text-xs leading-relaxed text-muted"
             data-testid="memory-context-note"
           >
             Every memory here is sent to Sentinel&apos;s model as context when you talk to it —

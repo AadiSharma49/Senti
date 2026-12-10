@@ -3,21 +3,74 @@
 @tailwind utilities;
 
 :root {
-  --bg-primary: #0b0c0f;
-  --bg-secondary: #15161b;
-  --accent: #6b7a8f;
-  --accent-glow: rgba(107, 122, 143, 0.25);
-  --accent-muted: rgba(107, 122, 143, 0.14);
-  --accent-strong: #8a97a8;
-  --text-primary: #e8e9ec;
-  --text-secondary: #9a9ca3;
-  --text-muted: #5a5c63;
-  --glass-bg: rgba(21, 22, 27, 0.55);
-  --glass-border: rgba(255, 255, 255, 0.08);
+  color-scheme: dark;
 
-  --font-sans: -apple-system, Segoe UI, system-ui, sans-serif;
-  --font-mono: Consolas, Courier New, monospace;
-  --font-display: -apple-system, Segoe UI, system-ui, sans-serif;
+  /* Unified Sentinel Design System — Warm Obsidian & Burnished Amber */
+  --ds-bg-canvas: #0C0C0E;
+  --ds-bg-inset: #08080A;
+  --ds-bg-subtle: #121216;
+  --ds-bg-card: #16161C;
+  --ds-bg-elevated: #1E1E26;
+  --ds-bg-overlay: rgba(12, 12, 14, 0.88);
+
+  --ds-border-subtle: #23232C;
+  --ds-border-default: #2E2E3A;
+  --ds-border-strong: #424152;
+  --ds-border-accent: rgba(240, 164, 41, 0.42);
+
+  --ds-text-primary: #F5F3EE;
+  --ds-text-secondary: #BCB8B0;
+  --ds-text-muted: #948F86;
+  --ds-text-on-accent: #0C0C0E;
+
+  --ds-accent: #F0A429;
+  --ds-accent-hover: #F7BC52;
+  --ds-accent-active: #D98E1A;
+  --ds-accent-soft: rgba(240, 164, 41, 0.12);
+  --ds-accent-muted: rgba(240, 164, 41, 0.22);
+
+  --ds-success: #34D399;
+  --ds-success-ink: #6EE7B7;
+  --ds-success-bg: rgba(52, 211, 153, 0.12);
+  --ds-success-border: rgba(52, 211, 153, 0.34);
+
+  --ds-warning: #FB923C;
+  --ds-warning-ink: #FDBA74;
+  --ds-warning-bg: rgba(251, 146, 60, 0.12);
+  --ds-warning-border: rgba(251, 146, 60, 0.36);
+
+  --ds-danger: #F87171;
+  --ds-danger-ink: #FCA5A5;
+  --ds-danger-bg: rgba(248, 113, 113, 0.12);
+  --ds-danger-border: rgba(248, 113, 113, 0.36);
+  --ds-danger-solid: #B91C1C;
+  --ds-danger-solid-hover: #DC2626;
+
+  --ds-radius-shell: 20px;
+  --ds-radius-card: 14px;
+  --ds-radius-control: 10px;
+  --ds-radius-pill: 9999px;
+
+  --ds-font-sans: 'Segoe UI Variable Text', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --ds-font-display: 'Segoe UI Variable Display', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --ds-font-mono: 'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+
+  /* Legacy variable aliases kept mapped to unified tokens */
+  --bg-primary: var(--ds-bg-canvas);
+  --bg-secondary: var(--ds-bg-card);
+  --bg-tertiary: var(--ds-bg-elevated);
+  --accent: var(--ds-accent);
+  --accent-glow: var(--ds-accent-hover);
+  --accent-muted: var(--ds-accent-muted);
+  --accent-strong: var(--ds-accent-hover);
+  --text-primary: var(--ds-text-primary);
+  --text-secondary: var(--ds-text-secondary);
+  --text-muted: var(--ds-text-muted);
+  --glass-bg: rgba(22, 22, 28, 0.84);
+  --glass-border: var(--ds-border-default);
+  --font-sans: var(--ds-font-sans);
+  --font-mono: var(--ds-font-mono);
+  --font-display: var(--ds-font-display);
 }
 
 * {
@@ -26,11 +79,6 @@
   box-sizing: border-box;
 }
 
-/*
- * Senti used to hide the system cursor and draw its own — a lock-screen
- * flourish. It is an ordinary app now, so it uses the ordinary pointer: one
- * less thing that can leave you with no cursor at all.
- */
 button, a, [role='button'], label, summary {
   cursor: pointer;
 }
@@ -43,141 +91,352 @@ html, body, #root {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
+  background: var(--ds-bg-canvas);
+  color: var(--ds-text-primary);
+  font-family: var(--ds-font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   user-select: none;
 }
 
 ::selection {
-  background: var(--accent);
-  color: var(--bg-primary);
+  background: rgba(240, 164, 41, 0.32);
+  color: var(--ds-text-primary);
 }
 
+/* Unified precision scrollbars */
 ::-webkit-scrollbar {
-  width: 4px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--text-muted);
-  border-radius: 2px;
+  background: #333340;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #4B4A5E;
 }
 
-/* ── Graphite + steel: flat utilities, no glow ── */
+select option {
+  background-color: var(--ds-bg-card);
+  color: var(--ds-text-primary);
+}
 
-@layer utilities {
-  .text-glow {
-    color: var(--accent);
-  }
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--ds-accent);
+}
 
-  .text-glow-strong {
-    color: var(--accent-strong);
-  }
+.bg-ambient {
+  background-color: var(--ds-bg-canvas);
+  background-image:
+    radial-gradient(820px 340px at 50% -110px, rgba(240, 164, 41, 0.085), transparent 68%),
+    radial-gradient(560px 280px at 85% 0%, rgba(240, 164, 41, 0.035), transparent 65%);
+}
 
-  .glow-ring {
-    box-shadow: 0 0 0 1px var(--accent-muted);
-  }
-
-  .glow-ring-strong {
-    box-shadow: 0 0 0 1px var(--accent-strong);
-  }
-
+@layer components {
+  .ds-card,
   .glass {
-    background: var(--glass-bg);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border: 1px solid var(--glass-border);
+    background: var(--ds-bg-card);
+    border: 1px solid var(--ds-border-default);
+    border-radius: var(--ds-radius-card);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 12px 32px -14px rgba(0, 0, 0, 0.65);
   }
 
+  .ds-shell,
   .glass-strong {
-    background: rgba(13, 14, 17, 0.8);
-    backdrop-filter: blur(32px);
-    -webkit-backdrop-filter: blur(32px);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: linear-gradient(180deg, #1B1B23 0%, #15151B 100%);
+    border: 1px solid var(--ds-border-strong);
+    border-radius: var(--ds-radius-shell);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 24px 56px -18px rgba(0, 0, 0, 0.85);
   }
 
   .glass-hoverable {
-    background: var(--glass-bg);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border: 1px solid var(--glass-border);
-    transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+    background: var(--ds-bg-card);
+    border: 1px solid var(--ds-border-default);
+    transition: border-color 0.2s ease, background-color 0.2s ease;
   }
   .glass-hoverable:hover {
-    border-color: var(--accent-muted);
+    border-color: var(--ds-border-accent);
   }
 
-  /* Scanline overlay for cyber feel */
-  .scanlines {
-    background: repeating-linear-gradient(
-      0deg,
-      transparent,
-      transparent 2px,
-      rgba(255, 255, 255, 0.015) 2px,
-      rgba(255, 255, 255, 0.015) 4px
-    );
-    pointer-events: none;
+  .ds-well {
+    background: var(--ds-bg-inset);
+    border: 1px solid var(--ds-border-subtle);
+    border-radius: var(--ds-radius-control);
   }
 
-  /* Flat graphite background — no ambient glow wash. */
-  .bg-deep-gradient {
-    background: var(--bg-primary);
+  .ds-callout-accent {
+    background: var(--ds-accent-soft);
+    border: 1px solid var(--ds-border-accent);
+    border-radius: var(--ds-radius-card);
   }
 
-  .bg-noise {
-    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
-    pointer-events: none;
+  .ds-callout-warning {
+    background: var(--ds-warning-bg);
+    border: 1px solid var(--ds-warning-border);
+    border-radius: var(--ds-radius-card);
   }
 
-  /* Inputs */
-  .input-glass {
-    @apply glass-hoverable text-white/95 px-3 py-2 rounded-md w-full outline-none;
+  .ds-callout-danger {
+    background: rgba(248, 113, 113, 0.08);
+    border: 1px solid var(--ds-danger-border);
+    border-radius: var(--ds-radius-card);
+  }
+
+  .ds-callout-success {
+    background: var(--ds-success-bg);
+    border: 1px solid var(--ds-success-border);
+    border-radius: var(--ds-radius-card);
+  }
+
+  .ds-eyebrow {
+    font-family: var(--ds-font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--ds-accent);
+  }
+
+  .ds-label {
+    font-family: var(--ds-font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ds-text-muted);
   }
 
   .section-title {
-    font-family: var(--font-display);
+    font-family: var(--ds-font-display);
+    font-size: 1.0625rem;
     font-weight: 600;
-    letter-spacing: 0.06em;
-    color: var(--text-primary);
+    line-height: 1.3;
+    letter-spacing: -0.012em;
+    color: var(--ds-text-primary);
   }
 
   .section-sub {
-    color: var(--text-secondary);
-    font-size: 0.825rem;
+    color: var(--ds-text-secondary);
+    font-size: 0.8125rem;
+    line-height: 1.5;
   }
 
-  /* Toggle */
-  .toggle {
-    width: 44px;
-    height: 26px;
-    background: rgba(255,255,255,0.06);
-    border-radius: 999px;
-    padding: 3px;
+  /* Buttons — unified 10px control radius */
+  .ds-btn {
     display: inline-flex;
     align-items: center;
-    transition: all 0.28s ease;
+    justify-content: center;
+    gap: 0.45rem;
+    border-radius: var(--ds-radius-control);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.25;
+    padding: 0.55rem 1rem;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+    outline: none;
   }
-  .toggle .knob {
-    width: 20px;
-    height: 20px;
-    background: white;
-    border-radius: 999px;
-    transform: translateX(0px);
-    transition: transform 0.28s cubic-bezier(.2,.9,.2,1);
-    box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+  .ds-btn:focus-visible {
+    box-shadow: 0 0 0 2px var(--ds-bg-canvas), 0 0 0 4px rgba(240, 164, 41, 0.72);
   }
-  .toggle.on {
-    background: var(--accent);
-  }
-  .toggle.on .knob {
-    transform: translateX(18px);
+  .ds-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
-  /* Orb rings — GPU-composited rotation for perfectly smooth motion */
+  .ds-btn-sm {
+    font-size: 0.75rem;
+    padding: 0.375rem 0.75rem;
+  }
+
+  .ds-btn-lg {
+    font-size: 0.875rem;
+    padding: 0.7rem 1.35rem;
+  }
+
+  .ds-btn-primary {
+    background: var(--ds-accent);
+    color: var(--ds-text-on-accent);
+    border: 1px solid rgba(255, 224, 156, 0.25);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset;
+  }
+  .ds-btn-primary:hover:not(:disabled) {
+    background: var(--ds-accent-hover);
+  }
+  .ds-btn-primary:active:not(:disabled) {
+    background: var(--ds-accent-active);
+  }
+
+  .ds-btn-secondary {
+    background: var(--ds-bg-elevated);
+    color: var(--ds-text-primary);
+    border: 1px solid var(--ds-border-default);
+  }
+  .ds-btn-secondary:hover:not(:disabled) {
+    background: #262630;
+    border-color: var(--ds-border-strong);
+  }
+
+  .ds-btn-accent {
+    background: var(--ds-accent-soft);
+    color: var(--ds-accent);
+    border: 1px solid var(--ds-border-accent);
+  }
+  .ds-btn-accent:hover:not(:disabled) {
+    background: var(--ds-accent-muted);
+  }
+
+  .ds-btn-danger {
+    background: var(--ds-danger-bg);
+    color: var(--ds-danger-ink);
+    border: 1px solid var(--ds-danger-border);
+  }
+  .ds-btn-danger:hover:not(:disabled) {
+    background: rgba(248, 113, 113, 0.2);
+  }
+
+  .ds-btn-danger-solid {
+    background: var(--ds-danger-solid);
+    color: #FFFFFF;
+    border: 1px solid rgba(254, 202, 202, 0.25);
+  }
+  .ds-btn-danger-solid:hover:not(:disabled) {
+    background: var(--ds-danger-solid-hover);
+  }
+
+  /* Inputs & Selects — unified 10px control radius */
+  .ds-input,
+  .ds-select,
+  .input-glass {
+    width: 100%;
+    border-radius: var(--ds-radius-control);
+    border: 1px solid var(--ds-border-default);
+    background: var(--ds-bg-inset);
+    padding: 0.55rem 0.775rem;
+    font-size: 0.8125rem;
+    color: var(--ds-text-primary);
+    outline: none;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    user-select: text;
+  }
+  .ds-input::placeholder,
+  .input-glass::placeholder {
+    color: var(--ds-text-muted);
+  }
+  .ds-input:hover:not(:disabled),
+  .ds-select:hover:not(:disabled),
+  .input-glass:hover:not(:disabled) {
+    border-color: var(--ds-border-strong);
+  }
+  .ds-input:focus,
+  .ds-select:focus,
+  .input-glass:focus {
+    border-color: var(--ds-accent);
+    box-shadow: 0 0 0 3px rgba(240, 164, 41, 0.18);
+  }
+
+  /* Badges — strictly 9999px capsule */
+  .ds-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    border-radius: var(--ds-radius-pill);
+    padding: 0.175rem 0.6rem;
+    font-size: 0.7rem;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: 0.02em;
+    border: 1px solid transparent;
+  }
+  .ds-badge-success {
+    background: var(--ds-success-bg);
+    color: var(--ds-success-ink);
+    border-color: var(--ds-success-border);
+  }
+  .ds-badge-accent {
+    background: var(--ds-accent-soft);
+    color: var(--ds-accent);
+    border-color: var(--ds-border-accent);
+  }
+  .ds-badge-warning {
+    background: var(--ds-warning-bg);
+    color: var(--ds-warning-ink);
+    border-color: var(--ds-warning-border);
+  }
+  .ds-badge-danger {
+    background: var(--ds-danger-bg);
+    color: var(--ds-danger-ink);
+    border-color: var(--ds-danger-border);
+  }
+  .ds-badge-neutral {
+    background: var(--ds-bg-elevated);
+    color: var(--ds-text-secondary);
+    border-color: var(--ds-border-default);
+  }
+
+  /* Standardized Switch — capsule track */
+  .ds-switch {
+    position: relative;
+    height: 1.625rem;
+    width: 2.875rem;
+    flex-shrink: 0;
+    border-radius: var(--ds-radius-pill);
+    border: 1px solid var(--ds-border-strong);
+    background: var(--ds-bg-inset);
+    transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    outline: none;
+  }
+  .ds-switch:focus-visible {
+    box-shadow: 0 0 0 2px var(--ds-bg-canvas), 0 0 0 4px rgba(240, 164, 41, 0.72);
+  }
+  .ds-switch[aria-pressed='true'] {
+    background: var(--ds-accent);
+    border-color: var(--ds-accent);
+  }
+  .ds-switch-thumb {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    height: 1.125rem;
+    width: 1.125rem;
+    border-radius: var(--ds-radius-pill);
+    background: var(--ds-text-secondary);
+    transition: transform 0.2s cubic-bezier(0.2, 0.9, 0.2, 1), background-color 0.2s ease;
+  }
+  .ds-switch[aria-pressed='true'] .ds-switch-thumb {
+    transform: translateX(20px);
+    background: var(--ds-text-on-accent);
+  }
+}
+
+@layer utilities {
+  .text-glow {
+    color: var(--ds-accent);
+  }
+
+  .text-glow-strong {
+    color: var(--ds-accent-hover);
+  }
+
+  .glow-ring {
+    box-shadow: 0 0 0 1px var(--ds-border-accent);
+  }
+
+  .glow-ring-strong {
+    box-shadow: 0 0 0 1px var(--ds-accent-hover);
+  }
+
+  .bg-deep-gradient {
+    background: var(--ds-bg-canvas);
+  }
+
+  /* Orb rings — GPU-composited rotation for smooth motion */
   .orb-ring {
     transform-box: fill-box;
     transform-origin: center;
@@ -195,17 +454,17 @@ html, body, #root {
   }
   input[type='range']::-webkit-slider-runnable-track {
     height: 6px;
-    background: linear-gradient(90deg, rgba(255,255,255,0.08), rgba(255,255,255,0.03));
+    background: var(--ds-bg-inset);
+    border: 1px solid var(--ds-border-default);
     border-radius: 999px;
-    box-shadow: inset 0 0 10px rgba(0,0,0,0.4);
   }
   input[type='range']::-webkit-slider-thumb {
     -webkit-appearance: none;
     width: 18px;
     height: 18px;
-    background: var(--accent);
+    background: var(--ds-accent);
     border-radius: 50%;
-    margin-top: -6px;
+    margin-top: -7px;
   }
   input[type='range']:focus { outline: none; }
 }
@@ -216,6 +475,7 @@ html, body, #root {
 @keyframes orb-spin-rev {
   to { transform: rotate(-360deg); }
 }
+
 /* --- Orb (HUD) mode -------------------------------------------------
    In HUD mode the Electron window is transparent, so nothing here may
    paint a background — only the floating orb should be visible on top of
@@ -224,6 +484,7 @@ html.orb-mode,
 html.orb-mode body,
 html.orb-mode #root {
   background: transparent !important;
+  background-image: none !important;
 }
 html.orb-mode body::before,
 html.orb-mode body::after {

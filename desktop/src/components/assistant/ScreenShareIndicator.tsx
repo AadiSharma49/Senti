@@ -35,10 +35,10 @@ export default function ScreenShareIndicator() {
         onClick={dismissScreenUploadIssue}
         role="alert"
         title="Click to dismiss"
-        className="fixed bottom-3 left-3 z-[60] max-w-sm rounded-2xl border border-amber-400/40 bg-black/80 px-3 py-2 text-left text-xs text-amber-100 backdrop-blur"
+        className="fixed bottom-3 left-3 z-[60] max-w-sm rounded-ds-lg border border-status-warning/45 bg-bg-panel px-3.5 py-2.5 text-left text-xs text-status-warning-ink shadow-ds-elevated backdrop-blur-md"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       >
-        {issue.message} <span className="text-white/40">· dismiss</span>
+        {issue.message} <span className="text-secondary">· dismiss</span>
       </button>
     )
   }
@@ -63,16 +63,16 @@ export default function ScreenShareIndicator() {
           ? 'Your screen is being shared — click to stop'
           : 'Sentinel is watching your screen in the background — click to stop'
       }
-      className="fixed bottom-3 left-3 z-[60] flex items-center gap-2 rounded-full border border-red-400/40 bg-black/70 px-3 py-1.5 text-xs text-white backdrop-blur"
+      className="fixed bottom-3 left-3 z-[60] flex items-center gap-2 rounded-full border border-status-danger/50 bg-bg-panel px-3.5 py-1.5 text-xs font-medium text-primary shadow-ds-elevated backdrop-blur-md transition hover:bg-bg-elevated"
       style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
     >
       <span className="relative flex h-2.5 w-2.5">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
-        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-danger opacity-75" />
+        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-status-danger" />
       </span>
       {sharing ? 'Sharing screen' : 'Watching screen'}
-      {note && <span className="text-amber-300">· {note}</span>}
-      {' · stop'}
+      {note && <span className="text-status-warning-ink">· {note}</span>}
+      <span className="text-secondary">· stop</span>
     </button>
   )
 }

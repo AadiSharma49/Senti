@@ -6,6 +6,8 @@
  * Server-side only. The key is read from GEMINI_API_KEY (falls back to
  * GOOGLE_API_KEY / ANTHROPIC_API_KEY so existing setups keep working).
  */
+import { LLM_BUDGET_MS, LLM_CALL_TIMEOUT_MS, callSignal, deadlineIn } from './deadline'
+
 const KEY =
   process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.ANTHROPIC_API_KEY || ''
 export const geminiEnabled = !!KEY
@@ -29,11 +31,15 @@ interface GenOpts {
   search?: boolean
   maxTokens?: number
   temperature?: number
+  /** When every call made for this request must have finished (epoch ms). */
+  deadline?: number
 }
 
 /** Generate a reply from Gemini. Returns text, or null on failure. */
-export async function geminiGenerate(opts: GenOpts): Promise<string | null> {
+export async function geminiGenerate(input: GenOpts): Promise<string | null> {
   if (!KEY) return null
+  // Shared by the model walk and the no-search retry below.
+  const opts: GenOpts = { ...input, deadline: input.deadline ?? deadlineIn(LLM_BUDGET_MS) }
   const contents = opts.messages.map((m) => ({
     role: m.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: m.content }],
@@ -51,10 +57,13 @@ export async function geminiGenerate(opts: GenOpts): Promise<string | null> {
   // Walk the model list: a gated or retired ID should fall to the next one
   // rather than taking the whole capability offline.
   for (const model of [MODEL, ...FALLBACK_MODELS]) {
+    // Out of time for this request: a late answer is no use to anyone waiting.
+    const signal = callSignal(opts.deadline, LLM_CALL_TIMEOUT_MS)
+    if (!signal) return null
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${KEY}`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }
       )
       if (!res.ok) {
         // 429 means this key has no quota left — every model will say the same,
@@ -74,7 +83,7 @@ export async function geminiGenerate(opts: GenOpts): Promise<string | null> {
         : ''
       if (text) return text
     } catch {
-      // Network blip — try the next model.
+      // Network blip, or no answer in time — try the next model.
     }
   }
   return null

@@ -37,14 +37,17 @@ export default function AuthCard({ mode }: AuthCardProps) {
       <div className="w-full max-w-md">
         <Link href="/" className="mb-8 flex items-center justify-center gap-3">
           <SentinelMark size={40} />
-          <span className="text-xl font-semibold tracking-wide">Sentinel</span>
+          <span className="font-display text-xl font-semibold tracking-[-0.015em] text-primary">
+            Sentinel
+          </span>
         </Link>
 
-        <div className="glass-strong rounded-[28px] p-8">
-          <h1 className="text-2xl font-bold text-white">
+        <div className="ds-shell p-8">
+          <div className="ds-eyebrow mb-2">{isSignup ? 'Account setup' : 'Authentication'}</div>
+          <h1 className="font-display text-2xl font-semibold tracking-[-0.02em] text-primary">
             {isSignup ? 'Create your account' : 'Welcome back'}
           </h1>
-          <p className="mt-2 text-sm text-white/50">
+          <p className="mt-2 text-sm leading-relaxed text-secondary">
             {isSignup
               ? 'One account for every device you install Sentinel on.'
               : 'Sign in to manage your devices and voice profile.'}
@@ -57,7 +60,7 @@ export default function AuthCard({ mode }: AuthCardProps) {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Your name"
-                  className="auth-input"
+                  className="ds-input"
                 />
               </Field>
             )}
@@ -67,7 +70,7 @@ export default function AuthCard({ mode }: AuthCardProps) {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="auth-input"
+                className="ds-input"
               />
             </Field>
             <Field label="Password">
@@ -76,29 +79,36 @@ export default function AuthCard({ mode }: AuthCardProps) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="auth-input"
+                className="ds-input"
               />
             </Field>
 
             {error && (
-              <div className="rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-300">
+              <div role="alert" className="ds-callout-danger px-3.5 py-2.5 text-sm text-status-danger-ink">
                 {error}
               </div>
             )}
 
-            <button
-              type="submit"
-              className="mt-2 rounded-full bg-accent px-6 py-3 text-sm font-semibold text-black transition hover:bg-accent-glow"
-            >
+            <button type="submit" className="ds-btn ds-btn-primary ds-btn-lg mt-2 w-full">
               {isSignup ? 'Create account' : 'Sign in'}
             </button>
           </form>
 
-          <div className="mt-6 text-center text-sm text-white/50">
+          <div className="mt-6 border-t border-line-subtle pt-5 text-center text-sm text-secondary">
             {isSignup ? (
-              <>Already have an account? <Link href="/login" className="text-accent hover:underline">Sign in</Link></>
+              <>
+                Already have an account?{' '}
+                <Link href="/login" className="font-medium text-accent hover:text-accent-hover hover:underline">
+                  Sign in
+                </Link>
+              </>
             ) : (
-              <>New to Sentinel? <Link href="/signup" className="text-accent hover:underline">Create an account</Link></>
+              <>
+                New to Sentinel?{' '}
+                <Link href="/signup" className="font-medium text-accent hover:text-accent-hover hover:underline">
+                  Create an account
+                </Link>
+              </>
             )}
           </div>
         </div>
@@ -110,7 +120,7 @@ export default function AuthCard({ mode }: AuthCardProps) {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="grid gap-1.5">
-      <span className="text-xs uppercase tracking-[0.2em] text-white/40">{label}</span>
+      <span className="ds-label">{label}</span>
       {children}
     </label>
   )

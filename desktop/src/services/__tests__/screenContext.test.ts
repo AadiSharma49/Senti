@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_QUIET_HOURS } from '../../../../shared/proactiveTypes'
+import { NO_FOCUS } from '../../../../shared/focusTypes'
 import { DEFAULT_PERMISSIONS, useSettingsStore } from '../../state/settingsStore'
 import { useScreenContextStore } from '../../state/screenContextStore'
 import { backoffDelay, startScreenContext, stopScreenContext, WATCH_INTERVAL_MS } from '../screenContext'
@@ -20,7 +21,7 @@ describe('screenContext — opt-in background screen watcher', () => {
     vi.clearAllMocks()
     vi.stubGlobal('window', globalThis)
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
-    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS }, quietHours: DEFAULT_QUIET_HOURS })
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS }, quietHours: DEFAULT_QUIET_HOURS, focusMode: NO_FOCUS })
     useScreenContextStore.getState().reset()
     contextStillMock.mockResolvedValue('data:image/jpeg;base64,' + 'A'.repeat(500))
     apiMock.mockResolvedValue({
@@ -39,7 +40,7 @@ describe('screenContext — opt-in background screen watcher', () => {
 
   afterEach(() => {
     stopScreenContext()
-    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS }, quietHours: DEFAULT_QUIET_HOURS })
+    useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS }, quietHours: DEFAULT_QUIET_HOURS, focusMode: NO_FOCUS })
     useScreenContextStore.getState().reset()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -129,6 +130,32 @@ describe('screenContext — opt-in background screen watcher', () => {
     expect(useScreenContextStore.getState().history).toEqual([])
     expect(setContextCaptureMock).toHaveBeenLastCalledWith(null)
     await vi.advanceTimersByTimeAsync(60_000)
+    expect(useScreenContextStore.getState().current?.summary).toBe('Editing TypeScript in VS Code')
+  })
+
+  it('stops capturing for focus mode — a call, a presentation, a full-screen app — and resumes when it ends', async () => {
+    const setFocus = (reason: 'call' | 'presentation' | 'fullscreen' | null) =>
+      useSettingsStore.setState({ focusMode: { reason, app: reason ? 'zoom' : null, since: reason ? 1 : 0 } })
+    useSettingsStore.getState().setPermissions({ watchScreen: true, seeScreen: true })
+    startScreenContext()
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS)
+    expect(useScreenContextStore.getState().current?.summary).toBe('Editing TypeScript in VS Code')
+
+    for (const reason of ['call', 'presentation', 'fullscreen'] as const) {
+      setFocus(reason)
+      expect(setContextCaptureMock).toHaveBeenLastCalledWith(null)
+      expect(useScreenContextStore.getState().watching).toBe(false)
+      expect(useScreenContextStore.getState().current).toBeNull()
+    }
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(contextStillMock).toHaveBeenCalledTimes(1)
+    expect(apiMock).toHaveBeenCalledTimes(1)
+
+    // With the call over, watching starts again from a clean slate.
+    setFocus(null)
+    expect(useScreenContextStore.getState().watching).toBe(true)
+    await vi.advanceTimersByTimeAsync(WATCH_INTERVAL_MS)
+    expect(contextStillMock).toHaveBeenCalledTimes(2)
     expect(useScreenContextStore.getState().current?.summary).toBe('Editing TypeScript in VS Code')
   })
 

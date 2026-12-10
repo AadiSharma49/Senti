@@ -53,6 +53,7 @@ it('rechecks the clock in main before an automatic observation or network submis
   const fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) })
   vi.stubGlobal('fetch', fetch)
   const req = { path: '/api/device/chat', method: 'POST', auth: false }
+  expect(api.notifyProactive('Daily briefing', 'Before quiet hours.')).toBe(true)
   const auto = api.api({ ...req, proactive: true })
   const win = api.activeWindow(true)
   const snapshot = api.systemInfo(true)
@@ -61,6 +62,7 @@ it('rechecks the clock in main before an automatic observation or network submis
   expect(await win).toBeNull()
   expect(await snapshot).toBeNull()
   expect(api.hudShowProactive()).toBe(false)
+  expect(api.notifyProactive('Daily briefing', 'At quiet start.')).toBe(false)
   expect(fetch).not.toHaveBeenCalled()
   expect((await api.api(req)).ok).toBe(true) // a requested reply still works
   expect(fetch).toHaveBeenCalledOnce()

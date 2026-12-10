@@ -41,8 +41,12 @@ import { drainInjector } from './drainInjector'
 import { BATTERY_PS, VOLUME_LEVEL_PS, parseBatteryOutput, parseVolumeOutput } from './localReads'
 import { AutoUpdater, launchUnattendedInstaller, type AuthenticodeResult } from './autoUpdater'
 import { proactivePreferences } from './proactivePreferences'
+import { fetchWithDeadline, type TransportResult } from './apiTransport'
+import { apiTimeoutFor } from '../../shared/connectivityTypes'
+import { focusMonitor, probeForegroundWindow } from './focusMonitor'
 import { PROACTIVE_LOG_LIMIT } from '../../shared/proactiveTypes'
 import { SCREENSHOTS_FOLDER_NAME } from '../../shared/screenshots'
+import type { ClipboardSnapshot } from '../../shared/clipboardTypes'
 import { ReminderScheduler } from './reminders'
 import { describeMoment, reminderAlert, reminderLabel, type DueReminder, type Reminder } from '../../shared/reminderTypes'
 import {
@@ -451,6 +455,25 @@ export interface Memory {
 }
 
 const proactivePrefs = proactivePreferences(() => path.join(app.getPath('userData'), 'proactive.json'))
+
+/**
+ * Focus mode: a fullscreen app, a call or a presentation in front. Like quiet
+ * hours it holds every automatic action, but it is noticed rather than
+ * scheduled, and it ends the moment the window does.
+ */
+const focus = focusMonitor({
+  probe: () => probeForegroundWindow(powershellPath),
+  displays: () => screen.getAllDisplays().map((d) => ({ x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height })),
+  // There is nothing to hold back while proactive assistance is off, so don't look.
+  wanted: () => proactivePrefs.allowsProactiveAction(),
+  onChange: (state) => tellRenderer('senti:focus-state', state),
+})
+
+/** The one gate for every automatic action in main: opted in, not quiet hours, and not in focus mode. */
+function proactiveAllowed(): boolean {
+  return proactivePrefs.allowsProactiveAction() && focus.current().reason === null
+}
+
 const MEMORY_CAP = 200
 const memoryFile = () => path.join(app.getPath('userData'), 'memories.json')
 
@@ -565,7 +588,7 @@ function recordActivity(processRaw: unknown, titleRaw: unknown, minutesRaw: unkn
     bucket.samples.push(title)
   }
 
-  if (!proactivePrefs.allowsProactiveAction()) return []
+  if (!proactiveAllowed()) return []
   saveJournal(list)
   return list
 }
@@ -580,7 +603,7 @@ function addMemory(textRaw: unknown, source: 'manual' | 'learned'): { list: Memo
   const added = { id: randomUUID(), text, createdAt: Date.now(), source }
   const trimmed = [...list, added].slice(-MEMORY_CAP)
   if (source === 'learned') {
-    if (!proactivePrefs.allowsProactiveAction()) return { list, added: null }
+    if (!proactiveAllowed()) return { list, added: null }
     const previous = proactivePrefs.read().entries ?? []
     const receipt = { id: randomUUID(), memoryId: added.id, at: added.createdAt, text,
       reason: 'Learned from patterns in your activity journal.' }
@@ -589,7 +612,7 @@ function addMemory(textRaw: unknown, source: 'manual' | 'learned'): { list: Memo
     if (!proactivePrefs.saveLog([receipt, ...previous].slice(0, PROACTIVE_LOG_LIMIT))) return { list, added: null }
     try {
       // Saving the receipt can take us across the start of quiet hours.
-      if (!proactivePrefs.allowsProactiveAction()) {
+      if (!proactiveAllowed()) {
         proactivePrefs.saveLog(previous)
         return { list, added: null }
       }
@@ -1746,6 +1769,12 @@ async function systemSnapshot(): Promise<SystemSnapshot> {
  * header and are not subject to CORS. Outbound URLs are strictly pinned to
  * `configuredServerOrigin()` and `/api/device/*` before the bearer token is
  * loaded, so renderer code cannot redirect the token to an arbitrary host.
+ *
+ * Every call has a deadline (see apiTransport) and reports what happened on
+ * the wire as `net`, so the renderer can tell "the server said no" from "there
+ * is no server to ask" — and can never be left waiting on a dead connection.
+ * A request refused here, before anything is sent, is `net: 'none'`: it is not
+ * evidence about the network in either direction.
  */
 async function apiRequest(opts: {
   baseUrl?: string
@@ -1754,48 +1783,51 @@ async function apiRequest(opts: {
   body?: unknown
   auth?: boolean
   proactive?: boolean
-}): Promise<{ ok: boolean; status: number; data: unknown }> {
+  timeoutMs?: number
+}): Promise<TransportResult> {
   const { baseUrl, path: p, method = 'GET', body, auth = true } = opts
 
   const targetUrl = resolveDeviceApiUrl(configuredServerOrigin(), baseUrl, p)
   if (!targetUrl) {
-    return { ok: false, status: 400, data: { error: 'Blocked request' } }
+    return { ok: false, status: 400, data: { error: 'Blocked request' }, net: 'none' }
   }
 
   const verb = normalizeApiMethod(method)
   if (!verb) {
-    return { ok: false, status: 400, data: { error: 'Blocked request' } }
+    return { ok: false, status: 400, data: { error: 'Blocked request' }, net: 'none' }
   }
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (auth) {
     const token = loadToken()
-    if (!token) return { ok: false, status: 401, data: { error: 'This device is not linked' } }
+    if (!token) return { ok: false, status: 401, data: { error: 'This device is not linked' }, net: 'none' }
     headers.Authorization = `Bearer ${token}`
   }
 
+  let payload: string | undefined
   try {
-    if (opts.proactive && !proactivePrefs.allowsProactiveAction()) {
-      return { ok: false, status: 403, data: { error: 'Proactive activity is paused' } }
+    if (opts.proactive && !proactiveAllowed()) {
+      return { ok: false, status: 403, data: { error: 'Proactive activity is paused' }, net: 'none' }
     }
-    const res = await fetch(targetUrl, {
+    payload = body === undefined ? undefined : JSON.stringify(body)
+  } catch {
+    return { ok: false, status: 400, data: { error: 'Bad request' }, net: 'none' }
+  }
+
+  return fetchWithDeadline(
+    (url, init) => fetch(url, init),
+    targetUrl,
+    {
       method: verb,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: payload,
       // The device API never redirects. Following one could forward the
       // bearer token to another host (Authorization stripping on cross-origin
       // redirects varies by fetch implementation), so a redirect fails shut.
       redirect: 'error',
-    })
-    const data = await res.json().catch(() => null)
-    return { ok: res.ok, status: res.status, data }
-  } catch (err) {
-    return {
-      ok: false,
-      status: 0,
-      data: { error: err instanceof Error ? err.message : 'Network error' },
-    }
-  }
+    },
+    apiTimeoutFor(p, opts.timeoutMs)
+  )
 }
 
 // Tap-to-talk. Press this anywhere and Senti opens a conversation instantly —
@@ -1983,6 +2015,9 @@ app.whenReady().then(async () => {
     callback(isMedia(permission))
   })
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => isMedia(permission))
+
+  // Notice fullscreen apps, calls and presentations while they are in front.
+  focus.start()
 
   // Screen share needs its own handler (getDisplayMedia, not getUserMedia) —
   // Electron requires this or the capture silently fails with no prompt at all
@@ -2197,7 +2232,7 @@ ipcMain.handle('senti:set-api-base', async (_e: unknown, raw: unknown) => {
 
 // Real machine vitals, so the assistant can answer about THIS computer.
 ipcMain.handle('senti:system-info', (_e, proactive) =>
-  proactive === true && !proactivePrefs.allowsProactiveAction() ? null : systemSnapshot()
+  proactive === true && !proactiveAllowed() ? null : systemSnapshot()
 )
 
 // The background heartbeat only needs RAM and free space. Avoid the full
@@ -2235,6 +2270,32 @@ ipcMain.handle('senti:clipboard-read', () => {
     return text.includes(keyDialogTitle) || (bridgeKey && text.includes(bridgeKey)) ? '' : text
   } catch {
     return ''
+  }
+})
+
+// What KIND of thing is on the clipboard, read once for a request that names
+// the clipboard (or what was just copied) and never otherwise. An image or a
+// file comes back as its kind alone — never as bytes or a path the renderer
+// would have to guess at — so the reply can be "I can't read that yet".
+ipcMain.handle('senti:clipboard-inspect', (): ClipboardSnapshot => {
+  try {
+    if (pairing) return { kind: 'unavailable' }
+    const formats = clipboard.availableFormats().map((format) => format.toLowerCase())
+    if (formats.some((format) => format.startsWith('image/'))) return { kind: 'image' }
+    // A file copied in Explorer: the path it carries is a file, not text.
+    const isFile =
+      formats.some((format) => format.includes('uri-list') || format.includes('filename')) ||
+      clipboard.readBuffer('FileNameW').length > 0 ||
+      clipboard.readBuffer('FileName').length > 0
+    if (isFile) return { kind: 'file' }
+
+    const text = clipboard.readText()
+    // Same guard as the sync reader: never hand back a copied pairing key.
+    if (text.includes(keyDialogTitle) || (bridgeKey && text.includes(bridgeKey))) return { kind: 'unavailable' }
+    if (text) return { kind: 'text', text }
+    return formats.length ? { kind: 'other' } : { kind: 'empty' }
+  } catch {
+    return { kind: 'unavailable' }
   }
 })
 ipcMain.handle('senti:clipboard-write', (_e: unknown, text: unknown) => {
@@ -2461,7 +2522,7 @@ ipcMain.handle('senti:power', (_e: unknown, mode: unknown) => powerAction(mode))
 
 // What you're focused on — so Senti can speak up about it. Title bar only.
 ipcMain.handle('senti:active-window', (_e, proactive) =>
-  proactive === true && !proactivePrefs.allowsProactiveAction() ? null : activeWindow()
+  proactive === true && !proactiveAllowed() ? null : activeWindow()
 )
 
 // Remote control: apply input from the machine driving this one.
@@ -2483,9 +2544,9 @@ ipcMain.handle('senti:battery', () => readBattery())
 ipcMain.handle('senti:volume-level', () => readVolumeLevel())
 
 ipcMain.handle('senti:api', (_e: unknown, req: unknown) => {
-  const r = (req ?? {}) as { baseUrl?: string; path?: string; method?: string; body?: unknown; auth?: boolean; proactive?: boolean }
+  const r = (req ?? {}) as { baseUrl?: string; path?: string; method?: string; body?: unknown; auth?: boolean; proactive?: boolean; timeoutMs?: unknown }
   if (typeof r.path !== 'string') {
-    return { ok: false, status: 400, data: { error: 'Bad request' } }
+    return { ok: false, status: 400, data: { error: 'Bad request' }, net: 'none' }
   }
   return apiRequest({
     baseUrl: r.baseUrl,
@@ -2494,6 +2555,8 @@ ipcMain.handle('senti:api', (_e: unknown, req: unknown) => {
     body: r.body,
     auth: r.auth !== false,
     proactive: r.proactive === true,
+    // Clamped in apiTimeoutFor: a caller may shorten the wait, never remove it.
+    timeoutMs: typeof r.timeoutMs === 'number' ? r.timeoutMs : undefined,
   })
 })
 
@@ -2815,8 +2878,13 @@ ipcMain.handle('senti:hud-show', () => {
   return true
 })
 ipcMain.on('senti:hud-show-proactive', (event) => {
-  try { event.returnValue = proactivePrefs.allowsProactiveAction() && showHud() }
+  try { event.returnValue = proactiveAllowed() && showHud() }
   catch { event.returnValue = false }
+})
+/** What main last saw: { reason, app, since }, reason null when nothing is in focus mode. */
+ipcMain.on('senti:focus-state', (event) => {
+  try { event.returnValue = focus.current() }
+  catch { event.returnValue = null }
 })
 ipcMain.handle('senti:hud-hide', () => {
   hideHud()
@@ -3005,6 +3073,33 @@ function tellRenderer(channel: string, payload?: unknown): void {
   }
 }
 
+function showProactiveToast(title: unknown, body: unknown): boolean {
+  if (!proactiveAllowed()) return false
+  const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 120) : ''
+  const cleanBody = typeof body === 'string' ? body.trim().slice(0, 500) : ''
+  if (!cleanTitle || !cleanBody) return false
+  try {
+    const ready = typeof app.isReady !== 'function' || app.isReady()
+    if (ready && typeof Notification?.isSupported === 'function' && Notification.isSupported()) {
+      const toast = new Notification({ title: cleanTitle, body: cleanBody })
+      const release = () => liveToasts.delete(toast)
+      toast.on('close', release)
+      toast.on('click', release)
+      toast.on('failed', release)
+      liveToasts.add(toast)
+      toast.show()
+    }
+  } catch (err) {
+    console.error('[Proactive] Could not show the notification:', err)
+  }
+  return true
+}
+
+ipcMain.on('senti:notify-proactive', (event, title: unknown, body: unknown) => {
+  try { event.returnValue = showProactiveToast(title, body) }
+  catch { event.returnValue = false }
+})
+
 function showReminderToast(due: Omit<DueReminder, 'speak'>): void {
   try {
     if (!Notification.isSupported()) return
@@ -3051,7 +3146,7 @@ ipcMain.handle('senti:reminder-cancel', (_e: unknown, id: unknown) => reminders.
  */
 ipcMain.handle('senti:reminder-take-due', (): DueReminder[] => {
   let speak = false
-  try { speak = proactivePrefs.allowsProactiveAction() } catch { speak = false }
+  try { speak = proactiveAllowed() } catch { speak = false }
   return dueQueue.splice(0).map((due) => ({ ...due, speak }))
 })
 

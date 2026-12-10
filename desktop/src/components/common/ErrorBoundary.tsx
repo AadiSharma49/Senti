@@ -27,50 +27,83 @@ export default class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div style={{
-          background: '#0a0a0f',
-          color: '#ff6060',
-          width: '100vw',
-          height: '100vh',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          fontFamily: 'monospace',
-          padding: '40px',
-          boxSizing: 'border-box'
-        }}>
-          <h1 style={{ fontSize: '1.5rem', marginBottom: '16px', color: '#ff4040' }}>
-            COMPONENT CRASH DETECTED
-          </h1>
-          <div style={{
-            background: '#1a1a2e',
-            border: '1px solid #ff404040',
-            borderRadius: '8px',
-            padding: '20px',
-            maxWidth: '600px',
-            width: '100%',
-            marginBottom: '12px'
-          }}>
-            <div style={{ color: '#ff8080', fontSize: '0.8rem', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.1em' }}>
+        <div
+          style={{
+            background: '#0C0C0E',
+            color: '#F5F3EE',
+            width: '100vw',
+            height: '100vh',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontFamily:
+              "'Segoe UI Variable Text', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif",
+            padding: '40px',
+            boxSizing: 'border-box',
+          }}
+        >
+          <div
+            style={{
+              background: '#16161C',
+              border: '1px solid rgba(248, 113, 113, 0.36)',
+              borderRadius: '20px',
+              padding: '28px',
+              maxWidth: '640px',
+              width: '100%',
+              boxShadow: '0 24px 56px -18px rgba(0, 0, 0, 0.85)',
+            }}
+          >
+            <div
+              style={{
+                color: '#FCA5A5',
+                fontFamily: "'Cascadia Code', Consolas, monospace",
+                fontSize: '0.7rem',
+                fontWeight: 600,
+                marginBottom: '8px',
+                textTransform: 'uppercase',
+                letterSpacing: '0.16em',
+              }}
+            >
               Location: {this.props.name || 'root'}
             </div>
-            <div style={{ color: '#ff6060', fontSize: '0.9rem', wordBreak: 'break-word' }}>
+            <h1
+              style={{
+                fontSize: '1.25rem',
+                fontWeight: 600,
+                marginBottom: '12px',
+                color: '#F5F3EE',
+              }}
+            >
+              COMPONENT CRASH DETECTED
+            </h1>
+            <div
+              style={{
+                background: '#08080A',
+                border: '1px solid #23232C',
+                borderRadius: '10px',
+                padding: '14px 16px',
+                marginBottom: '14px',
+                color: '#FCA5A5',
+                fontSize: '0.875rem',
+                wordBreak: 'break-word',
+              }}
+            >
               {this.state.error?.message || 'Unknown error'}
             </div>
-          </div>
-          <div style={{
-            color: '#9090a8',
-            fontSize: '0.7rem',
-            fontFamily: 'monospace',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-            maxWidth: '600px',
-            width: '100%',
-            maxHeight: '300px',
-            overflow: 'auto'
-          }}>
-            {this.state.error?.stack}
+            <div
+              style={{
+                color: '#BCB8B0',
+                fontSize: '0.75rem',
+                fontFamily: "'Cascadia Code', Consolas, monospace",
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                maxHeight: '260px',
+                overflow: 'auto',
+              }}
+            >
+              {this.state.error?.stack}
+            </div>
           </div>
         </div>
       )

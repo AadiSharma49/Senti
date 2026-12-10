@@ -97,7 +97,7 @@ async function tavilyAnswer(questionRaw: string): Promise<string | null> {
  * `persona` is the caller's system prompt, so the answer sounds like Sentinel
  * rather than a search engine.
  */
-export async function answerFromWeb(question: string, persona: string): Promise<string | null> {
+export async function answerFromWeb(question: string, persona: string, deadline?: number): Promise<string | null> {
   const style =
     '\n\nAnswer the question from the web results below, out loud, in one or two sentences. ' +
     'Lead with the actual answer — a number, a name, the fact itself. ' +
@@ -120,6 +120,7 @@ export async function answerFromWeb(question: string, persona: string): Promise<
       messages: [{ role: 'user', content: `Question: ${question}\n\nWhat the web says:\n${raw}` }],
       maxTokens: 300,
       temperature: 0.6,
+      deadline,
     })
     // A slightly stiff answer beats no answer.
     return spoken?.trim() || raw
@@ -132,6 +133,7 @@ export async function answerFromWeb(question: string, persona: string): Promise<
       search: true,
       maxTokens: 300,
       temperature: 0.6,
+      deadline,
     })
     if (answer?.trim()) return answer.trim()
   }

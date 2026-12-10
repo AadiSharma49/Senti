@@ -35,12 +35,12 @@ export interface RemindersListProps {
 
 export function RemindersList({ reminders, now, onCancel, cancelling, error }: RemindersListProps) {
   return (
-    <section aria-labelledby="sentinel-reminders-title" data-testid="reminders-section">
-      <div className="mb-3">
+    <section aria-labelledby="sentinel-reminders-title" data-testid="reminders-section" className="ds-card p-5">
+      <div className="mb-3.5">
         <h4 id="sentinel-reminders-title" className="section-title">
           Reminders &amp; timers
         </h4>
-        <p className="section-sub">
+        <p className="section-sub mt-1">
           What Sentinel will remind you of. Each one shows a notification and, when it&apos;s allowed
           to speak first, says it aloud — even with this window closed. They&apos;re kept through a
           restart.
@@ -48,7 +48,7 @@ export function RemindersList({ reminders, now, onCancel, cancelling, error }: R
       </div>
 
       {error && (
-        <div role="alert" data-testid="reminders-error" className="mb-2 text-xs text-red-300">
+        <div role="alert" data-testid="reminders-error" className="mb-2.5 text-xs text-status-danger-ink">
           {error}
         </div>
       )}
@@ -56,7 +56,7 @@ export function RemindersList({ reminders, now, onCancel, cancelling, error }: R
       {reminders.length === 0 ? (
         <div
           data-testid="reminders-empty"
-          className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/45"
+          className="ds-well border-dashed p-4 text-xs leading-relaxed text-secondary"
         >
           Nothing pending. Say &ldquo;remind me to take a break in 20 minutes&rdquo;, &ldquo;set a timer
           for 10 minutes&rdquo; or &ldquo;remind me at 3 PM to call Sam&rdquo;.
@@ -68,13 +68,13 @@ export function RemindersList({ reminders, now, onCancel, cancelling, error }: R
               key={reminder.id}
               data-testid="reminder-item"
               data-reminder-id={reminder.id}
-              className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3"
+              className="ds-well flex items-center justify-between gap-3 px-4 py-3"
             >
               <div className="min-w-0">
-                <p className="truncate text-sm text-white/85" data-testid="reminder-text">
+                <p className="truncate text-sm font-medium text-primary" data-testid="reminder-text">
                   {reminderLabel(reminder)}
                 </p>
-                <p className="mt-0.5 text-[0.7rem] tabular-nums text-white/45" data-testid="reminder-due">
+                <p className="mt-0.5 font-mono text-xs tabular-nums text-muted" data-testid="reminder-due">
                   {KIND_LABEL[reminder.kind]} · {dueLine(reminder, now)}
                 </p>
               </div>
@@ -84,7 +84,7 @@ export function RemindersList({ reminders, now, onCancel, cancelling, error }: R
                 disabled={cancelling?.has(reminder.id)}
                 data-testid="reminder-cancel"
                 aria-label={`Cancel ${KIND_LABEL[reminder.kind].toLowerCase()}: ${reminderLabel(reminder)}`}
-                className="shrink-0 rounded-full border border-white/15 px-3 py-1 text-xs text-white/80 hover:border-red-400/40 hover:bg-red-500/10 hover:text-red-200 disabled:cursor-not-allowed disabled:opacity-50"
+                className="ds-btn ds-btn-danger ds-btn-sm shrink-0"
               >
                 Cancel
               </button>

@@ -45,6 +45,11 @@ const POLITE_LEAD = /^(?:(?:can|could|would|will|shall) (?:you|ya|u) |just )(?:p
 /** "what time is it, senti" — the address can trail the question too. */
 const TRAILING_ADDRESS = /(?:\s+(?:senti|sentinel|buddy|bro|mate|assistant))$/
 
+/** A transcript reduced to what was asked: lowercase, no lead-in, no politeness, no trailing address. */
+export function normalizeCommand(raw: string): string {
+  return normalize(raw)
+}
+
 function normalize(raw: string): string {
   let text = raw.toLowerCase().replace(/[’‘]/g, "'")
   text = text.replace(/\s+/g, ' ').trim()

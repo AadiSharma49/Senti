@@ -9,6 +9,9 @@ import { getSystemSnapshot, describeSystem } from '../services/systemInfo'
 import { say, deviceLang } from '../services/greetingService'
 import { runAction } from '../services/actions'
 import { answerLocalCommand } from '../services/localCommands'
+import { answerOfflineAction } from '../services/offlineActions'
+import { connectivityMode, fullyOnline, stillOffline, unavailableLine } from '../services/connectivity'
+import { clipboardContext, clipboardForRequest, clipboardReply } from '../services/clipboardContext'
 import { parseWake, parseDismiss } from '../services/wakeParse'
 import { micCaptureAllowed } from '../services/permissionCatalog'
 import { reportActivity } from '../services/statusReporter'
@@ -496,6 +499,8 @@ async function onUtterance(utterance: Utterance): Promise<void> {
 
   busy = true
   const invitationAtCapture = invitation
+  /** Set once the words are understood and being acted on — after that, a failure is owed an answer. */
+  let answering = false
   try {
     const heard = (await transcribeRaw(utterance)).trim()
     if (!heard || useWakeStore.getState().state === 'off') return
@@ -519,6 +524,7 @@ async function onUtterance(utterance: Utterance): Promise<void> {
       }
       releaseInvitation(true) // the user owns this conversation from the first accepted turn
       keepConversationAlive()
+      answering = true
       await handleTurn(heard)
       return
     }
@@ -529,6 +535,7 @@ async function onUtterance(utterance: Utterance): Promise<void> {
       if (!woke) return
       restoreSenti()
       beginConversation()
+      answering = !!command
       if (command) await handleTurn(command)
       else await ackEngaged()
       return
@@ -544,13 +551,23 @@ async function onUtterance(utterance: Utterance): Promise<void> {
     if (!woke) return
 
     beginConversation()
+    answering = !!command
     if (command) await handleTurn(command)
     else await ackEngaged()
   } catch {
-    // An IPC/network failure is not a successful action. Don't leave the
-    // conversation stuck working, holding the machine awake indefinitely.
+    // An IPC failure is not a successful action. Don't leave the conversation
+    // stuck working, holding the machine awake indefinitely — and, once a
+    // request was understood, don't leave the person guessing whether it went
+    // through: say that it didn't.
     reportActivity('Voice request interrupted', false)
-    if (inConversation) useWakeStore.setState({ state: 'listening', detail: 'Request interrupted.' })
+    if (inConversation && answering) {
+      const sorry = 'Something went wrong on my side. Try that again.'
+      useWakeStore.setState({ state: 'speaking', detail: sorry })
+      try { await say({ text: sorry, audio: null }, deviceLang()) } catch { /* the HUD already says it */ }
+      if (inConversation) useWakeStore.setState({ state: 'listening', detail: 'Listening…' })
+    } else if (inConversation) {
+      useWakeStore.setState({ state: 'listening', detail: 'Request interrupted.' })
+    }
   } finally {
     busy = false
     if (inConversation) keepConversationAlive()
@@ -576,7 +593,9 @@ async function deliverReply(
   userText: string,
   spoken: string,
   audio: string | null,
-  privateResult: boolean
+  privateResult: boolean,
+  /** False for "I'm offline right now": said, but not part of what the model is later shown. */
+  keep = true
 ): Promise<void> {
   const lang = deviceLang()
 
@@ -587,7 +606,7 @@ async function deliverReply(
   if (privateResult && useSettingsStore.getState().permissions.codeBridge) {
     useWakeStore.setState({ editorResult: spoken })
   }
-  if (!privateResult && userText.length <= 4000 && spoken.length <= 4000) {
+  if (keep && !privateResult && userText.length <= 4000 && spoken.length <= 4000) {
     history.push({ role: 'user', content: userText }, { role: 'assistant', content: spoken })
     history = history.slice(-HISTORY_TURNS)
   }
@@ -629,6 +648,33 @@ async function handleTurn(text: string): Promise<void> {
     return
   }
 
+  // Clipboard context is read HERE and nowhere else: not on a timer, not in
+  // the background, and only when this request itself points at the clipboard.
+  // When it points at it but cannot be used (an image, a file, an empty
+  // clipboard), that is answered from here and never reaches the model.
+  const clipboard = await clipboardForRequest(text)
+  const clipboardLine = clipboardReply(clipboard)
+  if (clipboardLine !== null) {
+    await deliverReply(text, clipboardLine, null, false)
+    return
+  }
+
+  // Everything past this point needs the model. When it can't be reached, two
+  // things still hold: an action on the local allowlist that can be recognised
+  // from the words alone is carried out, and anything else is answered at once
+  // with a plain "I'm offline" — never a wait on a connection that isn't there.
+  if (!fullyOnline()) {
+    const acted = await answerOfflineAction(text)
+    if (acted) {
+      await deliverReply(text, acted.text, null, false)
+      return
+    }
+    if (connectivityMode() === 'offline' && (await stillOffline())) {
+      await deliverReply(text, unavailableLine(), null, false, false)
+      return
+    }
+  }
+
   reportActivity('Responding to a voice request', true)
 
   const lang = deviceLang()
@@ -649,10 +695,20 @@ async function handleTurn(text: string): Promise<void> {
     lang,
     snap ? describeSystem(snap) : null,
     ctxForLlm,
-    true
+    true,
+    undefined,
+    clipboardContext(clipboard)
   )
   if (!inConversation) {
     reportActivity('Idle', false)
+    return
+  }
+  if (reply.failure) {
+    // Found out the hard way that the model is unavailable. The same local
+    // allowlist applies; failing that, say so — and keep the apology out of
+    // the history the model sees once it is back.
+    const acted = await answerOfflineAction(text)
+    await deliverReply(text, acted?.text ?? reply.text, null, false, !!acted)
     return
   }
   let spoken = reply.text

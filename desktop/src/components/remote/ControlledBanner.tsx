@@ -16,17 +16,17 @@ export default function ControlledBanner() {
 
   return (
     <div
-      className="fixed left-1/2 top-3 z-[80] flex -translate-x-1/2 items-center gap-3 rounded-full border border-amber-400/50 bg-black/80 px-4 py-2 text-sm text-white shadow-lg backdrop-blur"
+      className="fixed left-1/2 top-3 z-[80] flex -translate-x-1/2 items-center gap-3 rounded-full border border-status-warning/55 bg-bg-panel px-4 py-2 text-sm font-medium text-primary shadow-ds-elevated backdrop-blur-md"
       style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
     >
       <span className="relative flex h-2.5 w-2.5">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
-        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-500" />
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-warning opacity-75" />
+        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-status-warning" />
       </span>
       Someone is controlling this PC remotely
       <button
         onClick={() => void endControlSession()}
-        className="rounded-full border border-red-400/50 bg-red-500/15 px-3 py-1 text-xs font-medium text-red-200 hover:bg-red-500/30"
+        className="rounded-full border border-status-danger/45 bg-status-danger/15 px-3 py-1 text-xs font-semibold text-status-danger-ink transition hover:bg-status-danger/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         Stop
       </button>

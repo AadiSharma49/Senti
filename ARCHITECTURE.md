@@ -52,6 +52,46 @@ maps through `actionPermissions.ts`, and `actionPermissions.test.ts` parses both
 drift out of sync or bypass its permission switch. Unknown actions fail shut,
 and there is no arbitrary shell-execution tool.
 
+**Without the network.** Every backend call goes through one function in the
+main process (`apiRequest`), and `fetch` has no timeout of its own — so a server
+that accepted a connection and then went quiet used to leave a voice turn
+"working" until Node gave up five minutes later, with every later utterance
+dropped. Now each call is bounded twice: `electron/apiTransport.ts` aborts it at
+a per-route deadline (15 s; 25 s for chat; 30 s for screenshots and files; 4 s
+for a ping), and the renderer's `api()` adds two seconds of its own in case the
+bridge itself never answers. Each response carries what happened on the wire —
+`reached`, `unreachable`, `timeout`, or `none` when nothing was sent — and
+`services/connectivity.ts` turns that evidence into one of three states:
+
+| State | Meaning | What is said |
+| --- | --- | --- |
+| `online` | Everything answers | — |
+| `degraded` | The server answers; no model behind it does (`degraded: true` from the chat route, a 5xx, or a chat timeout while a ping succeeds) | *"My brain isn't responding right now…"* |
+| `offline` | The server cannot be reached | *"I'm offline right now…"* / *"I can't reach my servers right now…"* |
+
+One failed call is confirmed by a ping (`GET /api/device/ping` — no token, no
+database, rate limited) before anything is shown. While offline the ping repeats
+at 3 s, doubling to 30 s; any ordinary call that gets through also restores
+`online` at once, and a question asked while offline takes one quick look
+first. `degraded` clears on the next real answer, or after a minute so the next
+question is allowed to find out. A question that has waited 8 s triggers a
+reachability check, and is abandoned only if that fails too.
+
+Offline, the turn handler in `wakeStore.ts` still runs the local fast path
+(time, date, battery, volume, apps, reminders, timers) exactly as before — it
+never touched the network — and `services/offlineActions.ts` recognises the
+plain wordings of allowlisted actions that the model would otherwise have
+chosen. It is a strict, end-anchored phrase table over `ACTION_PERMISSIONS`,
+consulted only when the model is unavailable, and every match goes through
+`runAction`: permission switch, confirmation prompt, action log and main's own
+allowlists unchanged. "I'm offline" lines are spoken but kept out of the
+conversation history and out of memory.
+
+On the server, model and voice calls share a budget (`dashboard/lib/deadline.ts`:
+12 s per call, 18 s for all model calls in one reply, voice capped to what is
+left of 22 s), so an unreachable provider ends in an honest `degraded` reply
+before the desktop stops waiting.
+
 **Editor commands.** Eight additional tools target the paired VS Code workspace.
 `open_editor_file(path)` uses the editor's `open_file` command; it does not replace
 Windows `open_file(query)`. Electron main owns the opt-in `127.0.0.1:9876`
@@ -296,6 +336,9 @@ used during active screen sharing.
 | `inputDelivery.test.ts`, `remoteKeyboard.test.ts` | Sequenced input ordering, coalescing, and stuck-key release |
 | `vadThreshold.test.ts`, `audioNormalize.test.ts` | Adaptive noise-floor speech cutoff and quiet-mic gain normalization |
 | `memoryRecall.test.ts`, `stuckSignal.test.ts` | Lexical memory ranking and dwell/revisit stuck detection |
+| `apiTransport.test.ts`, `api.test.ts` | Against real sockets: a server that accepts and never answers, a body that stalls half way, and a dead port all resolve by the deadline with a plain outcome — through `fetchWithDeadline`, the `senti:api` handler, and the renderer bridge |
+| `connectivity.test.ts`, `offlineMode.test.ts` | One failure is confirmed before "offline" is shown; probing backs off and recovers with no restart; local commands, reminders, timers and allowlisted actions work with the network down; a silent connection is answered, never waited on; "I'm offline" stays out of history |
+| `offlineActions.test.ts`, `connectivityIndicator.test.tsx`, `chatRouteDegraded.test.ts` | The offline phrase table accepts plain commands and refuses look-alikes and anything outside the allowlist; the indicator differs by shape and word in all three states; the chat route flags a reply no model produced |
 | `security.integration.test.mjs` | Consolidated end-to-end security suite: Electron & dashboard CSP headers, Electron navigation guards, 429 rate limits (`device/link`, `remote/pin`, `vision`, `commands`), PIN lockout surviving session restart, `DevicesManager` / `AccountDangerZone` UI confirmations wired to real API routes, and the `/api/device/screen` frame size cap with the real desktop `screenShare.ts` upload path fitting frames to it |
 
 ```bash

@@ -1,12 +1,14 @@
 import { askSenti, type ChatTurn } from './assistantService'
+import { collectDailyBriefing } from './dailyBriefing'
 import { getSystemSnapshot, describeSystem } from './systemInfo'
 import { say, deviceLang, isManualSpeechActive } from './greetingService'
 import { useWakeStore, type WakeState } from '../state/wakeStore'
-import { isQuietHours, useSettingsStore } from '../state/settingsStore'
+import { proactivePolicyAllows, localDateKey, localWallTime, useSettingsStore, type SettingsState } from '../state/settingsStore'
 import { useProactiveLogStore } from '../state/proactiveLogStore'
 import { useUiStore } from '../state/uiStore'
 import { reflect } from './reflection'
 import { noteVisit, noteDwell, looksStuck, type Attention } from './stuckSignal'
+import { isWallTime } from '../../../shared/proactiveTypes'
 
 /**
  * Senti speaking first.
@@ -37,6 +39,8 @@ const COOLDOWN_MS = 12 * 60_000
 const DWELL_MS = 25 * 60_000
 /** Nothing at all for this long after startup — let the user settle in. */
 const WARMUP_MS = 3 * 60_000
+/** Short retry when a due daily briefing waits for manual audio or a busy tick. */
+const BRIEFING_RETRY_MS = 2_000
 
 
 interface Focus {
@@ -57,21 +61,52 @@ interface Generation {
 
 let generation: Generation | null = null
 let unsubscribe: (() => void) | null = null
+let wakeUnsubscribe: (() => void) | null = null
+let uiUnsubscribe: (() => void) | null = null
 let timer: number | null = null
 let minuteTimer: number | null = null
+let briefingTimer: number | null = null
+let briefingAbort: (() => void) | null = null
+let briefingBusy = false
+let briefingCommitted = false
 let reflecting = false // even across generations: wait for detached work to settle
 let startedAt = 0
 let lastSpokeAt = -Infinity
 const mentioned = new Set<string>()
 
-function policyAllows({ permissions, quietHours } = useSettingsStore.getState()): boolean {
-  return permissions.proactive && !isQuietHours(quietHours)
+/** Opted in, outside quiet hours and not in focus mode — the same rule every automatic action asks. */
+function policyAllows(state: SettingsState = useSettingsStore.getState()): boolean {
+  return proactivePolicyAllows(state)
+}
+
+function briefingEnabled({ dailyBriefing } = useSettingsStore.getState()): boolean {
+  return dailyBriefing.enabled === true && isWallTime(dailyBriefing.time)
+}
+
+function briefingPermittedNow(state: SettingsState = useSettingsStore.getState(), now = new Date()): boolean {
+  if (!policyAllows(state) || !briefingEnabled(state)) return false
+  if (state.dailyBriefing.skippedDate === localDateKey(now)) return false
+  if (!briefingCommitted && localWallTime(now) < state.dailyBriefing.time) return false
+  return true
+}
+
+function conversationIdle(): boolean {
+  const wake = useWakeStore.getState()
+  return !wake.talking && (wake.state === 'listening' || wake.state === 'off')
+}
+
+function clearBriefingTimer(): void {
+  if (briefingTimer !== null) {
+    window.clearTimeout(briefingTimer)
+    briefingTimer = null
+  }
 }
 
 function invalidate(): void {
   const old = generation
   generation = null
   old?.controller.abort()
+  briefingAbort?.()
 }
 
 // After sleep, both ends of a quiet period may have passed without any timer
@@ -110,10 +145,13 @@ export async function withProactivePermission(
 // Check the local clock on the minute too, including during long-running speech.
 function watchPolicy(): void {
   if (minuteTimer !== null) window.clearTimeout(minuteTimer)
-  const { permissions, quietHours } = useSettingsStore.getState()
+  const state = useSettingsStore.getState()
+  const { permissions, quietHours } = state
   minuteTimer = unsubscribe && permissions.proactive && quietHours.enabled
     ? window.setTimeout(watchPolicy, 60_000 - Date.now() % 60_000) : null
   syncPolicy()
+  if (briefingAbort && !briefingPermittedNow(state)) briefingAbort()
+  scheduleBriefing()
 }
 
 /** Windows that are noise, not activity. */
@@ -136,7 +174,11 @@ async function tick(): Promise<void> {
   const gen = syncPolicy(tickAt)
   if (!gen) return
   gen.lastTickAt = tickAt // healthy heartbeats continue even during a slow request
-  if (gen.busy || tickAt - startedAt < WARMUP_MS) return
+  if (!briefingBusy && briefingDueAndReady(tickAt)) {
+    void runDailyBriefing()
+    return
+  }
+  if (gen.busy || briefingBusy || tickAt - startedAt < WARMUP_MS) return
   const allowed = () => live(gen)
   gen.busy = true
   try {
@@ -274,6 +316,189 @@ async function speakAbout(gen: Generation, focus: Focus, dwellMs: number, stuck:
   }
 }
 
+function briefingDueAndReady(nowMs = Date.now()): boolean {
+  const state = useSettingsStore.getState()
+  if (!policyAllows(state) || !briefingEnabled(state)) return false
+  const now = new Date(nowMs)
+  const today = localDateKey(now)
+  const { dailyBriefing } = state
+  if (
+    dailyBriefing.lastRunDate === today ||
+    dailyBriefing.lastDeliveredDate === today ||
+    dailyBriefing.skippedDate === today
+  ) {
+    return false
+  }
+  if (localWallTime(now) < dailyBriefing.time) return false
+  return !useUiStore.getState().settingsOpen && conversationIdle() && !generation?.busy && !isManualSpeechActive()
+}
+
+function scheduleBriefing(afterIncompleteAttempt = false): void {
+  clearBriefingTimer()
+  if (!unsubscribe || briefingBusy) return
+  const state = useSettingsStore.getState()
+  if (!policyAllows(state) || !briefingEnabled(state)) return
+
+  const now = new Date()
+  const today = localDateKey(now)
+  const { dailyBriefing } = state
+  const doneOrSkipped =
+    dailyBriefing.lastRunDate === today ||
+    dailyBriefing.lastDeliveredDate === today ||
+    dailyBriefing.skippedDate === today
+  const [hour, minute] = dailyBriefing.time.split(':').map(Number)
+
+  if (!doneOrSkipped) {
+    const targetToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0, 0)
+    const waitMs = targetToday.getTime() - now.getTime()
+    if (waitMs > 0) {
+      briefingTimer = window.setTimeout(() => void runDailyBriefing(), waitMs)
+      return
+    }
+    if (useUiStore.getState().settingsOpen || !conversationIdle()) return
+    if (afterIncompleteAttempt) {
+      briefingTimer = window.setTimeout(() => void runDailyBriefing(), CHECK_MS)
+      return
+    }
+    if (generation?.busy || isManualSpeechActive()) {
+      briefingTimer = window.setTimeout(() => void runDailyBriefing(), BRIEFING_RETRY_MS)
+      return
+    }
+    void runDailyBriefing()
+    return
+  }
+
+  const targetTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, hour, minute, 0, 0)
+  const tomorrowMs = Math.max(1_000, targetTomorrow.getTime() - now.getTime())
+  briefingTimer = window.setTimeout(() => void runDailyBriefing(), tomorrowMs)
+}
+
+async function runDailyBriefing(): Promise<void> {
+  briefingTimer = null
+  if (briefingBusy) return
+  const startAt = Date.now()
+  const synced = syncPolicy(startAt)
+  if (!synced) return
+  const gen: Generation = synced
+  gen.lastTickAt = startAt
+
+  const startDate = new Date(startAt)
+  const state = useSettingsStore.getState()
+  const today = localDateKey(startDate)
+  if (
+    !briefingPermittedNow(state, startDate) ||
+    state.dailyBriefing.lastRunDate === today ||
+    state.dailyBriefing.lastDeliveredDate === today
+  ) {
+    scheduleBriefing()
+    return
+  }
+
+  if (useUiStore.getState().settingsOpen || !conversationIdle()) return
+  if (gen.busy || isManualSpeechActive()) {
+    scheduleBriefing()
+    return
+  }
+
+  const wake = useWakeStore.getState()
+  const previousHidden = Boolean(wake.hidden)
+  const previous = { state: wake.state, detail: wake.detail }
+  let expected: { state: WakeState; detail: string } = previous
+  const speech = new AbortController()
+  let hudRequested = false
+  let hideTimer: number | null = null
+
+  const ownsState = () => {
+    const current = useWakeStore.getState()
+    return (
+      !current.talking &&
+      Boolean(current.hidden) === previousHidden &&
+      current.state === expected.state &&
+      current.detail === expected.detail
+    )
+  }
+  const canOffer = () => live(gen) && briefingPermittedNow() && !isManualSpeechActive()
+  const allowed = () =>
+    canOffer() && !speech.signal.aborted && ownsState() && !useUiStore.getState().settingsOpen
+
+  const unwatch = useWakeStore.subscribe(() => {
+    if (!ownsState()) close()
+  })
+  gen.controller.signal.addEventListener('abort', close, { once: true })
+
+  function close(): void {
+    if (briefingAbort === close) briefingAbort = null
+    if (speech.signal.aborted) return
+    unwatch()
+    gen.controller.signal.removeEventListener('abort', close)
+    if (hideTimer !== null) window.clearTimeout(hideTimer)
+    speech.abort()
+    if (!ownsState()) return
+    try {
+      if (hudRequested) void Promise.resolve(window.senti?.hudHide?.()).catch(() => {})
+    } catch {
+      // The bridge may already have gone away; still restore the wake state.
+    }
+    if (expected !== previous && ownsState()) useWakeStore.setState(previous)
+  }
+
+  briefingBusy = true
+  briefingCommitted = false
+  briefingAbort = close
+  let evaluatedToday = false
+
+  try {
+    if (!allowed()) return
+    const summary = await collectDailyBriefing(allowed, Date.now())
+    if (!allowed()) return
+
+    const runDay = localDateKey(new Date())
+    if (!summary) {
+      evaluatedToday = true
+      useSettingsStore.getState().recordDailyBriefingRun(runDay, false)
+      return
+    }
+
+    const bridge = globalThis.window?.senti
+    if (!previousHidden && typeof bridge?.hudShowProactive === 'function') {
+      hudRequested = bridge.hudShowProactive() === true
+      if (!hudRequested || !allowed()) return
+    }
+    if (typeof bridge?.notifyProactive === 'function') {
+      if (!bridge.notifyProactive('Daily briefing', summary.notification) || !allowed()) return
+    }
+
+    if (!previousHidden) {
+      expected = { state: 'speaking', detail: summary.spoken }
+      useWakeStore.setState(expected)
+      if (!allowed()) return
+    }
+
+    briefingCommitted = true
+    evaluatedToday = true
+    lastSpokeAt = Date.now()
+    useSettingsStore.getState().recordDailyBriefingRun(runDay, true)
+    useProactiveLogStore.getState().record(summary.spoken, summary.reason)
+
+    if (!allowed()) return
+    await say({ text: summary.spoken, audio: null }, deviceLang(), speech.signal, allowed)
+    if (!allowed()) return
+
+    if (expected !== previous) {
+      expected = previous
+      useWakeStore.setState(previous)
+    }
+    if (hudRequested && allowed()) hideTimer = window.setTimeout(close, 1200)
+  } catch {
+    // Never let an unprompted briefing break anything.
+  } finally {
+    briefingBusy = false
+    briefingCommitted = false
+    if (hideTimer === null) close()
+    scheduleBriefing(!evaluatedToday)
+  }
+}
+
 export function startProactive(): void {
   if (unsubscribe) return
   startedAt = Date.now()
@@ -283,7 +508,15 @@ export function startProactive(): void {
     // A suspended renderer's boundary timer may be overdue when the user edits
     // the schedule. Never let that edit revive a generation that was blocked.
     if (generation && !policyAllows(previous)) invalidate()
+    if (briefingAbort && !briefingPermittedNow(previous)) briefingAbort()
     watchPolicy()
+  })
+  wakeUnsubscribe = useWakeStore.subscribe(() => {
+    if (!briefingBusy && briefingEnabled() && conversationIdle()) scheduleBriefing()
+  })
+  uiUnsubscribe = useUiStore.subscribe(() => {
+    if (useUiStore.getState().settingsOpen) briefingAbort?.()
+    else if (!briefingBusy && briefingEnabled()) scheduleBriefing()
   })
   timer = window.setInterval(() => void tick(), CHECK_MS)
   watchPolicy()
@@ -291,9 +524,12 @@ export function startProactive(): void {
 
 export function stopProactive(): void {
   unsubscribe?.()
-  unsubscribe = null
+  wakeUnsubscribe?.()
+  uiUnsubscribe?.()
+  unsubscribe = wakeUnsubscribe = uiUnsubscribe = null
   if (timer !== null) window.clearInterval(timer)
   if (minuteTimer !== null) window.clearTimeout(minuteTimer)
+  clearBriefingTimer()
   timer = minuteTimer = null
   invalidate()
 }

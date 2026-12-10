@@ -17,16 +17,22 @@ export default async function SettingsPage() {
 
       <div className="grid gap-6">
         <Card>
-          <h2 className="text-lg font-semibold text-white">Account</h2>
+          <div className="ds-eyebrow mb-1">Identity</div>
+          <h2 className="font-display text-lg font-semibold tracking-[-0.012em] text-primary">
+            Account
+          </h2>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Field label="Name" value={name} />
             <Field label="Email" value={email} />
           </div>
         </Card>
 
-        <Card>
-          <h2 className="text-lg font-semibold text-white">Danger zone</h2>
-          <p className="mt-1 text-sm text-white/50">
+        <Card className="border-status-danger/30">
+          <div className="ds-label mb-1 text-status-danger-ink">Security &amp; revocation</div>
+          <h2 className="font-display text-lg font-semibold tracking-[-0.012em] text-primary">
+            Danger zone
+          </h2>
+          <p className="mt-1.5 text-sm leading-relaxed text-secondary">
             Revoke active sessions and paired device tokens, or permanently delete your Sentinel account.
           </p>
           <AccountDangerZone clerkEnabled={clerkBackendEnabled} />
@@ -38,9 +44,9 @@ export default async function SettingsPage() {
 
 function Field({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-2xl bg-white/[0.03] p-4">
-      <div className="text-xs uppercase tracking-[0.15em] text-white/40">{label}</div>
-      <div className="mt-1 text-white/90">{value}</div>
+    <div className="ds-well p-4">
+      <div className="ds-label">{label}</div>
+      <div className="mt-1.5 text-sm font-medium text-primary">{value}</div>
     </div>
   )
 }

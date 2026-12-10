@@ -1,6 +1,6 @@
 import { reminderAlert, type DueReminder } from '../../../shared/reminderTypes'
 import { deviceLang, isManualSpeechActive, say } from './greetingService'
-import { isQuietHours, useSettingsStore } from '../state/settingsStore'
+import { proactivePolicyAllows, useSettingsStore } from '../state/settingsStore'
 import { useWakeStore, type WakeState } from '../state/wakeStore'
 
 /**
@@ -31,9 +31,9 @@ let drainingRun = 0
 let generation = 0
 const queue: DueReminder[] = []
 
-/** The same rule as everything else Sentinel says first. */
-export function canSpeakUnprompted({ permissions, quietHours } = useSettingsStore.getState()): boolean {
-  return permissions.proactive && !isQuietHours(quietHours)
+/** The same rule as everything else Sentinel says first: opted in, not quiet hours, not in focus mode. */
+export function canSpeakUnprompted(state = useSettingsStore.getState()): boolean {
+  return proactivePolicyAllows(state)
 }
 
 function idle(): boolean {
@@ -65,6 +65,8 @@ async function announce(due: DueReminder, run: number): Promise<void> {
   }
   // The moment you start talking, the alert stops and the floor is yours.
   const unwatch = useWakeStore.subscribe(() => { if (!owns()) speech.abort() })
+  // So does the moment a call, a presentation or quiet hours begins.
+  const unwatchPolicy = useSettingsStore.subscribe(() => { if (!canSpeakUnprompted()) speech.abort() })
   // A dismissed Sentinel stays out of sight: the alert is heard, not shown.
   const showHud = !wake.hidden
   try {
@@ -80,6 +82,7 @@ async function announce(due: DueReminder, run: number): Promise<void> {
     ])
   } finally {
     unwatch()
+    unwatchPolicy()
     if (showHud && owns()) {
       expected = previous
       useWakeStore.setState(previous)

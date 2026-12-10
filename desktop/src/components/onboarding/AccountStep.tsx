@@ -58,8 +58,8 @@ export default function AccountStep({ onLinked }: AccountStepProps) {
 
   if (linked) {
     return (
-      <div className="flex items-center gap-2 rounded-2xl border border-green-400/30 bg-green-500/10 p-4 text-sm text-green-300">
-        <span className="inline-block h-2 w-2 rounded-full bg-green-400" />
+      <div className="ds-callout-success flex items-center gap-2.5 p-4 text-sm font-medium text-status-success-ink">
+        <span className="inline-block h-2 w-2 rounded-full bg-status-success" />
         Linked to your Sentinel account.
       </div>
     )
@@ -67,13 +67,13 @@ export default function AccountStep({ onLinked }: AccountStepProps) {
 
   return (
     <div className="grid gap-4">
-      <p className="text-sm text-secondary">
+      <p className="text-sm leading-relaxed text-secondary">
         Sentinel needs to know whose computer this is. Sign in on your dashboard, open{' '}
-        <span className="text-white">Devices</span>, click <span className="text-white">Link a device</span>,
-        and paste the pairing token here.
+        <span className="font-medium text-primary">Devices</span>, click{' '}
+        <span className="font-medium text-primary">Link a device</span>, and paste the pairing token here.
       </p>
 
-      <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs text-secondary">
+      <div className="ds-well px-4 py-3 text-xs text-secondary">
         Your dashboard: <span className="font-mono text-accent">{apiBase()}/dashboard/devices</span>
       </div>
 
@@ -86,21 +86,19 @@ export default function AccountStep({ onLinked }: AccountStepProps) {
         placeholder="Paste your pairing token"
         spellCheck={false}
         autoFocus
-        className="input-glass font-mono"
+        className="ds-input font-mono"
       />
 
       {error && (
-        <div className="rounded-2xl border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-200">{error}</div>
+        <div role="alert" className="ds-callout-danger p-3.5 text-sm text-status-danger-ink">
+          {error}
+        </div>
       )}
 
       <button
         onClick={() => void submit()}
         disabled={!token.trim() || busy}
-        className={`justify-self-start rounded-2xl px-6 py-3 text-sm font-semibold transition ${
-          token.trim() && !busy
-            ? 'bg-accent text-black hover:bg-accent-glow'
-            : 'cursor-not-allowed bg-white/10 text-white/40'
-        }`}
+        className="ds-btn ds-btn-primary ds-btn-lg justify-self-start"
       >
         {busy ? 'Verifying…' : 'Link this device'}
       </button>

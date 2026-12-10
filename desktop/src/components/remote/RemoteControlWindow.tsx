@@ -278,12 +278,16 @@ export default function RemoteControlWindow({
   }
 
   return (
-    <div className="fixed inset-0 z-[70] flex flex-col bg-black text-white">
-      <div className="flex items-center justify-between border-b border-white/10 bg-[#070a0e] px-4 py-2">
-        <div className="flex items-center gap-2 text-sm">
-          <span className={`h-2 w-2 rounded-full ${phase === 'live' ? 'bg-green-400' : 'bg-amber-400'}`} />
-          <span className="font-semibold">{deviceName}</span>
-          <span className="text-white/40">
+    <div className="fixed inset-0 z-[70] flex flex-col bg-bg-inset text-primary">
+      <div className="flex items-center justify-between border-b border-line-subtle bg-bg-soft px-4 py-2.5">
+        <div className="flex items-center gap-2.5 text-sm">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              phase === 'live' ? 'bg-status-success' : 'bg-status-warning'
+            }`}
+          />
+          <span className="font-display font-semibold text-primary">{deviceName}</span>
+          <span className="font-mono text-xs text-muted">
             {phase === 'live'
               ? <RemoteLinkStatus rtcReady={rtcReady} playing={playing} hasFallback={!!frame} jpegFps={jpegFps} />
               : 'connecting'}
@@ -296,7 +300,7 @@ export default function RemoteControlWindow({
               disabled={locked}
               onChange={(e) => setQuality(e.target.value as QualityPreset)}
               title="More pixels or more frames — a fixed connection can't give you both"
-              className="rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs text-white outline-none focus:border-accent/60"
+              className="ds-select w-auto px-3 py-1 text-xs"
             >
               {(Object.keys(QUALITY) as QualityPreset[]).map((k) => (
                 <option key={k} value={k}>
@@ -309,10 +313,8 @@ export default function RemoteControlWindow({
             <button
               onClick={toggleLock}
               title="Capture the mouse and send movement instead of position — needed for games"
-              className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
-                locked
-                  ? 'border-green-400 bg-green-400 text-black'
-                  : 'border-white/15 text-white/80 hover:bg-white/10'
+              className={`ds-btn ds-btn-sm ${
+                locked ? 'ds-btn-primary' : 'ds-btn-secondary'
               }`}
             >
               {locked ? 'Playing — Esc to release' : 'Game mode'}
@@ -320,7 +322,7 @@ export default function RemoteControlWindow({
           )}
           <button
             onClick={onClose}
-            className="rounded-full border border-white/15 px-3 py-1 text-xs text-white/80 hover:bg-white/10"
+            className="ds-btn ds-btn-secondary ds-btn-sm"
           >
             Disconnect (Esc)
           </button>
@@ -332,7 +334,7 @@ export default function RemoteControlWindow({
           ref={surfaceRef}
           // Let the OS draw the local pointer; don't repaint React on every move.
           style={{ cursor: locked ? 'none' : 'default' }}
-          className="relative flex flex-1 items-center justify-center overflow-hidden bg-black"
+          className="relative flex flex-1 items-center justify-center overflow-hidden bg-bg-inset"
           onMouseMove={onMove}
           onMouseDown={onClick}
           onContextMenu={(e) => e.preventDefault()}
@@ -367,18 +369,19 @@ export default function RemoteControlWindow({
                 className="h-full w-full select-none object-contain"
               />
             ) : (
-              <div className="text-sm text-white/40">Waiting for {deviceName}&apos;s screen…</div>
+              <div className="text-sm text-muted">Waiting for {deviceName}&apos;s screen…</div>
             ))}
         </div>
       ) : (
-        <div className="flex flex-1 items-center justify-center px-6">
-          <div className="w-full max-w-sm text-center">
+        <div className="bg-ambient flex flex-1 items-center justify-center px-6">
+          <div className="ds-shell w-full max-w-sm p-7 text-center">
             {phase === 'pin' && (
               <>
-                <div className="mb-1 text-lg font-semibold">
+                <div className="ds-eyebrow mb-1.5">Remote Authentication</div>
+                <div className="mb-1 font-display text-lg font-semibold text-primary">
                   {viaEmail ? 'Check your email' : 'Remote PIN'}
                 </div>
-                <p className="mb-4 text-sm text-white/50">{message}</p>
+                <p className="mb-5 text-sm leading-relaxed text-secondary">{message}</p>
                 <input
                   autoFocus
                   type={viaEmail ? 'text' : 'password'}
@@ -386,25 +389,29 @@ export default function RemoteControlWindow({
                   value={pin}
                   onChange={(e) => setPin(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && void submitPin()}
-                  className="w-full rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-center text-lg tracking-[0.4em] outline-none focus:border-accent/60"
+                  className="ds-input px-4 py-3 text-center font-mono text-lg tracking-[0.4em]"
                   placeholder={viaEmail ? '000000' : '••••'}
                 />
                 <button
                   onClick={() => void submitPin()}
-                  className="mt-3 w-full rounded-xl bg-accent px-4 py-3 font-semibold text-black"
+                  className="ds-btn ds-btn-primary ds-btn-lg mt-3.5 w-full"
                 >
                   Connect
                 </button>
               </>
             )}
-            {phase === 'connecting' && <div className="text-sm text-white/50">Starting session…</div>}
+            {phase === 'connecting' && (
+              <div className="py-4 font-mono text-sm text-secondary">Starting session…</div>
+            )}
             {phase === 'error' && (
               <>
-                <div className="mb-2 text-lg font-semibold text-red-300">Can&apos;t connect</div>
-                <p className="text-sm text-white/60">{message}</p>
+                <div className="mb-2 font-display text-lg font-semibold text-status-danger-ink">
+                  Can&apos;t connect
+                </div>
+                <p className="text-sm leading-relaxed text-secondary">{message}</p>
                 <button
                   onClick={onClose}
-                  className="mt-4 rounded-xl border border-white/15 px-4 py-2 text-sm hover:bg-white/10"
+                  className="ds-btn ds-btn-secondary mt-5"
                 >
                   Close
                 </button>

@@ -1,6 +1,6 @@
 import { api } from './api'
 import { contextStill, setContextCapture } from './screenShare'
-import { isQuietHours, useSettingsStore } from '../state/settingsStore'
+import { proactivePolicyAllows, useSettingsStore } from '../state/settingsStore'
 import { screenContextAllowed } from './permissionCatalog'
 import { useScreenContextStore, type ScreenContext } from '../state/screenContextStore'
 
@@ -40,8 +40,9 @@ interface VisionContextResponse extends VisionContextPayload {
   context?: VisionContextPayload
 }
 
-function isAllowed({ permissions, quietHours } = useSettingsStore.getState()): boolean {
-  return screenContextAllowed(permissions) && permissions.proactive && !isQuietHours(quietHours)
+/** Screen context is an automatic action: it pauses for the switch, quiet hours and focus mode alike. */
+function isAllowed(state = useSettingsStore.getState()): boolean {
+  return screenContextAllowed(state.permissions) && proactivePolicyAllows(state)
 }
 
 const minute = () => Math.floor(Date.now() / 60_000)

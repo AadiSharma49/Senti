@@ -22,6 +22,7 @@ import RemoteControlWindow from '../remote/RemoteControlWindow'
 import RemoteFiles from '../remote/RemoteFiles'
 import CodeBridgeSettings from './CodeBridgeSettings'
 import ScreenContextHistory from './ScreenContextHistory'
+import ClipboardContextHistory from './ClipboardContextHistory'
 import ScreenshotFolderLink from './ScreenshotFolderLink'
 import DesktopActionLog from './DesktopActionLog'
 import PermissionList from './PermissionList'
@@ -29,6 +30,7 @@ import MemorySection from './MemorySection'
 import RemindersSection from './RemindersSection'
 import ProactiveControls from './ProactiveControls'
 import UpdateSection from './UpdateSection'
+import ConnectivityBadge, { ConnectivityNotice } from './ConnectivityBadge'
 import { useUpdateStore } from '../../state/updateStore'
 import type { SentinelMemory } from '../../vite-env'
 
@@ -393,30 +395,50 @@ export default function SettingsPanel() {
       animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 0.99 }}
       transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-      className="fixed inset-0 z-50 flex flex-col text-white"
-      style={{ pointerEvents: 'auto', background: 'radial-gradient(ellipse at 50% -10%, rgba(0,90,120,0.28), transparent 55%), #070a0e' }}
+      className="bg-ambient fixed inset-0 z-50 flex flex-col text-primary"
+      style={{ pointerEvents: 'auto' }}
     >
       {/* Home header */}
-      <div className={`flex items-center justify-between border-b border-white/10 px-7 py-5${updateFeedUnavailable ? ' flex-wrap gap-2' : ''}`}>
+      <div
+        className={`flex items-center justify-between border-b border-line-subtle bg-bg-soft px-7 py-4 backdrop-blur-md${
+          updateFeedUnavailable ? ' flex-wrap gap-2' : ''
+        }`}
+      >
         <div className="flex items-center gap-3">
-          <span className="relative flex h-9 w-9 items-center justify-center">
-            <span className="absolute inset-0 rounded-full border border-accent/50" />
-            <span className="h-2.5 w-2.5 rounded-full bg-accent" />
+          <span className="relative flex h-9 w-9 shrink-0 items-center justify-center text-accent" aria-hidden="true">
+            <svg width="36" height="36" viewBox="0 0 36 36" fill="none" className="absolute inset-0">
+              <circle cx="18" cy="18" r="16" stroke="currentColor" strokeOpacity="0.4" strokeWidth="1.25" />
+              <circle
+                cx="18"
+                cy="18"
+                r="16"
+                stroke="currentColor"
+                strokeOpacity="0.88"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeDasharray="20 82"
+              />
+              <circle cx="18" cy="18" r="10.5" stroke="currentColor" strokeOpacity="0.28" strokeWidth="1" />
+            </svg>
+            <span className="h-2.5 w-2.5 rounded-full bg-accent shadow-[0_0_12px_rgba(240,164,41,0.5)]" />
           </span>
           <div>
-            <div className="font-display text-lg font-semibold tracking-[0.14em] text-white">SENTINEL</div>
-            <div className="text-[0.6rem] uppercase tracking-[0.3em] text-accent/80">Control Center</div>
+            <div className="font-display text-base font-semibold tracking-[0.12em] text-primary">SENTINEL</div>
+            <div className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.22em] text-accent">
+              Control Center
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-2.5">
+          <ConnectivityBadge />
           {updateFeedUnavailable ? (
             <button
               type="button"
               data-testid="settings-header-update-pill"
               onClick={() => document.getElementById('sentinel-updates-title')?.scrollIntoView({ block: 'start' })}
-              className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/10 px-2.5 py-1 text-left text-[0.65rem] font-medium text-amber-200 transition hover:bg-amber-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+              className="ds-badge ds-badge-warning transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
+              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-warning" />
               Update feed unavailable
             </button>
           ) : (updateSnapshot.status === 'checking' ||
@@ -426,22 +448,20 @@ export default function SettingsPanel() {
             updateSnapshot.status === 'error') && (
             <span
               data-testid="settings-header-update-pill"
-              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[0.65rem] font-medium sm:inline-flex ${
-                stagedUpdateVersion !== null
-                  ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
-                  : updateSnapshot.status === 'up-to-date'
-                  ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-300/90'
+              className={`ds-badge hidden sm:inline-flex ${
+                stagedUpdateVersion !== null || updateSnapshot.status === 'up-to-date'
+                  ? 'ds-badge-success'
                   : updateSnapshot.status === 'error'
-                  ? 'border-rose-400/40 bg-rose-500/10 text-rose-200'
-                  : 'border-accent/40 bg-accent/10 text-accent'
+                  ? 'ds-badge-danger'
+                  : 'ds-badge-accent'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   stagedUpdateVersion !== null || updateSnapshot.status === 'up-to-date'
-                    ? 'bg-emerald-400'
+                    ? 'bg-status-success'
                     : updateSnapshot.status === 'error'
-                    ? 'bg-rose-400'
+                    ? 'bg-status-danger'
                     : 'animate-pulse bg-accent'
                 }`}
               />
@@ -458,14 +478,17 @@ export default function SettingsPanel() {
           )}
           <button
             onClick={close}
-            className="rounded-full border border-white/10 px-4 py-1.5 text-sm text-white/80 transition hover:bg-white/10"
+            className="ds-btn ds-btn-secondary ds-btn-sm"
           >
             Done
           </button>
         </div>
       </div>
 
-      <div className="mx-auto w-full max-w-2xl flex-1 space-y-5 overflow-auto px-7 py-7 scrollbar-thin scrollbar-thumb-cyan-500/40 scrollbar-track-slate-900/50">
+      <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 overflow-auto px-7 py-7">
+        {/* Only while not fully online: what is out, what still works. */}
+        <ConnectivityNotice />
+
         {/* Never asked which mic to use (set up before Sentinel asked, or
             skipped it): ask here, first thing, rather than keep guessing. */}
         {permissions.alwaysListening && !savedMic.confirmed && (
@@ -473,10 +496,11 @@ export default function SettingsPanel() {
             variants={sectionVariant}
             initial="hidden"
             animate="visible"
-            className="rounded-2xl border border-accent/40 bg-accent/5 p-5"
+            className="ds-callout-accent p-5"
           >
+            <div className="ds-eyebrow mb-1">Audio Setup</div>
             <h4 className="section-title">Which microphone should Sentinel listen on?</h4>
-            <p className="section-sub mb-4">
+            <p className="section-sub mb-4 mt-1">
               Right now it just uses whatever Windows calls the default — often a webcam or a
               headset you&apos;re not wearing. Pick one and say something to check it hears you.
             </p>
@@ -490,11 +514,14 @@ export default function SettingsPanel() {
         )}
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
-          <h4 className="section-title">What Sentinel can do</h4>
-          <p className="section-sub mb-3">
-            Sentinel only ever does what you switch on here — the same list you saw during
-            setup. Changes apply immediately; no restart needed.
-          </p>
+          <div className="mb-3.5">
+            <div className="ds-eyebrow mb-1">Access Dial</div>
+            <h4 className="section-title">What Sentinel can do</h4>
+            <p className="section-sub mt-1">
+              Sentinel only ever does what you switch on here — the same list you saw during
+              setup. Changes apply immediately; no restart needed.
+            </p>
+          </div>
           <PermissionList
             renderExtra={(key) => (
               <>
@@ -508,22 +535,28 @@ export default function SettingsPanel() {
 
                 {/* Proof it is actually hearing you — the answer to "it ignored me". */}
                 {key === 'alwaysListening' && permissions.alwaysListening && (
-                  <div className="mt-3 space-y-2 border-t border-white/5 pt-3 text-xs">
+                  <div className="mt-3.5 space-y-2.5 border-t border-line-subtle pt-3.5 text-xs">
                     <div>
-                      <span className="text-white/35">Status: </span>
-                      <span className={wakeStatus === 'Listening.' ? 'text-green-400' : 'text-amber-300'}>
+                      <span className="text-muted">Status: </span>
+                      <span
+                        className={
+                          wakeStatus === 'Listening.'
+                            ? 'font-medium text-status-success-ink'
+                            : 'font-medium text-status-warning-ink'
+                        }
+                      >
                         {wakeStatus}
                       </span>
                     </div>
 
                     {/* Which microphone. The usual cause of "it can't hear me"
                         is Windows defaulting to the wrong input entirely. */}
-                    <div className="flex items-center gap-2">
-                      <span className="shrink-0 text-white/35">Input</span>
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-16 shrink-0 text-muted">Input</span>
                       <select
                         value={micId}
                         onChange={(e) => void changeMic(e.target.value)}
-                        className="min-w-0 flex-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-white outline-none focus:border-accent/60"
+                        className="ds-select min-w-0 flex-1 py-1.5 text-xs"
                       >
                         <option value="">{defaultOptionLabel(micInventory)}</option>
                         {micId === 'communications' && <option value="communications">Windows communications device</option>}
@@ -540,15 +573,15 @@ export default function SettingsPanel() {
 
                     {/* Speech is transcribed on-device and auto-detects the
                         language; this is which one Sentinel replies in. */}
-                    <div className="flex items-center gap-2">
-                      <span className="shrink-0 text-white/35">Language</span>
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-16 shrink-0 text-muted">Language</span>
                       <select
                         value={lang}
                         onChange={(e) => {
                           setLangState(e.target.value)
                           setLang(e.target.value)
                         }}
-                        className="min-w-0 flex-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-white outline-none focus:border-accent/60"
+                        className="ds-select min-w-0 flex-1 py-1.5 text-xs"
                       >
                         {LANGUAGES.map((l) => (
                           <option key={l.tag} value={l.tag}>
@@ -559,12 +592,12 @@ export default function SettingsPanel() {
                     </div>
 
                     {/* Talk and watch it move: separates a dead mic from a misheard name. */}
-                    <div className="flex items-center gap-2">
-                      <span className="text-white/35">Mic</span>
-                      <div className="relative h-2 flex-1 overflow-hidden rounded-full bg-white/10">
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-16 shrink-0 text-muted">Mic</span>
+                      <div className="relative h-2 flex-1 overflow-hidden rounded-full border border-line-subtle bg-bg-inset">
                         <div
                           className={`h-full rounded-full transition-[width] duration-100 ${
-                            speaking ? 'bg-green-400' : 'bg-accent/60'
+                            speaking ? 'bg-status-success' : 'bg-accent'
                           }`}
                           style={{ width: `${Math.round(micLevel * 100)}%` }}
                         />
@@ -572,23 +605,27 @@ export default function SettingsPanel() {
                             Without it the bar shows the mic works but not
                             whether Sentinel considers you audible. */}
                         <div
-                          className="absolute top-0 h-full w-px bg-white/70"
+                          className="absolute top-0 h-full w-px bg-[color:var(--ds-text-primary)] opacity-80"
                           style={{ left: `${Math.round(micThreshold * 100)}%` }}
                         />
                       </div>
-                      <span className={`w-14 shrink-0 text-right ${speaking ? 'text-green-400' : 'text-white/30'}`}>
+                      <span
+                        className={`w-14 shrink-0 text-right font-mono ${
+                          speaking ? 'text-status-success-ink' : 'text-muted'
+                        }`}
+                      >
                         {speaking ? 'speech' : 'quiet'}
                       </span>
                     </div>
 
                     <div>
-                      <span className="text-white/35">Last heard: </span>
-                      <span className="text-white/70">
+                      <span className="text-muted">Last heard: </span>
+                      <span className="text-primary">
                         {lastHeard ? `“${lastHeard}”` : 'nothing yet — say something.'}
                       </span>
                     </div>
 
-                    <div className="text-white/30">
+                    <div className="leading-relaxed text-muted">
                       Stays on this PC. If the bar moves but nothing lands here, it can hear
                       you and can&apos;t make out words. To start talking, say &ldquo;hey
                       Sentinel&rdquo; or just &ldquo;hello&rdquo;, give it an order like
@@ -601,23 +638,21 @@ export default function SettingsPanel() {
                 {/* A real click here, so starting the stream never depends on
                     the OS honoring a request that came from voice or the phone. */}
                 {key === 'screenShare' && permissions.screenShare && (
-                  <div className="mt-3 border-t border-white/5 pt-3">
+                  <div className="mt-3.5 border-t border-line-subtle pt-3.5">
                     <button
                       onClick={() => void (screenSharing ? stopScreenShare() : startScreenShare())}
-                      className={`w-full rounded-xl px-3 py-2 text-sm font-medium transition ${
-                        screenSharing
-                          ? 'border border-red-400/40 bg-red-500/10 text-red-300 hover:bg-red-500/20'
-                          : 'border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20'
+                      className={`ds-btn w-full ${
+                        screenSharing ? 'ds-btn-danger' : 'ds-btn-accent'
                       }`}
                     >
                       {screenSharing ? 'Stop sharing' : 'Share my screen now'}
                     </button>
                     {screenIssue && (
-                      <div role="status" className="mt-2 text-xs text-amber-300">
+                      <div role="status" className="mt-2 text-xs text-status-warning-ink">
                         {screenIssue.message}
                       </div>
                     )}
-                    <div className="mt-2 text-xs text-white/30">
+                    <div className="mt-2 text-xs leading-relaxed text-muted">
                       Starting it here always works. Starting it by voice or from your phone
                       usually does too, but Windows can occasionally require a direct click —
                       if that happens, tap this button instead.
@@ -627,6 +662,10 @@ export default function SettingsPanel() {
               </>
             )}
           />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <ClipboardContextHistory />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
@@ -654,14 +693,17 @@ export default function SettingsPanel() {
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
-          <h4 className="section-title">How Sentinel works</h4>
-          <p className="section-sub mb-3">Consent, confirmation, and whether you watch tasks happen.</p>
-          <div className="grid gap-2">
-            <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+          <div className="mb-3.5">
+            <div className="ds-eyebrow mb-1">Execution Policy</div>
+            <h4 className="section-title">How Sentinel works</h4>
+            <p className="section-sub mt-1">Consent, confirmation, and whether you watch tasks happen.</p>
+          </div>
+          <div className="grid gap-2.5">
+            <div className="ds-card p-4">
               <div className="flex items-center justify-between gap-4">
                 <div>
-                  <div className="font-semibold text-white">Ask before running desktop actions</div>
-                  <div className="mt-1 text-xs text-secondary">
+                  <div className="text-[0.9375rem] font-semibold text-primary">Ask before running desktop actions</div>
+                  <div className="mt-1 text-xs leading-relaxed text-secondary">
                     Show an explicit Allow / Deny confirmation prompt on screen before Sentinel opens an
                     app, focuses a window, opens or reveals a file, or runs any other system action.
                   </div>
@@ -670,24 +712,18 @@ export default function SettingsPanel() {
                   onClick={() => setConfirmActions(!confirmActions)}
                   aria-pressed={confirmActions}
                   aria-label="Ask before running desktop actions"
-                  className={`relative h-7 w-12 shrink-0 rounded-full transition ${
-                    confirmActions ? 'bg-accent' : 'bg-white/15'
-                  }`}
+                  className="ds-switch"
                 >
-                  <span
-                    className={`absolute top-1 h-5 w-5 rounded-full bg-black transition-all ${
-                      confirmActions ? 'left-6' : 'left-1'
-                    }`}
-                  />
+                  <span className="ds-switch-thumb" />
                 </button>
               </div>
             </div>
 
-            <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+            <div className="ds-card p-4">
               <div className="flex items-center justify-between gap-4">
                 <div>
-                  <div className="font-semibold text-white">Show me the work</div>
-                  <div className="mt-1 text-xs text-secondary">
+                  <div className="text-[0.9375rem] font-semibold text-primary">Show me the work</div>
+                  <div className="mt-1 text-xs leading-relaxed text-secondary">
                     Sentinel opens the folder and clears it on screen, instead of doing it silently
                     and reporting back. Slower, and moving your mouse mid-task can interrupt it —
                     it falls back to doing it quietly if that happens.
@@ -697,15 +733,9 @@ export default function SettingsPanel() {
                   onClick={() => setShowWork(!showWork)}
                   aria-pressed={showWork}
                   aria-label="Show me the work"
-                  className={`relative h-7 w-12 shrink-0 rounded-full transition ${
-                    showWork ? 'bg-accent' : 'bg-white/15'
-                  }`}
+                  className="ds-switch"
                 >
-                  <span
-                    className={`absolute top-1 h-5 w-5 rounded-full bg-black transition-all ${
-                      showWork ? 'left-6' : 'left-1'
-                    }`}
-                  />
+                  <span className="ds-switch-thumb" />
                 </button>
               </div>
             </div>
@@ -714,41 +744,44 @@ export default function SettingsPanel() {
 
         {deviceLinked && (
           <motion.section variants={sectionVariant} initial="hidden" animate="visible">
-            <h4 className="section-title">My devices</h4>
-            <p className="section-sub mb-3">
-              Every machine on your account — watch and control them from right here. Install
-              Sentinel on your laptop, link the same account, and it shows up too.
-            </p>
+            <div className="mb-3.5">
+              <div className="ds-eyebrow mb-1">Fleet &amp; Remote</div>
+              <h4 className="section-title">My devices</h4>
+              <p className="section-sub mt-1">
+                Every machine on your account — watch and control them from right here. Install
+                Sentinel on your laptop, link the same account, and it shows up too.
+              </p>
+            </div>
             {peers.length <= 1 ? (
-              <div className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/45">
+              <div className="ds-card border-dashed p-4 text-xs leading-relaxed text-secondary">
                 {peers.length === 0
                   ? 'Loading your devices…'
                   : 'Just this machine so far. Install Sentinel on another device and link the same account to control it from here.'}
               </div>
             ) : (
-              <div className="grid gap-2">
+              <div className="grid gap-2.5">
                 {peers.map((d) => {
                   const t = d.reportedAt || d.lastSeen
                   const live = !!t && Date.now() - new Date(t).getTime() < 90_000
                   return (
-                    <div key={d.id} className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                    <div key={d.id} className="ds-card p-4">
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span
                               className={`h-2 w-2 shrink-0 rounded-full ${
-                                live ? (d.status === 'working' ? 'bg-accent' : 'bg-green-400') : 'bg-white/25'
+                                live ? (d.status === 'working' ? 'bg-accent' : 'bg-status-success') : 'bg-line-strong'
                               }`}
                             />
-                            <span className="truncate font-semibold text-white">{d.name}</span>
-                            <span className="text-xs text-white/35">{d.os}</span>
+                            <span className="truncate font-semibold text-primary">{d.name}</span>
+                            <span className="font-mono text-xs text-muted">{d.os}</span>
                             {d.self && (
-                              <span className="rounded-full border border-accent/40 px-2 py-0.5 text-[0.6rem] uppercase tracking-wider text-accent">
+                              <span className="ds-badge ds-badge-accent font-mono uppercase tracking-[0.1em]">
                                 This PC
                               </span>
                             )}
                           </div>
-                          <div className="mt-1 truncate text-xs text-white/50">
+                          <div className="mt-1 truncate text-xs text-secondary">
                             {live ? d.activity || 'Idle' : 'Offline'}
                             {live && d.vitals ? ` · ${d.vitals}` : ''}
                           </div>
@@ -757,7 +790,7 @@ export default function SettingsPanel() {
 
                       {!d.self && (
                         <>
-                          <div className="mt-3 flex flex-wrap gap-2 border-t border-white/5 pt-3">
+                          <div className="mt-3.5 flex flex-wrap gap-2 border-t border-line-subtle pt-3.5">
                             {([
                               { label: 'Lock', action: 'lock_workstation' },
                               { label: 'Sleep', action: 'power', args: { mode: 'sleep' } },
@@ -782,11 +815,7 @@ export default function SettingsPanel() {
                                     })
                                   }
                                   disabled={!live}
-                                  className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                                    live
-                                      ? 'border-white/15 bg-white/5 text-white hover:border-accent/40 hover:bg-accent/10'
-                                      : 'cursor-not-allowed border-white/5 text-white/25'
-                                  }`}
+                                  className="ds-btn ds-btn-secondary ds-btn-sm"
                                 >
                                   {s.label}
                                 </button>
@@ -795,12 +824,12 @@ export default function SettingsPanel() {
                             <button
                               onClick={() => setWatchingId(watchingId === d.id ? null : d.id)}
                               disabled={!live}
-                              className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                              className={`ds-btn ds-btn-sm ${
                                 !live
-                                  ? 'cursor-not-allowed border-white/5 text-white/25'
+                                  ? 'ds-btn-secondary'
                                   : watchingId === d.id
-                                  ? 'border-red-400/40 bg-red-500/10 text-red-300 hover:bg-red-500/20'
-                                  : 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/20'
+                                  ? 'ds-btn-danger'
+                                  : 'ds-btn-accent'
                               }`}
                             >
                               {watchingId === d.id ? 'Stop watching' : 'Watch screen'}
@@ -808,12 +837,12 @@ export default function SettingsPanel() {
                             <button
                               onClick={() => setBrowsingId(browsingId === d.id ? null : d.id)}
                               disabled={!live}
-                              className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                              className={`ds-btn ds-btn-sm ${
                                 !live
-                                  ? 'cursor-not-allowed border-white/5 text-white/25'
+                                  ? 'ds-btn-secondary'
                                   : browsingId === d.id
-                                  ? 'border-accent/60 bg-accent/20 text-accent'
-                                  : 'border-white/15 bg-white/5 text-white hover:border-accent/40 hover:bg-accent/10'
+                                  ? 'ds-btn-accent'
+                                  : 'ds-btn-secondary'
                               }`}
                             >
                               {browsingId === d.id ? 'Hide files' : 'Files'}
@@ -821,11 +850,7 @@ export default function SettingsPanel() {
                             <button
                               onClick={() => setControlling({ id: d.id, name: d.name })}
                               disabled={!live}
-                              className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
-                                live
-                                  ? 'border-accent bg-accent text-black hover:brightness-110'
-                                  : 'cursor-not-allowed border-white/5 text-white/25'
-                              }`}
+                              className="ds-btn ds-btn-primary ds-btn-sm"
                             >
                               Take control
                             </button>
@@ -834,16 +859,16 @@ export default function SettingsPanel() {
                             <div
                               role="group"
                               aria-label={`Confirm ${pendingPeerCmd.label} on ${d.name}`}
-                              className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/35 bg-accent/10 px-3 py-2 text-xs"
+                              className="ds-callout-accent mt-3 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
                             >
-                              <span className="text-white/90">
+                              <span className="text-primary">
                                 Run <strong>{pendingPeerCmd.label}</strong> on <strong>{d.name}</strong>?
                               </span>
                               <div className="flex items-center gap-2">
                                 <button
                                   type="button"
                                   onClick={() => setPendingPeerCmd(null)}
-                                  className="rounded-full border border-white/20 px-3 py-1 text-white/80 hover:bg-white/10"
+                                  className="ds-btn ds-btn-secondary ds-btn-sm"
                                 >
                                   Cancel
                                 </button>
@@ -854,14 +879,14 @@ export default function SettingsPanel() {
                                     setPendingPeerCmd(null)
                                     void sendToPeer(d, cmd.label, cmd.action, cmd.args)
                                   }}
-                                  className="rounded-full bg-accent px-3 py-1 font-semibold text-black hover:brightness-110"
+                                  className="ds-btn ds-btn-primary ds-btn-sm"
                                 >
                                   Confirm
                                 </button>
                               </div>
                             </div>
                           )}
-                          {peerMsg[d.id] && <div className="mt-2 text-xs text-accent">{peerMsg[d.id]}</div>}
+                          {peerMsg[d.id] && <div className="mt-2 font-mono text-xs text-accent">{peerMsg[d.id]}</div>}
                           {browsingId === d.id && <RemoteFiles deviceId={d.id} deviceName={d.name} />}
                           {watchingId === d.id && (
                             <div className="mt-3">
@@ -869,10 +894,10 @@ export default function SettingsPanel() {
                                 <img
                                   src={watchFrame}
                                   alt={`${d.name} screen`}
-                                  className="w-full rounded-lg border border-white/10"
+                                  className="w-full rounded-ds-md border border-line"
                                 />
                               ) : (
-                                <div className="flex aspect-video w-full items-center justify-center rounded-lg border border-dashed border-white/10 text-xs text-white/30">
+                                <div className="ds-well flex aspect-video w-full items-center justify-center border-dashed text-xs text-muted">
                                   Waiting for {d.name}&apos;s screen — tap &ldquo;Share screen&rdquo; first if
                                   it isn&apos;t streaming yet.
                                 </div>
@@ -888,183 +913,180 @@ export default function SettingsPanel() {
             )}
 
             {/* The PIN another device must enter to drive THIS machine. */}
-            <div className="mt-3 rounded-2xl border border-white/10 bg-white/5 p-4">
-              <div className="font-semibold text-white">Remote PIN for this PC</div>
-              <p className="mt-1 text-xs text-secondary">
+            <div className="ds-card mt-3 p-4">
+              <div className="text-[0.9375rem] font-semibold text-primary">Remote PIN for this PC</div>
+              <p className="mt-1 text-xs leading-relaxed text-secondary">
                 Both machines are already signed into your account — this PIN is the second
                 lock, so a stolen laptop still can&apos;t drive this PC.{' '}
                 {remotePinSet ? 'A PIN is set.' : 'No PIN set yet, so remote control is refused.'}
               </p>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
+              <div className="mt-3.5 flex flex-wrap items-center gap-2">
                 <input
                   type="password"
                   value={pinInput}
                   onChange={(e) => setPinInput(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && pinInput.length >= 4 && void saveRemotePin()}
                   placeholder={remotePinSet ? 'New PIN' : 'Set a PIN (4-12)'}
-                  className="w-40 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm tracking-widest outline-none focus:border-accent/60"
+                  className="ds-input w-44 font-mono tracking-widest"
                 />
                 <button
                   onClick={() => void saveRemotePin()}
                   disabled={pinInput.length < 4}
-                  className={`rounded-full px-4 py-2 text-xs font-semibold ${
-                    pinInput.length >= 4
-                      ? 'bg-accent text-black hover:brightness-110'
-                      : 'cursor-not-allowed border border-white/10 text-white/30'
-                  }`}
+                  className="ds-btn ds-btn-primary ds-btn-sm"
                 >
                   {remotePinSet ? 'Change PIN' : 'Set PIN'}
                 </button>
                 {remotePinSet && (
                   <button
                     onClick={() => void clearRemotePin()}
-                    className="rounded-full border border-red-400/30 px-3 py-2 text-xs text-red-300 hover:bg-red-500/10"
+                    className="ds-btn ds-btn-danger ds-btn-sm"
                   >
                     Turn off remote control
                   </button>
                 )}
               </div>
-              {pinMsg && <div className="mt-2 text-xs text-accent">{pinMsg}</div>}
+              {pinMsg && <div className="mt-2 font-mono text-xs text-accent">{pinMsg}</div>}
             </div>
 
             {/* Which physical monitor gets shared/controlled, on a multi-monitor PC. */}
             {screens.length > 1 && (
-              <div className="mt-3 rounded-2xl border border-white/10 bg-white/5 p-4">
-                <div className="font-semibold text-white">Monitor to share</div>
-                <p className="mt-1 text-xs text-secondary">
+              <div className="ds-card mt-3 p-4">
+                <div className="text-[0.9375rem] font-semibold text-primary">Monitor to share</div>
+                <p className="mt-1 text-xs leading-relaxed text-secondary">
                   This PC has {screens.length} monitors. Pick which one shows up — and can be
                   clicked on — when another device drives this machine.
                 </p>
-                <div className="mt-3 flex flex-wrap gap-2">
+                <div className="mt-3.5 flex flex-wrap gap-2">
                   {screens.map((s, i) => (
                     <button
                       key={s.id}
                       onClick={() => void chooseScreen(s.displayId)}
                       disabled={!s.displayId}
-                      className={`rounded-full border px-3 py-2 text-xs font-medium transition ${
-                        s.selected
-                          ? 'border-accent bg-accent text-black'
-                          : 'border-white/15 text-white/80 hover:bg-white/10'
+                      className={`ds-btn ds-btn-sm ${
+                        s.selected ? 'ds-btn-primary' : 'ds-btn-secondary'
                       }`}
                     >
                       {s.name || `Monitor ${i + 1}`}
                     </button>
                   ))}
                 </div>
-                <p className="mt-2 text-xs text-secondary/70">Takes effect the next time a remote session starts.</p>
+                <p className="mt-2 text-xs text-muted">Takes effect the next time a remote session starts.</p>
               </div>
             )}
 
             {/* TURN relay, for networks where a direct link can't form. */}
-            <div className="mt-3 rounded-2xl border border-white/10 bg-white/5 p-4">
-              <div className="font-semibold text-white">TURN relay (optional)</div>
-              <p className="mt-1 text-xs text-secondary">
+            <div className="ds-card mt-3 p-4">
+              <div className="text-[0.9375rem] font-semibold text-primary">TURN relay (optional)</div>
+              <p className="mt-1 text-xs leading-relaxed text-secondary">
                 Remote control connects the two machines directly, which works on most home
                 networks. Some networks won&apos;t allow it and it falls back to slow video —
                 if that keeps happening, paste TURN credentials here to route around it.
               </p>
-              <div className="mt-3 grid gap-2 sm:grid-cols-3">
+              <div className="mt-3.5 grid gap-2 sm:grid-cols-3">
                 <input
                   value={turnUrls}
                   onChange={(e) => setTurnUrls(e.target.value)}
                   placeholder="turn:host:3478"
-                  className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs outline-none focus:border-accent/60"
+                  className="ds-input font-mono text-xs"
                 />
                 <input
                   value={turnUser}
                   onChange={(e) => setTurnUser(e.target.value)}
                   placeholder="username"
-                  className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs outline-none focus:border-accent/60"
+                  className="ds-input text-xs"
                 />
                 <input
                   type="password"
                   value={turnPass}
                   onChange={(e) => setTurnPass(e.target.value)}
                   placeholder="credential"
-                  className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs outline-none focus:border-accent/60"
+                  className="ds-input text-xs"
                 />
               </div>
-              <div className="mt-2 flex gap-2">
+              <div className="mt-2.5 flex gap-2">
                 <button
                   onClick={saveTurn}
-                  className="rounded-full bg-accent px-4 py-2 text-xs font-semibold text-black hover:brightness-110"
+                  className="ds-btn ds-btn-primary ds-btn-sm"
                 >
                   Save relay
                 </button>
                 {turnUrls && (
                   <button
                     onClick={clearTurn}
-                    className="rounded-full border border-white/15 px-3 py-2 text-xs text-white/70 hover:bg-white/10"
+                    className="ds-btn ds-btn-secondary ds-btn-sm"
                   >
                     Clear
                   </button>
                 )}
               </div>
-              {turnMsg && <div className="mt-2 text-xs text-accent">{turnMsg}</div>}
+              {turnMsg && <div className="mt-2 font-mono text-xs text-accent">{turnMsg}</div>}
             </div>
           </motion.section>
         )}
 
-        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible" className="ds-card p-5">
+          <div className="ds-eyebrow mb-1">Connection</div>
           <h4 className="section-title">Account</h4>
-          <p className="section-sub mb-3">
+          <p className="section-sub mb-3.5 mt-1">
             Link this device to your Sentinel account so it follows your dashboard settings.
           </p>
           {deviceLinked ? (
-            <div className="rounded-2xl border border-green-400/30 bg-green-500/10 p-4">
-              <div className="flex items-center gap-2 text-sm text-green-300">
-                <span className="inline-block h-2 w-2 rounded-full bg-green-400" />
+            <div className="ds-callout-success flex flex-wrap items-center justify-between gap-3 p-4">
+              <div className="flex items-center gap-2.5 text-sm font-medium text-status-success-ink">
+                <span className="inline-block h-2 w-2 rounded-full bg-status-success" />
                 Linked to your account
               </div>
               <button
                 onClick={unlink}
-                className="mt-3 px-3 py-1 rounded-md border border-white/10 text-xs text-white/70 hover:bg-white/5"
+                className="ds-btn ds-btn-secondary ds-btn-sm"
               >
                 Unlink
               </button>
             </div>
           ) : (
-            <div className="grid gap-2">
+            <div className="grid gap-2.5 sm:grid-cols-[1fr_auto]">
               <input
                 value={tokenInput}
                 onChange={(e) => setTokenInput(e.target.value)}
                 placeholder="Paste pairing token from dashboard"
-                className="input-glass"
+                className="ds-input font-mono"
               />
               <button
                 onClick={linkDevice}
                 disabled={!tokenInput.trim()}
-                className="px-3 py-2 rounded-md bg-accent text-black text-xs glow-ring disabled:opacity-50"
+                className="ds-btn ds-btn-primary"
               >
                 Link to account
               </button>
             </div>
           )}
           {linkMsg && (
-            <div className={`mt-2 text-xs ${linkMsg.ok ? 'text-green-400' : 'text-red-400'}`}>{linkMsg.text}</div>
+            <div className={`mt-2.5 text-xs ${linkMsg.ok ? 'text-status-success-ink' : 'text-status-danger-ink'}`}>
+              {linkMsg.text}
+            </div>
           )}
 
-          <div className="mt-5 border-t border-white/10 pt-4">
-            <div className="text-xs uppercase tracking-[0.2em] text-secondary">Sentinel server</div>
-            <p className="section-sub mb-2 mt-1">
+          <div className="mt-5 border-t border-line-subtle pt-4">
+            <div className="ds-label">Sentinel server</div>
+            <p className="section-sub mb-3 mt-1">
               Where this device talks to. Leave blank to use the default ({apiBase()}).
             </p>
-            <div className="grid gap-2">
+            <div className="grid gap-2.5 sm:grid-cols-[1fr_auto]">
               <input
                 value={serverInput}
                 onChange={(e) => setServerInput(e.target.value)}
                 placeholder="https://your-sentinel.vercel.app"
-                className="input-glass"
+                className="ds-input font-mono"
               />
               <button
                 onClick={() => void saveServer()}
-                className="px-3 py-2 rounded-md border border-white/10 text-xs text-white/80 hover:bg-white/5"
+                className="ds-btn ds-btn-secondary"
               >
                 Save server
               </button>
             </div>
             {serverMsg && (
-              <div className={`mt-2 text-xs ${serverMsg.ok ? 'text-green-400' : 'text-red-400'}`}>
+              <div className={`mt-2.5 text-xs ${serverMsg.ok ? 'text-status-success-ink' : 'text-status-danger-ink'}`}>
                 {serverMsg.text}
               </div>
             )}
@@ -1075,12 +1097,13 @@ export default function SettingsPanel() {
           <UpdateSection />
         </motion.section>
 
-        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible" className="ds-card border-status-danger/30 p-5">
+          <div className="ds-label mb-1 text-status-danger-ink">Factory Reset</div>
           <h4 className="section-title">Device</h4>
-          <p className="section-sub mb-3">Re-provision this device from scratch.</p>
+          <p className="section-sub mb-3.5 mt-1">Re-provision this device from scratch.</p>
           <button
             onClick={handleReset}
-            className="px-3 py-2 rounded-md border border-red-400/30 text-red-300 text-xs hover:bg-red-500/10"
+            className="ds-btn ds-btn-danger"
           >
             Reset device &amp; re-run setup
           </button>

@@ -27,6 +27,16 @@ contextBridge.exposeInMainWorld('senti', {
   // Complete the permission check and display in one native turn. A queued HUD
   // request must not surface after the user revokes permission or quiet begins.
   hudShowProactive: () => ipcRenderer.sendSync('senti:hud-show-proactive') === true,
+  notifyProactive: (title: string, body: string) =>
+    ipcRenderer.sendSync('senti:notify-proactive', title, body) === true,
+  /** Why proactive actions are held right now by what is in front: focus state, or null when none. */
+  focusState: () => ipcRenderer.sendSync('senti:focus-state'),
+  /** Pushed by main each time focus mode starts, changes or ends. Returns unsubscribe. */
+  onFocusState: (cb: (state: unknown) => void) => {
+    const handler = (_e: unknown, state: unknown) => cb(state)
+    ipcRenderer.on('senti:focus-state', handler)
+    return () => ipcRenderer.removeListener('senti:focus-state', handler)
+  },
   /** Shrink back to the small corner presence. */
   hudHide: () => ipcRenderer.invoke('senti:hud-hide'),
   /** Temporarily accept pointer/keyboard events on the HUD for an interactive confirmation prompt. */
@@ -95,6 +105,8 @@ contextBridge.exposeInMainWorld('senti', {
   /** OS clipboard (text only), for cross-device clipboard sync. */
   clipboardRead: () => ipcRenderer.invoke('senti:clipboard-read'),
   clipboardWrite: (text: string) => ipcRenderer.invoke('senti:clipboard-write', text),
+  /** What is on the clipboard — classified, and only ever asked on request. */
+  clipboardInspect: () => ipcRenderer.invoke('senti:clipboard-inspect'),
 
   /** Only main can generate, display and store the VS Code pairing key. */
   codeBridgePair: () => ipcRenderer.invoke('senti:code-bridge-pair'),
@@ -170,7 +182,8 @@ contextBridge.exposeInMainWorld('senti', {
   battery: () => ipcRenderer.invoke('senti:battery') as Promise<{ percent: number; charging: boolean } | null>,
 
   // Backend access — the token is attached in main and pinned to the server configured there.
-  api: (req: { baseUrl?: string; path: string; method?: string; body?: unknown; auth?: boolean; proactive?: boolean }) =>
+  // Every call is bounded by a deadline in main and reports what happened on the wire.
+  api: (req: { baseUrl?: string; path: string; method?: string; body?: unknown; auth?: boolean; proactive?: boolean; timeoutMs?: number }) =>
     ipcRenderer.invoke('senti:api', req),
   tokenSet: (token: string) => ipcRenderer.invoke('senti:token-set', token),
   tokenClear: () => ipcRenderer.invoke('senti:token-clear'),

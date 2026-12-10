@@ -19,6 +19,8 @@ import { startProactive, stopProactive, withProactivePermission } from './servic
 import { startReminderAlerts, stopReminderAlerts } from './services/reminderAlerts'
 import { useReminderStore } from './state/reminderStore'
 import { startFileHost, stopFileHost } from './services/fileHost'
+import { startFocusMode } from './services/focusMode'
+import { startConnectivity } from './services/connectivity'
 import { startScreenContext, stopScreenContext } from './services/screenContext'
 import { AudioCapture } from './services/audioCapture'
 import { shouldPromptForMic } from './services/micChoice'
@@ -56,6 +58,11 @@ function App() {
     const off = window.senti?.onTalk?.(() => useWakeStore.getState().engage())
     return () => off?.()
   }, [])
+
+  // Know whether the server can be reached — before the first question, and
+  // again on its own the moment the connection comes back. Local commands,
+  // reminders and timers never depend on this.
+  useEffect(() => startConnectivity(), [])
 
   // Subscribe to background auto-updater state from main.
   useEffect(() => {
@@ -143,6 +150,10 @@ function App() {
     return () => useGreetingStore.getState().reset()
   }, [signedIn])
 
+  // Fullscreen apps, calls and presentations hold proactive actions while they
+  // are in front. Settings shows this as the reason whenever it applies.
+  useEffect(() => startFocusMode(), [])
+
   // Opt-in background screen context (off by default; paused while hidden).
   useEffect(() => {
     if (signedIn && settings.permissions.watchScreen && settings.permissions.seeScreen && !wakeHidden) {
@@ -156,7 +167,7 @@ function App() {
   // Setup wizard — its own full-window flow.
   if (needsSetup) {
     return (
-      <div className="relative h-full w-full overflow-hidden">
+      <div className="bg-ambient relative h-full w-full overflow-hidden">
         <SetupWizard />
         <SettingsPanel />
       </div>
@@ -171,7 +182,7 @@ function App() {
         <button
           type="button"
           onClick={() => useUiStore.getState().openSettings()}
-          className="fixed bottom-5 right-5 z-40 rounded-full border border-accent/40 bg-black/75 px-4 py-2 text-xs font-semibold text-accent shadow-lg backdrop-blur-md transition hover:bg-accent/15"
+          className="fixed bottom-5 right-5 z-40 rounded-full border border-line-accent bg-bg-panel px-4 py-2 text-xs font-semibold text-accent shadow-ds-elevated backdrop-blur-md transition hover:bg-bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           Open Control Center
         </button>

@@ -134,7 +134,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
 
   if (!micAllowed) {
     return (
-      <div className="rounded-2xl border border-white/10 bg-white/5 p-4 text-xs text-white/50">
+      <div className="ds-well p-4 text-xs leading-relaxed text-secondary">
         Microphone access is off. Turn on “Talk to Sentinel anywhere” to choose and test a
         microphone — Sentinel won’t open the mic while that permission is off.
       </div>
@@ -157,7 +157,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
   return (
     <div className="grid gap-3">
       {missingSaved && (
-        <div className="rounded-2xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+        <div className="ds-callout-warning p-3 text-xs text-status-warning-ink">
           You picked &ldquo;{missingSaved}&rdquo;, but it isn&apos;t connected right now.
         </div>
       )}
@@ -171,13 +171,15 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
               role="radio"
               aria-checked={on}
               onClick={() => setSelected(m.id)}
-              className={`flex items-center gap-3 rounded-2xl border px-4 py-3 text-left text-sm transition ${
-                on ? 'border-accent/60 bg-accent/10 text-white' : 'border-white/10 bg-white/5 text-white/70 hover:bg-white/10'
+              className={`flex items-center gap-3 rounded-ds-md border px-4 py-3 text-left text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                on
+                  ? 'border-line-accent bg-accent-soft text-primary'
+                  : 'border-line bg-bg-panel text-secondary hover:border-line-strong hover:bg-bg-elevated hover:text-primary'
               }`}
             >
               <span
                 className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                  on ? 'border-accent' : 'border-white/30'
+                  on ? 'border-accent' : 'border-line-strong'
                 }`}
               >
                 {on && <span className="h-2 w-2 rounded-full bg-accent" />}
@@ -187,34 +189,38 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
           )
         })}
         {loaded && inventory.inputs.length === 0 && (
-          <div className="text-xs text-white/40">
+          <div className="text-xs text-muted">
             No other microphones found. Plug one in and it will show up here.
           </div>
         )}
       </div>
 
       {/* The proof: talk, and watch it move. */}
-      <div className="rounded-2xl border border-white/10 bg-black/20 p-3 text-xs">
-        <div className="flex items-center gap-2">
-          <span className="text-white/35">Test</span>
-          <div className="relative h-2 flex-1 overflow-hidden rounded-full bg-white/10">
+      <div className="ds-well p-3.5 text-xs">
+        <div className="flex items-center gap-2.5">
+          <span className="ds-label">Test</span>
+          <div className="relative h-2 flex-1 overflow-hidden rounded-full border border-line-subtle bg-bg-panel">
             <div
-              className={`h-full rounded-full transition-[width] duration-100 ${heard ? 'bg-green-400' : 'bg-accent/60'}`}
+              className={`h-full rounded-full transition-[width] duration-100 ${
+                heard ? 'bg-status-success' : 'bg-accent'
+              }`}
               style={{ width: `${Math.round(level * 100)}%` }}
             />
           </div>
         </div>
-        <div className="mt-2" aria-live="polite">
+        <div className="mt-2.5" aria-live="polite">
           {testError ? (
-            <span className="text-red-300">{testError}</span>
+            <span className="text-status-danger-ink">{testError}</span>
           ) : heard ? (
-            <span className="text-green-400">✓ Sentinel can hear you on this microphone.</span>
+            <span className="font-medium text-status-success-ink">
+              ✓ Sentinel can hear you on this microphone.
+            </span>
           ) : quiet ? (
-            <span className="text-amber-300">
+            <span className="text-status-warning-ink">
               Nothing yet. If you&apos;re talking and the bar isn&apos;t moving, pick another microphone.
             </span>
           ) : (
-            <span className="text-white/45">Say something — the bar should jump when you talk.</span>
+            <span className="text-secondary">Say something — the bar should jump when you talk.</span>
           )}
         </div>
       </div>
@@ -222,9 +228,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
       <button
         onClick={confirm}
         disabled={!!testError}
-        className={`justify-self-start rounded-2xl px-6 py-3 text-sm font-semibold transition ${
-          testError ? 'cursor-not-allowed bg-white/10 text-white/40' : 'bg-accent text-black hover:bg-accent-glow'
-        }`}
+        className="ds-btn ds-btn-primary ds-btn-lg justify-self-start"
       >
         {confirmLabel}
       </button>

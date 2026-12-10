@@ -22,20 +22,20 @@ function PermissionList({ showWhy = false, renderExtra }: PermissionListProps) {
   const permissions = useSettingsStore((s) => s.permissions)
 
   return (
-    <div className="grid gap-2" data-testid="permission-list">
+    <div className="grid gap-2.5" data-testid="permission-list">
       {PERMISSION_CATALOG.map((p) => (
         <div
           key={p.key}
           data-testid={`permission-row-${p.key}`}
-          className="rounded-2xl border border-white/10 bg-white/5 p-4"
+          className="ds-card p-4"
         >
           <div className="flex items-center justify-between gap-4">
             <div>
-              <div className="font-semibold text-white">{p.title}</div>
-              <div className="mt-1 text-xs text-secondary">{p.what}</div>
-              {showWhy && <div className="mt-1 text-xs text-white/45">{p.why}</div>}
+              <div className="text-[0.9375rem] font-semibold text-primary">{p.title}</div>
+              <div className="mt-1 text-xs leading-relaxed text-secondary">{p.what}</div>
+              {showWhy && <div className="mt-1 text-xs leading-relaxed text-muted">{p.why}</div>}
               {p.requires && (
-                <div className="mt-1 text-[0.65rem] uppercase tracking-wider text-white/30">
+                <div className="mt-1.5 font-mono text-[0.65rem] uppercase tracking-[0.12em] text-muted">
                   Also turns on “{PERMISSION_CATALOG.find((q) => q.key === p.requires)?.title}”
                 </div>
               )}
@@ -44,15 +44,9 @@ function PermissionList({ showWhy = false, renderExtra }: PermissionListProps) {
               onClick={() => togglePermission(p.key)}
               aria-pressed={permissions[p.key]}
               aria-label={p.title}
-              className={`relative h-7 w-12 shrink-0 rounded-full transition ${
-                permissions[p.key] ? 'bg-accent' : 'bg-white/15'
-              }`}
+              className="ds-switch"
             >
-              <span
-                className={`absolute top-1 h-5 w-5 rounded-full bg-black transition-all ${
-                  permissions[p.key] ? 'left-6' : 'left-1'
-                }`}
-              />
+              <span className="ds-switch-thumb" />
             </button>
           </div>
           {renderExtra?.(p.key)}

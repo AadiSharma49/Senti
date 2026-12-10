@@ -6,6 +6,8 @@
  * Runs server-side only — the key never reaches the desktop; the desktop
  * receives finished audio.
  */
+import { MIN_USEFUL_MS, TTS_TIMEOUT_MS } from './deadline'
+
 const KEY = process.env.ELEVENLABS_API_KEY
 export const humanVoiceEnabled = !!KEY
 
@@ -23,12 +25,20 @@ const VOICE_ID = process.env.ELEVENLABS_VOICE_ID || 'nPczCjzI2devNBz1zQrb'
  */
 const MODEL_ID = process.env.ELEVENLABS_MODEL || 'eleven_turbo_v2_5'
 
-/** Generate speech audio for text. Returns a data: URI (audio/mpeg) or null. */
-export async function generateSpeech(text: string): Promise<string | null> {
+/**
+ * Generate speech audio for text. Returns a data: URI (audio/mpeg) or null.
+ *
+ * The voice is a nicety: with null the desktop speaks the text itself. So it
+ * is never allowed to hold a finished reply back — it gets `timeoutMs` at
+ * most, and is skipped outright when there is no time left to spend on it.
+ */
+export async function generateSpeech(text: string, timeoutMs: number = TTS_TIMEOUT_MS): Promise<string | null> {
   if (!KEY || !text.trim()) return null
+  if (!(timeoutMs >= MIN_USEFUL_MS)) return null
   try {
     const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${VOICE_ID}`, {
       method: 'POST',
+      signal: AbortSignal.timeout(Math.min(TTS_TIMEOUT_MS, timeoutMs)),
       headers: {
         'xi-api-key': KEY,
         'Content-Type': 'application/json',

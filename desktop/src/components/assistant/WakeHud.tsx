@@ -2,6 +2,8 @@ import React from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useWakeStore } from '../../state/wakeStore'
 import { useActionLogStore, type ActionAttemptStatus } from '../../state/actionLogStore'
+import { describeConnectivity, useConnectivityStore } from '../../services/connectivity'
+import ConnectivityBadge, { ConnectivityGlyph } from '../common/ConnectivityBadge'
 
 /**
  * The orb.
@@ -22,9 +24,9 @@ const STATUS: Record<string, string> = {
 }
 
 const ACTION_DOT: Record<ActionAttemptStatus, string> = {
-  executed: 'bg-emerald-400',
-  rejected: 'bg-rose-400',
-  failed: 'bg-amber-400',
+  executed: 'bg-status-success',
+  rejected: 'bg-status-danger',
+  failed: 'bg-status-warning',
 }
 
 /** Evenly spaced ticks around a ring — the "instrument" look. */
@@ -57,6 +59,9 @@ export default function WakeHud() {
   const detail = useWakeStore((s) => s.detail)
   const actionEntries = useActionLogStore((s) => s.entries)
   const recentActions = actionEntries.slice(0, 3)
+  const connectivity = useConnectivityStore((s) => s.mode)
+  const connectivityCause = useConnectivityStore((s) => s.cause)
+  const link = describeConnectivity(connectivity, connectivityCause)
   const active = state === 'heard' || state === 'working' || state === 'speaking'
 
   // Everything speeds up while it's thinking, settles while it speaks.
@@ -70,31 +75,61 @@ export default function WakeHud() {
   if (!active) {
     const listening = state === 'listening'
     return (
-      <div className={`pointer-events-none fixed inset-0 flex items-center justify-center ${listening ? 'text-accent' : 'text-white/30'}`}>
+      <div
+        className={`pointer-events-none fixed inset-0 flex items-center justify-center ${
+          listening ? 'text-accent' : 'text-muted'
+        }`}
+      >
         <motion.div
           className="relative"
           animate={{ y: [0, -4, 0] }}
           transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
         >
-          <svg width="112" height="112" viewBox="0 0 112 112" className="relative">
+          <svg
+            width="112"
+            height="112"
+            viewBox="0 0 112 112"
+            className={`relative ${listening ? 'drop-shadow-[0_0_16px_rgba(240,164,41,0.28)]' : ''}`}
+          >
             <motion.circle
               cx="56" cy="56" r="44" fill="none" stroke="currentColor" strokeWidth="1.5"
-              strokeLinecap="round" strokeDasharray="70 40" opacity="0.7"
+              strokeLinecap="round" strokeDasharray="70 40" opacity="0.75"
               style={{ originX: '56px', originY: '56px' }}
               animate={{ rotate: 360 }} transition={{ duration: 14, repeat: Infinity, ease: 'linear' }}
             />
             <motion.circle
-              cx="56" cy="56" r="30" fill="none" stroke="currentColor" strokeWidth="1"
-              strokeLinecap="round" strokeDasharray="30 30" opacity="0.45"
+              cx="56" cy="56" r="30" fill="none" stroke="currentColor" strokeWidth="1.1"
+              strokeLinecap="round" strokeDasharray="30 30" opacity="0.5"
               style={{ originX: '56px', originY: '56px' }}
               animate={{ rotate: -360 }} transition={{ duration: 18, repeat: Infinity, ease: 'linear' }}
             />
             <motion.circle
               cx="56" cy="56" fill="currentColor"
-              animate={listening ? { r: [7, 9, 7], opacity: [0.6, 1, 0.6] } : { r: 7, opacity: 0.5 }}
+              animate={listening ? { r: [7, 9.5, 7], opacity: [0.68, 1, 0.68] } : { r: 7, opacity: 0.55 }}
               transition={{ duration: 2.6, repeat: listening ? Infinity : 0, ease: 'easeInOut' }}
             />
           </svg>
+          {/* Online or not, at a glance. The orb window ignores the mouse, so
+              this cannot be a tooltip: online is a small solid dot, and anything
+              less is spelled out underneath. */}
+          <div
+            role="status"
+            aria-label={`Sentinel is ${link.label.toLowerCase()}`}
+            data-testid="hud-connectivity"
+            data-connectivity={connectivity}
+            className={
+              connectivity === 'online'
+                ? 'absolute bottom-3 right-3 flex h-4 w-4 items-center justify-center rounded-full border border-line-strong bg-bg-panel'
+                : `absolute -bottom-1 left-1/2 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border bg-bg-panel px-2 py-0.5 font-mono text-[0.6rem] font-semibold uppercase tracking-[0.16em] shadow-ds-elevated ${
+                    connectivity === 'offline'
+                      ? 'border-status-danger text-status-danger-ink'
+                      : 'border-status-warning text-status-warning-ink'
+                  }`
+            }
+          >
+            <ConnectivityGlyph mode={connectivity} size={connectivity === 'online' ? 8 : 9} />
+            {connectivity !== 'online' && link.label}
+          </div>
         </motion.div>
       </div>
     )
@@ -116,7 +151,12 @@ export default function WakeHud() {
             animate={{ y: [0, -7, 0] }}
             transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
           >
-            <svg width="300" height="300" viewBox="0 0 300 300" className="relative text-accent">
+            <svg
+              width="300"
+              height="300"
+              viewBox="0 0 300 300"
+              className="relative text-accent drop-shadow-[0_0_28px_rgba(240,164,41,0.3)]"
+            >
               {/* Outer ring, turning slowly */}
               <motion.g
                 style={{ originX: '150px', originY: '150px' }}
@@ -133,9 +173,9 @@ export default function WakeHud() {
                   strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeDasharray="120 680"
-                  opacity="0.9"
+                  opacity="0.92"
                 />
-                <Ticks r={112} count={48} len={7} width={1.2} opacity={0.35} />
+                <Ticks r={112} count={48} len={7} width={1.2} opacity={0.4} />
               </motion.g>
 
               {/* Middle ring, counter-rotating */}
@@ -144,7 +184,7 @@ export default function WakeHud() {
                 animate={{ rotate: -360 }}
                 transition={{ duration: spinBack, repeat: Infinity, ease: 'linear' }}
               >
-                <circle cx="150" cy="150" r="92" fill="none" stroke="currentColor" strokeWidth="1" opacity="0.3" />
+                <circle cx="150" cy="150" r="92" fill="none" stroke="currentColor" strokeWidth="1" opacity="0.32" />
                 <circle
                   cx="150"
                   cy="150"
@@ -154,9 +194,9 @@ export default function WakeHud() {
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeDasharray="60 220 140 160"
-                  opacity="0.75"
+                  opacity="0.78"
                 />
-                <Ticks r={78} count={24} len={5} width={1} opacity={0.4} />
+                <Ticks r={78} count={24} len={5} width={1} opacity={0.45} />
               </motion.g>
 
               {/* Inner ring — pulses with the breath of the core */}
@@ -167,7 +207,7 @@ export default function WakeHud() {
                 fill="none"
                 stroke="currentColor"
                 strokeWidth="1.5"
-                animate={{ opacity: [0.35, 0.8, 0.35], r: [58, 62, 58] }}
+                animate={{ opacity: [0.38, 0.85, 0.38], r: [58, 62, 58] }}
                 transition={{ duration: busy ? 1.1 : 2.6, repeat: Infinity, ease: 'easeInOut' }}
               />
 
@@ -177,7 +217,7 @@ export default function WakeHud() {
                 cy="150"
                 r="26"
                 fill="currentColor"
-                animate={{ opacity: [0.55, 1, 0.55], r: [24, 29, 24] }}
+                animate={{ opacity: [0.62, 1, 0.62], r: [24, 29, 24] }}
                 transition={{ duration: busy ? 0.9 : 2.2, repeat: Infinity, ease: 'easeInOut' }}
               />
             </svg>
@@ -185,15 +225,18 @@ export default function WakeHud() {
 
           {/* What it's doing / what it heard */}
           <div className="-mt-2 flex max-w-[340px] flex-col items-center gap-1.5 text-center">
-            <div className="text-[0.65rem] uppercase tracking-[0.4em] text-accent">
-              {STATUS[state] ?? 'Sentinel'}
+            <div className="flex items-center gap-1.5">
+              <div className="rounded-full border border-line-accent bg-bg-panel px-3 py-0.5 font-mono text-[0.65rem] font-semibold uppercase tracking-[0.28em] text-accent backdrop-blur-md">
+                {STATUS[state] ?? 'Sentinel'}
+              </div>
+              <ConnectivityBadge testId="hud-connectivity" className="bg-bg-panel" />
             </div>
             {detail && (
               <motion.div
                 key={detail}
                 initial={{ opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="line-clamp-2 text-sm text-white/85 drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]"
+                className="line-clamp-2 text-sm font-medium text-primary drop-shadow-[0_2px_12px_rgba(0,0,0,0.92)]"
               >
                 {detail}
               </motion.div>
@@ -202,14 +245,14 @@ export default function WakeHud() {
               <div
                 aria-label="Recent desktop actions"
                 data-testid="hud-recent-actions"
-                className="mt-1.5 flex w-full max-w-[320px] flex-col gap-1 rounded-xl border border-white/10 bg-black/65 px-3 py-2 text-left backdrop-blur-md"
+                className="mt-1.5 flex w-full max-w-[320px] flex-col gap-1.5 rounded-ds-lg border border-line-strong bg-bg-panel px-3.5 py-2.5 text-left shadow-ds-elevated backdrop-blur-md"
               >
                 {recentActions.map((entry) => (
-                  <div key={entry.id} className="flex items-center gap-2 text-[0.7rem] text-white/80">
+                  <div key={entry.id} className="flex items-center gap-2 text-xs text-secondary">
                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ACTION_DOT[entry.status]}`} />
-                    <span className="truncate font-medium text-white/90">{entry.label}</span>
+                    <span className="truncate font-medium text-primary">{entry.label}</span>
                     {entry.target && (
-                      <span className="truncate text-accent/90">· {entry.target}</span>
+                      <span className="truncate font-mono text-accent">· {entry.target}</span>
                     )}
                   </div>
                 ))}

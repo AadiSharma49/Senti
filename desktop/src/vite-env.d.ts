@@ -2,6 +2,9 @@
 import type { UpdateApplyResult, UpdateSnapshot } from '../../shared/updateTypes'
 import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveTypes'
 import type { DueReminder, Reminder, ReminderAddResult, ReminderRequest } from '../../shared/reminderTypes'
+import type { ClipboardSnapshot } from '../../shared/clipboardTypes'
+import type { FocusState } from '../../shared/focusTypes'
+import type { NetOutcome } from '../../shared/connectivityTypes'
 
 export interface ApiRequest {
   baseUrl?: string
@@ -12,6 +15,8 @@ export interface ApiRequest {
   proactive?: boolean
   /** Attach the device token (default true). */
   auth?: boolean
+  /** Give up sooner than the route's own deadline. Clamped in main; a call can never be unbounded. */
+  timeoutMs?: number
 }
 
 export interface ServerConfigResult {
@@ -26,6 +31,8 @@ export interface ApiResponse<T = unknown> {
   ok: boolean
   status: number
   data: T
+  /** What happened on the wire: an answer, no route to the server, a timeout, or nothing sent. */
+  net?: NetOutcome
 }
 
 interface SentinelAPI {
@@ -42,6 +49,12 @@ interface SentinelAPI {
   /** Show the HUD (big orb) while Sentinel is being spoken to. */
   hudShow: () => Promise<boolean>
   hudShowProactive: () => boolean
+  /** Show a native OS notification gated by the main-process proactive policy. */
+  notifyProactive: (title: string, body: string) => boolean
+  /** Focus mode as main sees it; `reason` is null unless a fullscreen app, call or presentation is in front. */
+  focusState: () => FocusState | null
+  /** Fired when focus mode starts, changes or ends. Returns unsubscribe. */
+  onFocusState: (cb: (state: FocusState) => void) => () => void
   /** Shrink back to the small corner presence. */
   hudHide: () => Promise<boolean>
   /** Temporarily accept pointer/keyboard events on the HUD for an interactive confirmation prompt. */
@@ -77,6 +90,11 @@ interface SentinelAPI {
   /** OS clipboard (text only), for cross-device clipboard sync. */
   clipboardRead: () => Promise<string>
   clipboardWrite: (text: string) => Promise<boolean>
+  /**
+   * What KIND of thing is on the clipboard, for the one request that names it.
+   * Text comes back only when that is genuinely what is there.
+   */
+  clipboardInspect: () => Promise<ClipboardSnapshot>
   /** Hold the machine awake while a monitored task runs. */
   /** `holder` is a caller id — the lock is ref-counted so independent callers (a
    * running task, screen share) don't turn off each other's hold on it. */

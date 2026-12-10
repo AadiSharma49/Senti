@@ -12,42 +12,63 @@ export default function SiteHeader() {
   const signedIn = clerkEnabled ? !!auth().userId : false
 
   return (
-    <header className="fixed inset-x-0 top-0 z-50">
-      <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
-        <Link href="/" className="flex items-center gap-3">
+    <header className="fixed inset-x-0 top-0 z-50 border-b border-line-subtle bg-bg backdrop-blur-md">
+      <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-3.5">
+        <Link
+          href="/"
+          className="flex items-center gap-3 rounded-ds-md py-1 pr-2 outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
           <SentinelMark size={30} />
-          <span className="text-lg font-semibold tracking-wide">Sentinel</span>
+          <span className="font-display text-lg font-semibold tracking-[-0.015em] text-primary">
+            Sentinel
+          </span>
         </Link>
 
-        <nav className="hidden items-center gap-8 text-sm text-white/70 md:flex">
-          <a href="/#features" className="transition hover:text-white">Features</a>
-          <a href="/#vision" className="transition hover:text-white">Vision</a>
-          <Link href="/download" className="transition hover:text-white">Download</Link>
+        <nav className="hidden items-center gap-7 text-sm font-medium text-secondary md:flex">
+          <a
+            href="/#features"
+            className="rounded-ds-md px-1.5 py-1 transition hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            Features
+          </a>
+          <a
+            href="/#vision"
+            className="rounded-ds-md px-1.5 py-1 transition hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            Vision
+          </a>
+          <Link
+            href="/download"
+            className="rounded-ds-md px-1.5 py-1 transition hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            Download
+          </Link>
         </nav>
 
         <div className="flex items-center gap-3">
           {signedIn ? (
             <>
-              <Link
-                href="/dashboard"
-                className="rounded-full bg-accent px-4 py-2 text-sm font-semibold text-black transition hover:bg-accent-glow"
-              >
+              <Link href="/dashboard" className="ds-btn ds-btn-primary ds-btn-sm">
                 Dashboard
               </Link>
               <UserButton
                 afterSignOutUrl="/"
-                appearance={{ elements: { avatarBox: 'h-9 w-9' } }}
+                appearance={{
+                  elements: {
+                    avatarBox: 'h-9 w-9 ring-1 ring-[#2E2E3A]',
+                  },
+                }}
               />
             </>
           ) : (
             <>
-              <Link href="/login" className="text-sm text-white/70 transition hover:text-white">
+              <Link
+                href="/login"
+                className="rounded-ds-md px-3 py-1.5 text-sm font-medium text-secondary transition hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
                 Sign in
               </Link>
-              <Link
-                href="/signup"
-                className="rounded-full bg-accent px-4 py-2 text-sm font-semibold text-black transition hover:bg-accent-glow"
-              >
+              <Link href="/signup" className="ds-btn ds-btn-primary ds-btn-sm">
                 Get started
               </Link>
             </>

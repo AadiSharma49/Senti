@@ -109,6 +109,9 @@ export async function reflect(force = false, allowed?: () => boolean): Promise<s
     ? await askSenti(turns, 'en-US', null, undefined, false, allowed)
     : await askSenti(turns, 'en-US', null)
   if (stopped()) return []
+  // "I'm offline right now" is Sentinel talking, not something it learned.
+  // Without this the apology itself was saved as a fact about the user.
+  if (reply.failure) throw new Error('The assistant is not reachable')
   const text = (reply.text || '').trim()
   if (!text || /^none\b/i.test(text)) return []
 

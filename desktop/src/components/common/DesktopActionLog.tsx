@@ -15,18 +15,18 @@ const formatTime = new Intl.DateTimeFormat(undefined, {
 const STATUS_BADGE: Record<ActionAttemptStatus, { label: string; className: string; dot: string }> = {
   executed: {
     label: 'Executed',
-    className: 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300',
-    dot: 'bg-emerald-400',
+    className: 'ds-badge-success',
+    dot: 'bg-status-success',
   },
   rejected: {
     label: 'Blocked',
-    className: 'border-rose-400/35 bg-rose-500/10 text-rose-300',
-    dot: 'bg-rose-400',
+    className: 'ds-badge-danger',
+    dot: 'bg-status-danger',
   },
   failed: {
     label: 'Failed',
-    className: 'border-amber-400/35 bg-amber-500/10 text-amber-300',
-    dot: 'bg-amber-400',
+    className: 'ds-badge-warning',
+    dot: 'bg-status-warning',
   },
 }
 
@@ -50,7 +50,7 @@ function DesktopActionLog() {
     <section
       aria-labelledby="desktop-action-log-title"
       data-testid="desktop-action-log"
-      className="rounded-2xl border border-white/10 bg-white/5 p-5"
+      className="ds-card p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
@@ -58,7 +58,7 @@ function DesktopActionLog() {
             Recent desktop actions
           </h4>
           <span
-            className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs tabular-nums text-white/75"
+            className="ds-badge ds-badge-neutral font-mono tabular-nums"
             aria-label={`${entries.length} recorded actions`}
           >
             {entries.length}
@@ -69,7 +69,7 @@ function DesktopActionLog() {
           onClick={clearLog}
           disabled={entries.length === 0}
           aria-label="Clear recent desktop action log"
-          className="rounded-full border border-red-400/30 px-3 py-1 text-xs text-red-300 transition hover:bg-red-500/10 disabled:cursor-not-allowed disabled:border-white/10 disabled:text-white/35 disabled:hover:bg-transparent"
+          className="ds-btn ds-btn-danger ds-btn-sm"
         >
           Clear log
         </button>
@@ -81,14 +81,14 @@ function DesktopActionLog() {
       </p>
 
       {entries.length === 0 ? (
-        <div className="mt-3 rounded-xl border border-dashed border-white/15 px-3.5 py-3 text-xs text-white/55">
+        <div className="ds-well mt-3.5 border-dashed px-4 py-3.5 text-xs leading-relaxed text-secondary">
           No desktop actions recorded yet. When Sentinel opens an app, switches windows, opens or
           reveals a file, or blocks an unsafe request, it appears here immediately.
         </div>
       ) : (
         <ol
           aria-label="Desktop action history"
-          className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-cyan-500/30 scrollbar-track-transparent"
+          className="mt-3.5 max-h-72 space-y-2 overflow-y-auto pr-1"
         >
           {entries.map((entry) => {
             const badge = STATUS_BADGE[entry.status]
@@ -97,30 +97,30 @@ function DesktopActionLog() {
               <li
                 key={entry.id}
                 data-testid={`action-log-entry-${entry.status}`}
-                className="rounded-xl border border-white/10 bg-black/30 px-3.5 py-2.5"
+                className="ds-well px-3.5 py-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <span className={`h-2 w-2 shrink-0 rounded-full ${badge.dot}`} />
-                    <span className="font-medium text-sm text-white">{entry.label}</span>
+                    <span className="text-sm font-medium text-primary">{entry.label}</span>
                     {entry.target && (
-                      <code className="max-w-[220px] truncate rounded bg-white/10 px-1.5 py-0.5 text-xs text-accent">
+                      <code className="max-w-[220px] truncate rounded-ds-md border border-line-subtle bg-bg-panel px-2 py-0.5 font-mono text-xs text-accent">
                         {entry.target}
                       </code>
                     )}
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[0.65rem] font-medium uppercase tracking-wider ${badge.className}`}
+                      className={`ds-badge ${badge.className} font-mono uppercase tracking-[0.08em]`}
                     >
                       {badge.label}
                     </span>
                     {reasonLabel && (
-                      <span className="rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[0.65rem] text-white/70">
+                      <span className="ds-badge ds-badge-neutral">
                         {reasonLabel}
                       </span>
                     )}
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2 text-[0.7rem] text-white/45">
+                  <div className="flex shrink-0 items-center gap-2 font-mono text-xs text-muted">
                     <span className="uppercase tracking-wider">{entry.source}</span>
                     <span>·</span>
                     <time dateTime={new Date(entry.ts).toISOString()} className="tabular-nums">
@@ -129,7 +129,7 @@ function DesktopActionLog() {
                   </div>
                 </div>
 
-                <p className="mt-1.5 break-words text-xs text-white/80">{entry.outcome}</p>
+                <p className="mt-1.5 break-words text-xs leading-relaxed text-secondary">{entry.outcome}</p>
               </li>
             )
           })}

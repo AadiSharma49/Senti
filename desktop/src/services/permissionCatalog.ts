@@ -91,7 +91,7 @@ export const PERMISSION_CATALOG: readonly PermissionInfo[] = [
   {
     key: 'proactive',
     title: 'Let Sentinel talk to me first',
-    what: 'Sentinel uses the active window title, not a screenshot, to learn your habits and offer occasional nudges. Turn this off to stop automatic observation, learning, and nudges.',
+    what: 'Sentinel uses the active window title, not a screenshot, to learn your habits and offer occasional nudges. It steps aside during quiet hours and automatically during fullscreen apps, video calls and presentations. Turn this off to stop automatic observation, learning, and nudges.',
     why: 'Sentinel can offer a timely heads-up instead of only answering when spoken to.',
     osPrompt: null,
   },
