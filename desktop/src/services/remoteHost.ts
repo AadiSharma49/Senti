@@ -1,7 +1,7 @@
 import { api } from './api'
 import {
-  getScreenStream, releaseRemoteScreen, onScreenShareChange,
-  setFastFrames, pauseFrameUpload, setQuality, QUALITY, type QualityPreset,
+  getScreenStream, releaseRemoteScreen, onRemoteScreenChange,
+  pauseRemoteFrameUpload, setQuality, QUALITY, type QualityPreset,
 } from './screenShare'
 import { startHostPeer, type HostHandle } from './webrtc'
 
@@ -33,32 +33,42 @@ let timer: number | undefined
 // A local hang-up wins even if the POST fails or a GET is already in flight.
 let refusedId: string | null = null
 const listeners = new Set<(on: boolean) => void>()
+let inputDrainId = 0
+let drainingInput = false
+
+export function hasRemoteInput(): boolean {
+  return !!active || drainingInput
+}
 
 export function onControlledChange(cb: (on: boolean) => void): () => void {
   listeners.add(cb)
-  cb(!!active)
+  cb(hasRemoteInput())
   return () => listeners.delete(cb)
 }
 
 function emit(): void {
   for (const cb of listeners) {
-    try { cb(!!active) } catch { /* keep the banner independent of other listeners */ }
+    try { cb(hasRemoteInput()) } catch { /* keep the banner independent of other listeners */ }
   }
 }
 
 function endLocally(): void {
   const s = active
   if (!s) return
+  drainingInput = true
+  const drainId = ++inputDrainId
   active = null // Invalidate all pending capture, input, peer and lease callbacks first.
   clearTimeout(s.lease)
   clearTimeout(s.inputTimer)
   s.unsubscribe?.()
   s.peer?.close()
   releaseRemoteScreen()
-  pauseFrameUpload(false)
-  setFastFrames(false)
   void window.senti?.resetRemoteKeyState?.()
-  void window.senti?.remoteInputStop?.()
+  void Promise.resolve(window.senti?.remoteInputStop?.()).then(drained => {
+    if (drained === false || drainId !== inputDrainId) return
+    drainingInput = false
+    emit()
+  }).catch(() => { /* Keep consent controls closed if drain could not be confirmed. */ })
   void window.senti?.keepAwake?.(false, 'remoteControl')
   emit()
 }
@@ -136,14 +146,13 @@ function setReady(s: HostSession, ready: boolean): void {
   s.ready = ready
   s.pathVersion++
   void window.senti?.resetRemoteKeyState?.()
-  pauseFrameUpload(ready)
-  setFastFrames(!ready)
+  pauseRemoteFrameUpload(ready)
   scheduleInput(s, 0)
 }
 
 async function acquire(s: HostSession): Promise<void> {
   try {
-    const screen = await getScreenStream()
+    const screen = await getScreenStream(s.id)
     if (active !== s) return // endLocally already released the remote capture claim
     if (!screen) { void endControlSession(); return }
     s.captured = true
@@ -164,12 +173,11 @@ function begin(id: string): void {
   const s: HostSession = { id, peer: null, ready: false, captured: false, pathVersion: 0, lastSeq: 0, inputBusy: false }
   active = s
   renewLease(s)
-  setFastFrames(true)
   void window.senti?.keepAwake?.(true, 'remoteControl')
   emit()
   if (active !== s) return
   let sawLiveCapture = false
-  s.unsubscribe = onScreenShareChange(on => {
+  s.unsubscribe = onRemoteScreenChange(on => {
     if (on) sawLiveCapture = true
     else if (active === s && sawLiveCapture) void endControlSession()
   })

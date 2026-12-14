@@ -263,7 +263,7 @@ describe('desktop safe-action allowlist, confirmation consent, and visible actio
     expect(modalHtml).toContain('Allow')
 
     // Deny the request — OS bridge must NOT run, and log must record user-cancelled
-    useActionConfirmStore.getState().denyCurrent()
+    useActionConfirmStore.getState().denyCurrent(useActionConfirmStore.getState().pending!.id)
     const deniedOutcome = await deniedPromise
     expect(deniedOutcome).toBe('Cancelled — I did not run that action.')
     expect(senti.openApp).not.toHaveBeenCalled()
@@ -276,7 +276,7 @@ describe('desktop safe-action allowlist, confirmation consent, and visible actio
     // 2. Start another action and approve it — OS bridge runs and log records executed
     const approvedPromise = runLocalAppAction({ name: 'open_app', args: { name: 'chrome' } }, 'voice')
     expect(useActionConfirmStore.getState().pending?.action).toBe('open_app')
-    useActionConfirmStore.getState().approveCurrent()
+    useActionConfirmStore.getState().approveCurrent(useActionConfirmStore.getState().pending!.id)
     const approvedOutcome = await approvedPromise
     expect(approvedOutcome).toEqual({ text: 'Opening Chrome.', unknown: false })
     expect(senti.openApp).toHaveBeenCalledWith('chrome')
@@ -290,7 +290,7 @@ describe('desktop safe-action allowlist, confirmation consent, and visible actio
   it('renders executed and blocked attempts visibly in DesktopActionLog and WakeHud', async () => {
     await runAction({ name: 'focus_window', args: { name: 'VS Code' } }, 'voice')
     senti.openFile.mockResolvedValueOnce({ ok: false, error: 'path-traversal' })
-    await runAction({ name: 'open_file', args: { query: '../../etc/passwd' } }, 'remote')
+    await runAction({ name: 'open_file', args: { query: '../../etc/passwd' } }) // voice still gets the native path refusal
     await runAction({ name: 'run_shell', args: { cmd: 'calc' } }, 'remote')
 
     const logHtml = renderClientMarkup(React.createElement(DesktopActionLog))

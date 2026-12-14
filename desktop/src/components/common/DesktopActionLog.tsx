@@ -58,6 +58,7 @@ function DesktopActionLog() {
             Recent desktop actions
           </h4>
           <span
+            role="status"
             className="ds-badge ds-badge-neutral font-mono tabular-nums"
             aria-label={`${entries.length} recorded actions`}
           >
@@ -88,7 +89,8 @@ function DesktopActionLog() {
       ) : (
         <ol
           aria-label="Desktop action history"
-          className="mt-3.5 max-h-72 space-y-2 overflow-y-auto pr-1"
+          tabIndex={0}
+          className="mt-3.5 max-h-72 space-y-2 overflow-y-auto rounded-ds-md pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {entries.map((entry) => {
             const badge = STATUS_BADGE[entry.status]

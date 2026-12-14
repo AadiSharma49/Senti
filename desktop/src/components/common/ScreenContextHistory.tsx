@@ -16,6 +16,8 @@ function ScreenContextHistory() {
             Screen context history
           </h5>
           <span
+            role="status"
+            aria-live="polite"
             className="ds-badge ds-badge-neutral font-mono tabular-nums"
             aria-label={`${history.length} summaries`}
           >

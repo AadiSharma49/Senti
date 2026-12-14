@@ -4,8 +4,9 @@ import { useSettingsStore } from '../state/settingsStore'
 import { remoteScreenAllowed, screenShareAllowed } from './permissionCatalog'
 
 const SCREEN_PATH = '/api/device/screen'
+const REMOTE_SCREEN_PATH = '/api/device/remote/screen'
 const FRAME_INTERVAL_MS = 1000
-const FAST_FRAME_MS = 200
+const REMOTE_FRAME_MS = 200
 const MAX_CONSECUTIVE_FAILURES = 8
 
 /**
@@ -74,19 +75,28 @@ type Capture = { stream: MediaStream; video: HTMLVideoElement; canvas: HTMLCanva
 let capture: Capture | null = null
 let opening: Promise<Capture | null> | null = null
 let generation = 0
-let manual = false
-let remote = false
+let manual: symbol | null = null // distinguishes a revoked start from a later one on the same capture
 let context: (() => boolean) | null = null // permission for one uninterrupted watcher session
-let fast = false
-let paused = false
-let timer: number | null = null
-let inFlight = false
-let failures = 0
-let encode = 0 // index into FRAME_ENCODES
-let frameLimit = DEFAULT_MAX_FRAME_CHARS
-let acceptedWhileReduced = 0
+
+// Separate timers, backpressure and cleanup: a relay never writes to, pauses,
+// or keeps alive the account feed, even though both can use the same capture.
+type Feed = {
+  path: string
+  timer?: number
+  inFlight?: Promise<ApiResponse>
+  closing?: Promise<boolean>
+  failures: number
+  encode: number
+  frameLimit: number
+  acceptedWhileReduced: number
+}
+const initialFrameState = () => ({ failures: 0, encode: 0, frameLimit: DEFAULT_MAX_FRAME_CHARS, acceptedWhileReduced: 0 })
+const newFeed = (path: string): Feed => ({ path, ...initialFrameState() })
+const manualFeed = newFeed(SCREEN_PATH)
+let remote: { id: string; feed: Feed; paused: boolean } | null = null
 let issue: ScreenUploadIssue | null = null
 const listeners = new Set<(on: boolean) => void>()
+const remoteListeners = new Set<(on: boolean) => void>()
 const captureListeners = new Set<(on: boolean) => void>()
 const issueListeners = new Set<(issue: ScreenUploadIssue | null) => void>()
 
@@ -106,11 +116,16 @@ function setIssue(next: ScreenUploadIssue | null): void {
   for (const cb of issueListeners) cb(issue)
 }
 
-/** A share usable by a remote viewer (not just an assistant vision sample). */
+/** Follow the explicit account-wide share, not remote control or vision. */
 export function onScreenShareChange(cb: (on: boolean) => void): () => void {
   listeners.add(cb)
-  cb(!!capture && (manual || remote))
+  cb(!!capture && wantsManualFrames())
   return () => listeners.delete(cb)
+}
+export function onRemoteScreenChange(cb: (on: boolean) => void): () => void {
+  remoteListeners.add(cb)
+  cb(!!capture && remote !== null)
+  return () => remoteListeners.delete(cb)
 }
 /** The local stop indicator must remain visible for *any* capture. */
 export function onScreenCaptureChange(cb: (on: boolean) => void): () => void {
@@ -119,12 +134,20 @@ export function onScreenCaptureChange(cb: (on: boolean) => void): () => void {
   return () => captureListeners.delete(cb)
 }
 function emit(): void {
-  for (const cb of listeners) cb(!!capture && (manual || remote))
+  for (const cb of listeners) cb(!!capture && wantsManualFrames())
+  for (const cb of remoteListeners) cb(!!capture && remote !== null)
   for (const cb of captureListeners) cb(!!capture)
 }
 
+function manualAllowed(): boolean {
+  return screenShareAllowed(useSettingsStore.getState().permissions)
+}
+function wantsManualFrames(): boolean {
+  return manual !== null && manualAllowed()
+}
+
 async function open(gen: number): Promise<Capture | null> {
-  const wanted = () => gen === generation && (manual || remote || context?.())
+  const wanted = () => gen === generation && (wantsManualFrames() || remote !== null || context?.())
   const video = constraints(quality)
   let stream: MediaStream
   try {
@@ -179,118 +202,134 @@ function jpeg(c: Capture, as: FrameEncode = FRAME_ENCODES[0]): string | null {
  * frame known to be too big is shrunk here rather than sent to be refused.
  * The result can still be over the limit when even the smallest encode is.
  */
-function frameToSend(c: Capture): string | null {
-  if (encode > 0 && acceptedWhileReduced >= SHARPEN_AFTER_FRAMES) {
+function frameToSend(c: Capture, feed: Feed): string | null {
+  if (feed.encode > 0 && feed.acceptedWhileReduced >= SHARPEN_AFTER_FRAMES) {
     // The busy window may be gone by now. One extra encode to find out.
-    acceptedWhileReduced = 0
-    const sharper = jpeg(c, FRAME_ENCODES[encode - 1])
-    if (sharper && sharper.length <= frameLimit) {
-      encode--
+    feed.acceptedWhileReduced = 0
+    const sharper = jpeg(c, FRAME_ENCODES[feed.encode - 1])
+    if (sharper && sharper.length <= feed.frameLimit) {
+      feed.encode--
       return sharper
     }
   }
-  let data = jpeg(c, FRAME_ENCODES[encode])
-  while (data && data.length > frameLimit && encode < FRAME_ENCODES.length - 1) {
-    encode++
-    acceptedWhileReduced = 0
-    data = jpeg(c, FRAME_ENCODES[encode])
+  let data = jpeg(c, FRAME_ENCODES[feed.encode])
+  while (data && data.length > feed.frameLimit && feed.encode < FRAME_ENCODES.length - 1) {
+    feed.encode++
+    feed.acceptedWhileReduced = 0
+    data = jpeg(c, FRAME_ENCODES[feed.encode])
   }
   return data
 }
-async function upload(): Promise<void> {
+async function upload(feed: Feed, allowed: () => boolean): Promise<void> {
   const c = capture
-  if (!c || paused || inFlight || !(manual || remote)) return
-  const data = frameToSend(c)
-  if (!data) return
-  const fits = data.length <= frameLimit
+  const manualUpload = feed === manualFeed
+  const current = () => c === capture && !feed.closing && allowed()
+  if (!c || feed.inFlight || !current()) return
+  const data = frameToSend(c, feed)
+  if (!data || !current()) return
+  const fits = data.length <= feed.frameLimit
   let res: ApiResponse | null = null
   if (fits) {
-    inFlight = true
-    try { res = await api(SCREEN_PATH, { method: 'POST', body: { data, sharing: true } }) }
-    catch { /* counted as a failure below */ }
-    finally { inFlight = false }
-    if (c !== capture || paused) return
+    try {
+      feed.inFlight = api(feed.path, { method: 'POST', body: manualUpload ? { data, scope: 'manual' } : { data } })
+      res = await feed.inFlight
+    } catch { /* counted as a failure below */ }
+    finally { feed.inFlight = undefined }
+    if (!current()) return
   }
   if (res?.ok) {
-    failures = 0
-    if (encode > 0) acceptedWhileReduced++
-    setIssue(encode > 0 ? { kind: 'reduced', message: REDUCED } : null)
+    feed.failures = 0
+    if (feed.encode > 0) feed.acceptedWhileReduced++
+    if (manualUpload) setIssue(feed.encode > 0 ? { kind: 'reduced', message: REDUCED } : null)
     return
   }
   if (res?.status === 413) {
     // Trust the limit the server states; a proxy's bare 413 at least rules out this size.
     const stated = (res.data as { maxFrameChars?: unknown } | null)?.maxFrameChars
-    frameLimit = Math.min(frameLimit, data.length - 1, typeof stated === 'number' && stated > 0 ? stated : Infinity)
-    acceptedWhileReduced = 0
-    // A smaller encode is left to try on the next tick. That is progress, not a failed upload.
-    if (encode < FRAME_ENCODES.length - 1) {
-      encode++
+    feed.frameLimit = Math.min(feed.frameLimit, data.length - 1, typeof stated === 'number' && stated > 0 ? stated : Infinity)
+    feed.acceptedWhileReduced = 0
+    if (feed.encode < FRAME_ENCODES.length - 1) {
+      feed.encode++
       return
     }
   }
-  // Too big even at the smallest encode: we could tell before sending, or the server said so.
+  // The session can still recover over WebRTC. Do not surface its relay health
+  // or stop its capture through the account-share indicator.
+  if (!manualUpload) return
   const tooBig = !fits || res?.status === 413
   if (tooBig) setIssue({ kind: 'blocked', message: BLOCKED })
-  failures++
-  // A share nobody can see must not keep capturing the screen. Say why it ended.
-  if (failures >= MAX_CONSECUTIVE_FAILURES && !remote) {
-    void stop({ kind: 'stopped', message: stoppedBecause(tooBig ? 413 : res?.status ?? null) })
+  if (++feed.failures >= MAX_CONSECUTIVE_FAILURES) {
+    void stopManual({ kind: 'stopped', message: stoppedBecause(tooBig ? 413 : res?.status ?? null) })
   }
 }
-function scheduleUploads(): void {
-  if (timer !== null) window.clearInterval(timer)
-  timer = null
-  if (!capture || paused || !(manual || remote)) return
+function clearTimer(feed: Feed): void {
+  if (feed.timer !== undefined) window.clearInterval(feed.timer)
+  feed.timer = undefined
+}
+function scheduleUploads(feed: Feed, ms: number, allowed: () => boolean): void {
+  clearTimer(feed)
+  if (!capture || !allowed()) return
   // Drop a sample rather than build an encode/network backlog on a slow link.
-  timer = window.setInterval(() => void upload().catch(() => {}), fast ? FAST_FRAME_MS : FRAME_INTERVAL_MS)
+  feed.timer = window.setInterval(() => void upload(feed, allowed).catch(() => {}), ms)
 }
-export function pauseFrameUpload(value: boolean): void {
-  if (paused === value) return
-  paused = value
-  scheduleUploads()
+function scheduleRemote(): void {
+  const claim = remote
+  if (claim) scheduleUploads(claim.feed, REMOTE_FRAME_MS, () => remote === claim && !claim.paused && remoteAllowed())
 }
-export function setFastFrames(value: boolean): void {
-  if (fast === value) return
-  fast = value
-  scheduleUploads()
+export function pauseRemoteFrameUpload(value: boolean): void {
+  if (!remote || remote.paused === value) return
+  remote.paused = value
+  scheduleRemote()
 }
-export async function startScreenShare(): Promise<boolean> {
+export async function startScreenShare(signal?: AbortSignal): Promise<boolean> {
   // Never call getDisplayMedia without the explicit screen-share permission.
-  if (!screenShareAllowed(useSettingsStore.getState().permissions)) return false
-  manual = true
-  if (issue?.kind === 'stopped') setIssue(null)
-  const gen = generation
-  const c = await acquire()
-  if (gen !== generation) return false
-  if (!c) manual = false
-  emit()
-  scheduleUploads()
-  return !!c && manual
+  if (!manualAllowed() || signal?.aborted) return false
+  if (manual && capture) return true
+  const claim = manual ??= Symbol()
+  const cancel = () => { if (manual === claim) void stopManual(null) }
+  signal?.addEventListener('abort', cancel, { once: true })
+  try {
+    if (issue?.kind === 'stopped') setIssue(null)
+    if (manual !== claim || !manualAllowed() || signal?.aborted) return false
+    const c = await acquire()
+    if (manual !== claim || !manualAllowed() || signal?.aborted) return false
+    if (!c) manual = null
+    emit()
+    scheduleUploads(manualFeed, FRAME_INTERVAL_MS, wantsManualFrames)
+    return manual === claim
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+  }
 }
-/** Remote host only. Independent of a manual share that may already be running. */
-export async function getScreenStream(): Promise<MediaStream | null> {
-  // A remote session may only take the screen while remote control is granted.
-  if (!remoteScreenAllowed(useSettingsStore.getState().permissions)) return null
-  remote = true
-  if (issue?.kind === 'stopped') setIssue(null)
-  const gen = generation
+function remoteAllowed(): boolean {
+  return remoteScreenAllowed(useSettingsStore.getState().permissions)
+}
+/** Remote host only, after the server has identified a verified session. */
+export async function getScreenStream(id: string): Promise<MediaStream | null> {
+  if (!id || !remoteAllowed()) return null
+  if (remote && remote.id !== id) releaseRemoteScreen()
+  const claim = remote ??= { id, feed: newFeed(`${REMOTE_SCREEN_PATH}?id=${encodeURIComponent(id)}`), paused: false }
   const c = await acquire()
-  if (gen !== generation) return null
-  if (!c) remote = false
+  if (remote !== claim || !remoteAllowed()) return null
+  if (!c) {
+    releaseRemoteScreen()
+    return null
+  }
   emit()
-  scheduleUploads()
-  return remote ? c?.stream ?? null : null
+  scheduleRemote()
+  return remote === claim ? c.stream : null
 }
 export function releaseRemoteScreen(): void {
+  if (!remote) return
   if (!manual && !context) {
     void stopScreenShare()
     return
   }
-  const wasSharing = remote
-  remote = fast = paused = false
+  const { feed } = remote
+  remote = null
+  clearTimer(feed)
+  void markCold(feed)
   emit()
-  scheduleUploads()
-  if (wasSharing && !manual) void markCold()
 }
 
 export function setContextCapture(allowed: (() => boolean) | null): void {
@@ -305,34 +344,70 @@ export async function contextStill(): Promise<string | null> {
   const c = await acquire()
   return c && !remote && context === allowed && allowed() ? jpeg(c) : null
 }
-async function markCold(): Promise<void> {
-  try { await api(SCREEN_PATH, { method: 'DELETE' }) } catch { /* expires server-side */ }
+function markCold(feed: Feed): Promise<boolean> {
+  if (feed.closing) return feed.closing
+  const pending = feed.inFlight
+  // IPC can't recall a dispatched POST. Let it settle before marking this
+  // feed cold, and hold fresh uploads until the cleanup can't overwrite them.
+  feed.closing = (async () => {
+    try { if (pending) await pending } catch { /* still mark the feed cold */ }
+    for (let tries = 0; tries < 2; tries++) {
+      try { if ((await api(feed.path, { method: 'DELETE' })).ok) return true } catch { /* retry once */ }
+    }
+    return false // The server still rejects frames after their short freshness window.
+  })().finally(() => { feed.closing = undefined })
+  return feed.closing
 }
-export function stopScreenShare(): Promise<void> {
+function resetManual(why: ScreenUploadIssue | null): void {
+  Object.assign(manualFeed, initialFrameState())
+  // An ordinary stop ends "reduced"/"blocked", but must not erase an unread "stopped" notice.
+  setIssue(why ?? (issue?.kind === 'stopped' ? issue : null))
+}
+function stopManual(why: ScreenUploadIssue | null): Promise<boolean> {
+  if (!manual) return manualFeed.closing ?? Promise.resolve(true)
+  if (!remote && !context) return stop(why)
+  manual = null
+  clearTimer(manualFeed)
+  const cold = markCold(manualFeed)
+  resetManual(why)
+  emit()
+  return cold
+}
+
+useSettingsStore.subscribe(({ permissions }) => {
+  if (manual && !screenShareAllowed(permissions)) void stopManual(null)
+  if (remote && !remoteScreenAllowed(permissions)) releaseRemoteScreen()
+})
+
+export function stopManualScreenShare(): Promise<boolean> {
+  return stopManual(null)
+}
+
+export function stopScreenShare(): Promise<boolean> {
   return stop(null)
 }
-/** `why` is set only when uploads gave up, so the reason outlives the capture. */
-async function stop(why: ScreenUploadIssue | null): Promise<void> {
-  const wasSharing = manual || remote || timer !== null
+/** `why` is set only when manual uploads gave up, so the reason outlives the capture. */
+async function stop(why: ScreenUploadIssue | null): Promise<boolean> {
+  const wasManual = manual !== null
+  const remoteFeed = remote?.feed
   generation++ // cancel a pending getDisplayMedia, including after stop/start
   opening = null
   context = null
-  manual = remote = fast = paused = false
-  failures = 0
-  // The next share may be another screen or server: start from the sharpest encode again.
-  encode = 0
-  frameLimit = DEFAULT_MAX_FRAME_CHARS
-  acceptedWhileReduced = 0
-  // An ordinary stop ends "reduced"/"blocked", but must not erase an unread "stopped" notice.
-  setIssue(why ?? (issue?.kind === 'stopped' ? issue : null))
-  scheduleUploads()
-  if (capture) {
-    const old = capture
-    capture = null
+  manual = null
+  remote = null
+  clearTimer(manualFeed)
+  if (remoteFeed) clearTimer(remoteFeed)
+  const old = capture
+  capture = null
+  if (old) {
     old.stream.getTracks().forEach(t => t.stop())
     old.video.srcObject = null
     void window.senti?.keepAwake?.(false, 'screenShare')
-    emit()
   }
-  if (wasSharing) await markCold()
+  const manualCold = wasManual ? markCold(manualFeed) : manualFeed.closing
+  const remoteCold = remoteFeed && markCold(remoteFeed)
+  resetManual(why)
+  if (old) emit()
+  const results = await Promise.all([manualCold, remoteCold])
+  return results.every(result => result !== false)
 }

@@ -123,12 +123,13 @@ export default function RemoteControlWindow({
     let last: string | null = null
     let since = performance.now()
     let changed = 0
+    setFrame(null)
     setJpegFps(null)
     const pull = async () => {
       if (inFlight) return // never display an older, slower response after a newer one
       inFlight = true
       try {
-        const f = await targetFrame(deviceId)
+        const f = await targetFrame()
         if (!alive) return
         if (f !== last) { setFrame(f); if (f) changed++; last = f }
         const now = performance.now()
@@ -137,8 +138,9 @@ export default function RemoteControlWindow({
           since = now
           changed = 0
         }
-      } catch { /* keep the last picture on a transient read failure */ }
-      finally { inFlight = false }
+      } catch {
+        if (alive) { last = null; setFrame(null) }
+      } finally { inFlight = false }
     }
     void pull()
     const t = setInterval(() => void pull(), 250)
@@ -151,6 +153,21 @@ export default function RemoteControlWindow({
   // Re-renders (including cursor frames) must not tear down a live key hold.
   const closeRef = useRef(onClose)
   closeRef.current = onClose
+
+  // Every phase except the live view must be escapable: the PIN and
+  // connecting panes used to have only a "Connect" button, so a keyboard
+  // user who started the wrong session had nowhere to go. (The live view's
+  // Escape is handled by viewerKeyboard, which releases pointer lock first.)
+  useEffect(() => {
+    if (phase === 'live') return
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      closeRef.current()
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+  }, [phase])
   useEffect(() => {
     if (phase !== 'live') return
     const keys = viewerKeyboard(sendEvent, () => closeRef.current(), () => !!document.pointerLockElement)
@@ -299,6 +316,7 @@ export default function RemoteControlWindow({
               value={locked ? 'smooth' : quality}
               disabled={locked}
               onChange={(e) => setQuality(e.target.value as QualityPreset)}
+              aria-label="Stream quality"
               title="More pixels or more frames — a fixed connection can't give you both"
               className="ds-select w-auto px-3 py-1 text-xs"
             >
@@ -369,7 +387,9 @@ export default function RemoteControlWindow({
                 className="h-full w-full select-none object-contain"
               />
             ) : (
-              <div className="text-sm text-muted">Waiting for {deviceName}&apos;s screen…</div>
+              <div className="text-center text-sm text-muted">
+                Waiting for {deviceName}&apos;s private session video. If no picture appears, update Sentinel on both devices.
+              </div>
             ))}
         </div>
       ) : (
@@ -381,7 +401,7 @@ export default function RemoteControlWindow({
                 <div className="mb-1 font-display text-lg font-semibold text-primary">
                   {viaEmail ? 'Check your email' : 'Remote PIN'}
                 </div>
-                <p className="mb-5 text-sm leading-relaxed text-secondary">{message}</p>
+                <p role="status" className="mb-5 text-sm leading-relaxed text-secondary">{message}</p>
                 <input
                   autoFocus
                   type={viaEmail ? 'text' : 'password'}
@@ -389,6 +409,7 @@ export default function RemoteControlWindow({
                   value={pin}
                   onChange={(e) => setPin(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && void submitPin()}
+                  aria-label={viaEmail ? 'Email verification code' : 'Remote PIN'}
                   className="ds-input px-4 py-3 text-center font-mono text-lg tracking-[0.4em]"
                   placeholder={viaEmail ? '000000' : '••••'}
                 />
@@ -401,14 +422,14 @@ export default function RemoteControlWindow({
               </>
             )}
             {phase === 'connecting' && (
-              <div className="py-4 font-mono text-sm text-secondary">Starting session…</div>
+              <div role="status" className="py-4 font-mono text-sm text-secondary">Starting session…</div>
             )}
             {phase === 'error' && (
               <>
                 <div className="mb-2 font-display text-lg font-semibold text-status-danger-ink">
                   Can&apos;t connect
                 </div>
-                <p className="text-sm leading-relaxed text-secondary">{message}</p>
+                <p role="alert" className="text-sm leading-relaxed text-secondary">{message}</p>
                 <button
                   onClick={onClose}
                   className="ds-btn ds-btn-secondary mt-5"

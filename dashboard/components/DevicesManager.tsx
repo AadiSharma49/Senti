@@ -30,6 +30,19 @@ export default function DevicesManager() {
   const [removeError, setRemoveError] = useState<string | null>(null)
   const removeButtonRef = useRef<HTMLButtonElement | null>(null)
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null)
+  const linkButtonRef = useRef<HTMLButtonElement | null>(null)
+  // One persistent status line for everything that appears here after a click:
+  // the region is mounted (and empty) before there is anything to say, which
+  // is what makes the later change audible to a screen reader.
+  const [notice, setNotice] = useState('')
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    },
+    []
+  )
 
   const load = useCallback(async () => {
     try {
@@ -51,7 +64,10 @@ export default function DevicesManager() {
     try {
       const res = await fetch('/api/device/link', { method: 'POST' })
       const data = await res.json()
-      if (data.token) setToken(data.token)
+      if (data.token) {
+        setToken(data.token)
+        setNotice('Pairing token created — copy it now, it won’t be shown again.')
+      }
       await load()
     } finally {
       setCreating(false)
@@ -63,6 +79,20 @@ export default function DevicesManager() {
   useEffect(() => {
     if (confirmingId) cancelButtonRef.current?.focus()
   }, [confirmingId])
+
+  // Escape closes the open confirmation from anywhere on the page, not only
+  // while focus happens to be inside the panel.
+  useEffect(() => {
+    if (!confirmingId) return
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      cancelRemove()
+    }
+    window.addEventListener('keydown', onEscape)
+    return () => window.removeEventListener('keydown', onEscape)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirmingId, removing])
 
   const cancelRemove = () => {
     if (removing) return
@@ -92,6 +122,9 @@ export default function DevicesManager() {
       }
       setConfirmingId(null)
       setDevices((current) => current.filter((d) => d.id !== device.id))
+      // The row is gone, so focus would fall to <body>: send it somewhere
+      // useful instead.
+      linkButtonRef.current?.focus()
       await load()
     } catch {
       setRemoveError(`Network error. ${device.name} may not have been removed — check your connection and try again.`)
@@ -102,11 +135,16 @@ export default function DevicesManager() {
 
   return (
     <div className="grid gap-4">
+      {/* Always mounted: token/copy updates change only its text. */}
+      <div role="status" aria-live="polite" className="sr-only">
+        {notice}
+      </div>
       <div className="flex items-center justify-between gap-4">
         <div role="status" className="font-mono text-xs uppercase tracking-[0.12em] text-muted">
           {loading ? 'Loading…' : `${devices.length} device${devices.length === 1 ? '' : 's'}`}
         </div>
         <button
+          ref={linkButtonRef}
           onClick={linkDevice}
           disabled={creating}
           className="ds-btn ds-btn-primary"
@@ -128,12 +166,22 @@ export default function DevicesManager() {
               {token}
             </code>
             <button
-              onClick={() => navigator.clipboard?.writeText(token)}
+              onClick={async () => {
+                if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+                try {
+                  await navigator.clipboard.writeText(token)
+                  setNotice('Token copied to clipboard.')
+                } catch {
+                  setNotice('Could not copy automatically — select the token and copy it manually.')
+                }
+                copyTimerRef.current = setTimeout(() => setNotice(''), 4000)
+              }}
               className="ds-btn ds-btn-secondary ds-btn-sm shrink-0"
             >
               Copy
             </button>
           </div>
+          {notice && <div className="mt-2 text-xs text-secondary">{notice}</div>}
         </div>
       )}
 
@@ -151,7 +199,10 @@ export default function DevicesManager() {
           <div key={d.id} className="ds-card p-5">
             <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
               <div className="flex items-center gap-4">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-ds-md border border-line-accent bg-accent-soft font-mono text-base text-accent">
+                <div
+                  aria-hidden="true"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-ds-md border border-line-accent bg-accent-soft font-mono text-base text-accent"
+                >
                   ▢
                 </div>
                 <div>

@@ -45,6 +45,11 @@ export default function UpdateReadyBanner() {
     } catch {
       // outside Electron
     }
+    // Where focus goes when the banner is dismissed — never <body>.
+    const opener =
+      document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null
     laterRef.current?.focus()
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -56,6 +61,7 @@ export default function UpdateReadyBanner() {
     window.addEventListener('keydown', onKeyDown)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
+      opener?.focus()
       // Do not disable HUD interactivity or shrink the HUD if an action
       // confirmation dialog or active conversation owns it.
       if (!useActionConfirmStore.getState().pending) {

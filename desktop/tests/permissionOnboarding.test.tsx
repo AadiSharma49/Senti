@@ -219,7 +219,7 @@ describe('unified permission onboarding & Settings control', () => {
 
     // Remote control is off by default: a remote session cannot take the screen.
     expect(remoteScreenAllowed(useSettingsStore.getState().permissions)).toBe(false)
-    expect(await share.getScreenStream()).toBeNull()
+    expect(await share.getScreenStream('verified-session')).toBeNull()
     expect(display).not.toHaveBeenCalled()
   })
 

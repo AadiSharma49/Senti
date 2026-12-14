@@ -13,7 +13,9 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { CodeBridgeServer, type CodeBridgeResult } from './codeBridge'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import { FILE_ROOT_KEYS, resolveInside } from './pathSafety'
+import { FILE_ROOT_KEYS } from './pathSafety'
+import { listRemoteFolder, readRemoteFile } from './remoteFiles'
+import { createWindowCloseController } from './windowClose'
 import {
   FOCUS_WINDOW_PS,
   isSafeAppQuery,
@@ -37,10 +39,12 @@ import {
 import { buildContentSecurityPolicy, installSessionCsp } from './csp'
 import { installNavigationGuards } from './navigationGuard'
 import { InputOrder, RemoteKeyboard, type InputEvent } from './remoteKeyboard'
-import { drainInjector } from './drainInjector'
+import { drainInjector, INJECTOR_DRAINED } from './drainInjector'
+import { ConfirmationInputGate } from './confirmationInputGate'
 import { BATTERY_PS, VOLUME_LEVEL_PS, parseBatteryOutput, parseVolumeOutput } from './localReads'
 import { AutoUpdater, launchUnattendedInstaller, type AuthenticodeResult } from './autoUpdater'
 import { proactivePreferences } from './proactivePreferences'
+import { conversationLogStore } from './conversationLog'
 import { fetchWithDeadline, type TransportResult } from './apiTransport'
 import { apiTimeoutFor } from '../../shared/connectivityTypes'
 import { focusMonitor, probeForegroundWindow } from './focusMonitor'
@@ -245,7 +249,7 @@ async function restoreBridge(): Promise<void> {
   }
 }
 
-function trustedBridgeCaller(e: IpcMainInvokeEvent): boolean {
+function trustedBridgeCaller(e: Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>): boolean {
   try {
     return !quitting && e.sender === mainWindow?.webContents && e.senderFrame === e.sender.mainFrame &&
       new URL(e.senderFrame.url).origin === (VITE_DEV_SERVER_URL ? DEV_SERVER_URL : prodBaseUrl)
@@ -923,78 +927,6 @@ async function openFolder(inputRaw: unknown): Promise<{ ok: boolean; label?: str
   }
 }
 
-// --- Serving files to your other devices ------------------------------
-//
-// Answering "list my Documents" / "send me that PDF" from the laptop.
-//
-// The whole risk here is path traversal: a caller that can name any path can
-// read your entire drive. So the caller never sends a path. It sends a ROOT
-// KEY ('documents') plus a relative path, we resolve the root ourselves, join,
-// and then verify the result is still INSIDE that root — a relative path full
-// of `..` resolves out of the folder, and this is what catches it.
-const FILE_ROOTS: Record<string, Parameters<typeof app.getPath>[0]> = {
-  desktop: 'desktop',
-  documents: 'documents',
-  downloads: 'downloads',
-  pictures: 'pictures',
-  videos: 'videos',
-  music: 'music',
-}
-/** ~15 MB. Bigger files need chunking, which this deliberately doesn't do yet. */
-const MAX_SERVE_BYTES = 15 * 1024 * 1024
-
-function safeResolve(rootKey: string, relPath: string): { base: string; full: string } | null {
-  const key = FILE_ROOTS[rootKey]
-  if (!key) return null
-  let base: string
-  try {
-    base = app.getPath(key)
-  } catch {
-    return null
-  }
-  // The containment check lives in pathSafety.ts so it can be unit-tested
-  // without Electron — see the note there on why that matters.
-  const full = resolveInside(base, relPath)
-  return full ? { base, full } : null
-}
-
-function listRemoteFolder(rootKey: string, relPath: string): string {
-  const r = safeResolve(rootKey, relPath)
-  if (!r) throw new Error('Not allowed')
-  const entries = readdirSync(r.full, { withFileTypes: true })
-  const items = entries
-    .filter((e) => !e.name.startsWith('.'))
-    .slice(0, 500)
-    .map((e) => {
-      let size = 0
-      let modified = 0
-      try {
-        const st = statSync(path.join(r.full, e.name))
-        size = st.size
-        modified = st.mtimeMs
-      } catch {
-        // unreadable entry — still list it, just without details
-      }
-      return { name: e.name, dir: e.isDirectory(), size, modified }
-    })
-    .sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1))
-  return JSON.stringify({ root: rootKey, relPath, items })
-}
-
-function readRemoteFile(rootKey: string, relPath: string): string {
-  const r = safeResolve(rootKey, relPath)
-  if (!r) throw new Error('Not allowed')
-  const st = statSync(r.full)
-  if (!st.isFile()) throw new Error('Not a file')
-  if (st.size > MAX_SERVE_BYTES) throw new Error('File is too large to send (15 MB limit)')
-  const data = readFileSync(r.full)
-  return JSON.stringify({
-    name: path.basename(r.full),
-    size: st.size,
-    base64: data.toString('base64'),
-  })
-}
-
 /**
  * Open a file (or folder) inside the six allowlisted user directories in its
  * default OS application, blocking traversal, symlinks escaping a root, and
@@ -1298,15 +1230,21 @@ while ($true) {
 }
 # Parent crashed/closed stdin before a tidy reset: release only our keys.
 foreach ($vk in @($held)) { [SentinelIn]::keybd_event($vk,0,2,[IntPtr]::Zero) }
+exit ${INJECTOR_DRAINED}
 `
 
 let inputProc: import('child_process').ChildProcess | null = null
-let inputDrain: Promise<void> | null = null
+let inputDrain: Promise<boolean> | null = null
+// After an unclean stop we cannot prove the child released every injected key.
+let inputDrainFailed = false
 let inputOrder = new InputOrder()
 const keyboard = new RemoteKeyboard(writeInputLine)
+const confirmationInputGate = new ConfirmationInputGate(() => stopInputProc(false))
 
 /** Writes never start a process. A late repeat/reset can't resurrect a stopped injector. */
 function writeInputLine(line: string): void {
+  // Release existing keys while draining, but no repeats or new input.
+  if (confirmationInputGate.blocked && !line.startsWith('U ')) return
   try { inputProc?.stdin?.write(line + '\n') } catch { /* pipe closed */ }
 }
 
@@ -1331,8 +1269,10 @@ function ensureInputProc(): boolean {
     // EPIPE is delivered asynchronously on the stream, not by write().
     child.stdin?.on('error', () => { /* close handles cleanup below */ })
     child.on('error', err => console.error('[RemoteInput] PowerShell injector failed:', err))
-    child.once('close', () => {
+    child.once('close', (code, signal) => {
       if (inputProc !== child) return
+      // A spawn error (no pid) cannot have produced any input.
+      if (child.pid !== undefined && (code !== INJECTOR_DRAINED || signal !== null)) inputDrainFailed = true
       inputProc = null
       keyboard.reset() // cancel leases/repeats; never write to a replacement child
     })
@@ -1343,13 +1283,16 @@ function ensureInputProc(): boolean {
   }
 }
 
-function stopInputProc(): Promise<void> {
+function stopInputProc(endSession = true): Promise<boolean> {
+  if (endSession) inputOrder = new InputOrder() // preserve ordering through a prompt pause
   if (inputDrain) return inputDrain
-  inputOrder = new InputOrder() // only at SESSION end, never on a path change
   const child = inputProc
-  if (!child) { keyboard.reset(); return Promise.resolve() }
-  inputDrain = drainInjector(child, () => keyboard.reset()).finally(() => {
-    if (inputProc === child) inputProc = null
+  if (!child) { keyboard.reset(); return Promise.resolve(!inputDrainFailed) }
+  inputDrain = drainInjector(child, () => keyboard.reset()).then(drained => {
+    if (!drained && child.pid !== undefined) inputDrainFailed = true
+    return drained && !inputDrainFailed
+  }).finally(() => {
+    // Only the close handler clears inputProc. A timeout may not have killed it.
     inputDrain = null
   })
   return inputDrain
@@ -1431,7 +1374,7 @@ function inputLine(e: RemoteEvent): string | null {
 }
 
 function injectInput(events: unknown): boolean {
-  if (quitting || pairing || inputDrain || !Array.isArray(events) || !events.length) return false
+  if (quitting || pairing || confirmationInputGate.blocked || inputDrain || inputDrainFailed || !Array.isArray(events) || !events.length) return false
   for (const e of events) {
     if (!e || typeof e.t !== 'string' || !inputOrder.accept(e)) continue
     // Reconciliation is meaningful even before we start the child: the
@@ -1696,40 +1639,7 @@ async function closeApp(nameRaw: unknown): Promise<{ ok: boolean; label?: string
   })
 }
 
-/** Close whatever window is in the foreground right now. */
-async function closeCurrentApp(): Promise<{ ok: boolean; label: string; error?: string }> {
-  const win = await activeWindow()
-  if (!win) return { ok: false, label: '', error: 'nothing' }
-  const proc = win.process.toLowerCase().replace(/\.exe$/i, '')
-  const label = win.title || proc
-  // Use taskkill on the PID so we don't need a name whitelist — we're killing
-  // whatever is ALREADY in front of the user, which is exactly what they asked
-  // for. The PID comes from Windows itself, not from the model.
-  const pidMatch = win.title.match(/pid:(\d+)/i)
-  // activeWindow returns only {title, process} — no PID. Fall back to taskkill
-  // by process name from the window info.
-  const exeMap: Record<string, string> = {
-    explorer: 'explorer.exe',
-    code: 'Code.exe',
-    chrome: 'chrome.exe',
-    msedge: 'msedge.exe',
-    firefox: 'firefox.exe',
-    spotify: 'Spotify.exe',
-    discord: 'Discord.exe',
-    steam: 'steam.exe',
-    notepad: 'notepad.exe',
-    mspaint: 'mspaint.exe',
-    CalculatorApp: 'CalculatorApp.exe',
-    wt: 'WindowsTerminal.exe',
-  }
-  const exe = exeMap[proc] || (proc.endsWith('.exe') ? proc : proc + '.exe')
-  try {
-    spawn('taskkill', ['/IM', exe, '/F'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
-    return { ok: true, label }
-  } catch {
-    return { ok: false, label, error: 'failed' }
-  }
-}
+const windowClose = createWindowCloseController({ powershellPath, ownPid: process.pid, protectedProcesses: PROTECTED_PROCESSES })
 
 function showDesktop(): boolean {
   try {
@@ -1834,8 +1744,7 @@ async function apiRequest(opts: {
 // no wake word, like holding the button on a walkie-talkie. The surest way to
 // start talking when a room is noisy or you'd rather not say the name.
 const TALK_SHORTCUT = 'CommandOrControl+Shift+Space'
-// Panic button: minimise everything and close whatever is in front — the fastest
-// way out of a game or a fullscreen app, reachable without touching the mouse.
+// Get back to the desktop without losing work; closing has its own target-bound approval flow.
 const DESKTOP_SHORTCUT = 'CommandOrControl+Shift+Q'
 
 function waitForVite(url: string, timeout = 15000): Promise<void> {
@@ -1934,7 +1843,15 @@ function createWindow(): void {
     console.log(`[Renderer:${prefix}] ${message}`)
   })
 
-  mainWindow.webContents.on('render-process-gone', (_event: any, details: any) => {
+  const contents = mainWindow.webContents
+  const inputOwner = contents.id
+  const clearConfirmationInput = () => confirmationInputGate.releaseOwner(inputOwner)
+  // Clear orphaned leases only when the prompt's document actually goes away.
+  // Hiding the HUD, failed navigation, or ending remote control cannot release one.
+  contents.on('did-navigate', clearConfirmationInput)
+  contents.once('destroyed', clearConfirmationInput)
+  contents.on('render-process-gone', (_event: any, details: any) => {
+    clearConfirmationInput()
     console.error('[Electron] Renderer process gone:', details)
   })
 
@@ -2063,11 +1980,10 @@ app.whenReady().then(async () => {
     // ignore if the accelerator is taken by another app
   }
 
-  // Panic button: minimise everything + close the foreground app from anywhere.
+  // Minimise all windows from anywhere without bypassing close-window consent.
   try {
     globalShortcut.register(DESKTOP_SHORTCUT, () => {
-      void closeCurrentApp()
-      void showDesktop()
+      showDesktop()
     })
   } catch {
     // ignore if the accelerator is taken by another app
@@ -2111,6 +2027,7 @@ app.on('window-all-closed', () => {
 })
 
 let waitingForShutdown = false
+let shutdownDrainFinished = false
 app.on('before-quit', (event) => {
   quitting = true
   updater?.stop()
@@ -2118,11 +2035,14 @@ app.on('before-quit', (event) => {
   reminders.stop()
   pairing?.abort()
   const bridgeDrain = stopBridge()
-  if (!bridgeDrain && !inputProc && !inputDrain) return
+  if (shutdownDrainFinished || (!bridgeDrain && !inputProc && !inputDrain)) return
   event.preventDefault()
   if (waitingForShutdown) return
   waitingForShutdown = true
-  void Promise.all([bridgeDrain, stopInputProc()]).finally(() => app.quit())
+  void Promise.all([bridgeDrain, stopInputProc()]).finally(() => {
+    shutdownDrainFinished = true
+    app.quit()
+  })
 })
 
 app.on('before-quit', () => {
@@ -2431,6 +2351,13 @@ ipcMain.handle('senti:memory-clear', () => {
   saveMemories([])
   return []
 })
+
+// The searchable conversation log — a local history that is never read back
+// into a conversation. Main owns the file; the renderer only hands over turns.
+const conversationLog = conversationLogStore(path.join(app.getPath('userData'), 'conversations.json'))
+ipcMain.handle('senti:conversation-list', () => conversationLog.list())
+ipcMain.handle('senti:conversation-append', (_e: unknown, turns: unknown) => conversationLog.append(turns))
+ipcMain.handle('senti:conversation-clear', () => conversationLog.clear())
 // Editing a fact from the audit view. Strict read, same as forgetting: a file
 // we cannot fully parse is never rewritten. An unknown id or empty text leaves
 // the file untouched rather than inventing or dropping anything, and the entry
@@ -2491,7 +2418,17 @@ ipcMain.handle('senti:keep-awake', (_e: unknown, on: unknown, holder: unknown) =
 ipcMain.handle('senti:open-app', (_e: unknown, name: unknown) => openApp(name))
 ipcMain.handle('senti:focus-window', (_e: unknown, target: unknown) => focusWindow(target))
 ipcMain.handle('senti:close-app', (_e: unknown, name: unknown) => closeApp(name))
-ipcMain.handle('senti:close-current-app', async () => closeCurrentApp())
+ipcMain.handle('senti:prepare-close-current-app', async e => {
+  const caller = e.senderFrame
+  if (!caller || !trustedBridgeCaller(e)) return null
+  const target = await windowClose.prepare(caller)
+  return trustedBridgeCaller(e) && e.senderFrame === caller ? target : null
+})
+ipcMain.handle('senti:close-current-app', (e, token: unknown) => {
+  const caller = e.senderFrame
+  if (!caller || !trustedBridgeCaller(e)) return { ok: false, label: '', error: 'denied' }
+  return windowClose.close(caller, token)
+})
 ipcMain.handle('senti:show-desktop', () => showDesktop())
 ipcMain.handle('senti:clean-temp', () => cleanTempDirs())
 /**
@@ -2510,10 +2447,10 @@ ipcMain.handle('senti:empty-recycle-bin', () => emptyRecycleBin())
 ipcMain.handle('senti:open-folder', (_e: unknown, target: unknown) => openFolder(target))
 // Serving a folder listing / a file to your other devices.
 ipcMain.handle('senti:serve-list', (_e: unknown, root: unknown, rel: unknown) =>
-  listRemoteFolder(String(root ?? ''), String(rel ?? ''))
+  JSON.stringify(listRemoteFolder(String(root ?? ''), String(rel ?? ''), allowedUserRoots()))
 )
 ipcMain.handle('senti:serve-read', (_e: unknown, root: unknown, rel: unknown) =>
-  readRemoteFile(String(root ?? ''), String(rel ?? ''))
+  JSON.stringify(readRemoteFile(String(root ?? ''), String(rel ?? ''), allowedUserRoots()))
 )
 ipcMain.handle('senti:open-file', (_e: unknown, target: unknown) => openFile(target))
 ipcMain.handle('senti:reveal-in-explorer', (_e: unknown, target: unknown) => revealInExplorer(target))
@@ -2527,10 +2464,22 @@ ipcMain.handle('senti:active-window', (_e, proactive) =>
 
 // Remote control: apply input from the machine driving this one.
 ipcMain.handle('senti:remote-input', (_e: unknown, events: unknown) => injectInput(events))
-ipcMain.handle('senti:remote-input-stop', async () => {
-  await stopInputProc()
-  return true
+
+function validConfirmationLease(id: unknown): id is string {
+  return typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+}
+
+ipcMain.handle('senti:action-confirmation-input-begin', (e, id: unknown) =>
+  trustedBridgeCaller(e) && validConfirmationLease(id) && confirmationInputGate.acquire(e.sender.id, id)
+)
+ipcMain.on('senti:action-confirmation-input-held', (e, id: unknown) => {
+  e.returnValue = trustedBridgeCaller(e) && validConfirmationLease(id) && confirmationInputGate.isHeld(e.sender.id, id)
 })
+ipcMain.handle('senti:action-confirmation-input-end', (e, id: unknown) => {
+  if (trustedBridgeCaller(e) && validConfirmationLease(id)) confirmationInputGate.release(e.sender.id, id)
+})
+
+ipcMain.handle('senti:remote-input-stop', () => stopInputProc())
 ipcMain.handle('senti:reset-remote-key-state', () => {
   resetRemoteKeyState()
   return true
@@ -2783,7 +2732,11 @@ function updateTrayMenu(): void {
         submenu: [
           ...pending.slice(0, TRAY_REMINDER_ROWS).map((r): Electron.MenuItemConstructorOptions => ({
             label: `${trayLabel(reminderLabel(r))} — ${describeMoment(r.dueAt, Date.now())}`,
-            submenu: [{ label: 'Cancel', click: () => void reminders.cancel(r.id) }],
+            submenu: [{ label: 'Cancel', click: () => {
+              let ok = false
+              try { ok = !!reminders.cancel(r.id) } catch { /* report no confirmed cancellation */ }
+              if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('senti:tray-reminder-cancelled', ok)
+            } }],
           })),
           ...(pending.length > TRAY_REMINDER_ROWS
             ? [{ label: `…and ${pending.length - TRAY_REMINDER_ROWS} more`, enabled: false }]
@@ -2803,6 +2756,14 @@ function updateTrayMenu(): void {
     },
     { type: 'separator' },
     reminderItem,
+    {
+      label: 'Stop screen capture and remote control',
+      click: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return
+        void stopInputProc()
+        mainWindow.webContents.send('senti:tray-stop-capture')
+      },
+    },
     updateItem,
     {
       label: 'Settings',

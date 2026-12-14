@@ -1,5 +1,7 @@
-import React, { memo, useMemo, useState } from 'react'
+import React, { memo, useEffect, useMemo, useState } from 'react'
 import type { SentinelMemory } from '../../vite-env'
+import { useSearchNavStore } from '../../state/searchNavStore'
+import { searchHighlightClass, useSearchJump } from './useSearchJump'
 
 /**
  * "What Sentinel remembers" — the full audit of the local memory file.
@@ -82,6 +84,17 @@ function MemorySection({
     setDraft('')
     setEditError('')
   }
+
+  // A unified-search jump lands on one fact: drop this section's own filter
+  // if it is hiding that fact, then scroll to it and highlight it.
+  const target = useSearchNavStore((state) => (state.target?.kind === 'memory' ? state.target : null))
+  const { activeId, containerRef } = useSearchJump('memory')
+  useEffect(() => {
+    if (target && query !== '') {
+      setQuery('')
+      cancelEdit()
+    }
+  }, [target])
   const saveEdit = async (id: string) => {
     setSaving(true)
     setEditError('')
@@ -101,7 +114,12 @@ function MemorySection({
   }
 
   return (
-    <section aria-labelledby="sentinel-memories-title" data-testid="memory-section" className="ds-card p-5">
+    <section
+      ref={containerRef}
+      aria-labelledby="sentinel-memories-title"
+      data-testid="memory-section"
+      className="ds-card p-5"
+    >
       <div className="mb-3.5 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h4 id="sentinel-memories-title" className="section-title">
@@ -173,6 +191,7 @@ function MemorySection({
             />
             {searching && (
               <span
+                role="status"
                 data-testid="memory-match-count"
                 className="shrink-0 font-mono text-xs tabular-nums text-muted"
               >
@@ -183,6 +202,7 @@ function MemorySection({
 
           {filtered.length === 0 ? (
             <div
+              role="status"
               data-testid="memory-no-match"
               className="ds-well p-4 text-xs text-secondary"
             >
@@ -203,9 +223,12 @@ function MemorySection({
                 return (
                   <div
                     key={memory.id}
+                    tabIndex={-1}
+                    data-search-target={`memory:${memory.id}`}
                     data-testid="memory-item"
                     data-memory-id={memory.id}
-                    className="ds-well px-4 py-3"
+                    data-highlighted={activeId === memory.id ? 'true' : undefined}
+                    className={`ds-well px-4 py-3 outline-none focus-visible:ring-2 focus-visible:ring-accent ${searchHighlightClass(activeId === memory.id)}`}
                   >
                     {editingId === memory.id ? (
                       <div className="space-y-2.5">

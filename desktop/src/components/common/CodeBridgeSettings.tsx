@@ -94,7 +94,12 @@ export default function CodeBridgeSettings() {
             <summary className="text-xs font-medium text-secondary hover:text-primary">
               Last VS Code reply (local only)
             </summary>
-            <pre className="mt-2 max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-ds-md border border-line-subtle bg-bg-panel p-2.5 font-mono text-xs text-primary">
+            <pre
+              tabIndex={0}
+              role="region"
+              aria-label="Code bridge output"
+              className="mt-2 max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-ds-md border border-line-subtle bg-bg-panel p-2.5 font-mono text-xs text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
               {latest}
             </pre>
             <button

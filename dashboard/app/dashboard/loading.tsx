@@ -11,7 +11,9 @@ export default function DashboardLoading() {
       <div className="sentinel-pulse">
         <SentinelMark size={56} />
       </div>
-      <div className="ds-eyebrow">Loading</div>
+      <div role="status" className="ds-eyebrow">
+        Loading
+      </div>
 
       {/* Skeleton rows, so the layout doesn't jump when the data lands. */}
       <div className="mt-4 grid w-full max-w-3xl gap-3 px-6">

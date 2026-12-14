@@ -7,36 +7,40 @@ import { ClipboardHistoryList, outcomeLine } from '../src/components/common/Clip
 import { CLIPBOARD_HISTORY_LIMIT, useClipboardContextStore, type ClipboardUseEntry } from '../src/state/clipboardContextStore'
 
 /**
- * The visible half of the clipboard feature: the user can see exactly what was
- * read, what was sent because of it, and that nothing is read when they did
- * not ask. If this section ever stops showing the content that was used, the
- * feature has gone quiet in exactly the way it promised not to.
+ * The visible half of the clipboard feature: the user can see what was read
+ * and a preview of what was prepared, without assuming it reached the model.
  */
 
 const at = Date.parse('2026-12-09T14:30:00Z')
 
 const used: ClipboardUseEntry = {
+  id: 'read-1',
   ts: at,
+  status: 'executed',
   reference: 'copy',
   request: 'what did I just copy',
-  outcome: 'used',
+  outcome: 'prepared',
   chars: 412,
   truncated: false,
   preview: 'TypeError: cannot read properties of undefined at handler',
 }
 
 const cut: ClipboardUseEntry = {
+  id: 'read-2',
   ts: at + 1000,
+  status: 'executed',
   reference: 'this',
   request: 'explain this',
-  outcome: 'used',
+  outcome: 'prepared',
   chars: 120_000,
   truncated: true,
   preview: 'const veryLongThing = 1',
 }
 
 const refused: ClipboardUseEntry = {
+  id: 'read-3',
   ts: at + 2000,
+  status: 'failed',
   reference: 'clipboard',
   request: 'read my clipboard',
   outcome: 'image',
@@ -59,28 +63,29 @@ describe('Settings — Clipboard used for answers', () => {
     expect(html).not.toContain('data-testid="clipboard-read"')
   })
 
-  it('shows the request and the exact text that was sent', () => {
+  it('shows the request and a preview of the prepared text without claiming delivery', () => {
     const html = render([used])
     expect(html).toContain('data-testid="clipboard-read"')
     expect(html).toContain('Because you asked what you had copied')
     expect(html).toContain('You said: what did I just copy')
-    expect(html).toContain('412 characters sent')
+    expect(html).toContain('412 characters prepared')
+    expect(html).not.toContain('412 characters sent')
     expect(html).toContain('data-testid="clipboard-preview"')
     expect(html).toContain('TypeError: cannot read properties of undefined at handler')
     expect(html).toContain('14:30')
   })
 
-  it('says when what was sent was cut down', () => {
-    expect(outcomeLine(cut)).toBe('120000 characters sent — cut to the first 4000, the rest was never sent')
+  it('says when the prepared text was cut down', () => {
+    expect(outcomeLine(cut)).toBe('Prepared the first 4000 of 120000 characters')
     const html = render([cut])
-    expect(html).toContain('cut to the first 4000, the rest was never sent')
+    expect(html).toContain('Prepared the first 4000 of 120000 characters')
     expect(html).toContain('you asked about “this”')
   })
 
   it('shows the refusals too, with nothing shown as sent', () => {
     const html = render([refused])
     expect(html).toContain('Because you named the clipboard')
-    expect(html).toContain('An image — I said I cannot read that yet, nothing was sent')
+    expect(html).toContain('An image — only text can be used, nothing was sent')
     expect(html).toContain('read my clipboard')
     expect(html).not.toContain('data-testid="clipboard-preview"')
   })
@@ -104,7 +109,7 @@ describe('Settings — Clipboard used for answers', () => {
     const { push, clear } = useClipboardContextStore.getState()
     clear()
     const total = CLIPBOARD_HISTORY_LIMIT + 5
-    for (let i = 0; i < total; i++) push({ ...used, ts: at + i, request: `request ${i}` })
+    for (let i = 0; i < total; i++) push({ ...used, id: `read-${i}`, ts: at + i, request: `request ${i}` })
 
     const { history } = useClipboardContextStore.getState()
     expect(history).toHaveLength(CLIPBOARD_HISTORY_LIMIT)

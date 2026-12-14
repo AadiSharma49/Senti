@@ -3,7 +3,7 @@ import { readFileSync } from 'fs'
 import { join } from 'path'
 import { EDITOR_COMMANDS } from '../../../../shared/codeBridgeActions'
 import { EDITOR_TOOLS } from '../../../../dashboard/lib/editorChatTools'
-import { ACTION_PERMISSIONS, DENIED_PHRASE, isActionAllowed, type PermissionKey } from '../actionPermissions'
+import { ACTION_PERMISSIONS, DENIED_PHRASE, SERVICE_ACTION_PERMISSIONS, isActionAllowed, type PermissionKey } from '../actionPermissions'
 
 /**
  * Derived from the table, never hand-written. A fixture listing permissions by
@@ -65,17 +65,16 @@ describe('action permissions', () => {
     }
   })
 
-  it('is the gate runAction actually uses', () => {
+  it('routes desktop dispatch through the shared consent gate', () => {
     const src = readFileSync(join(__dirname, '..', 'actions.ts'), 'utf8')
-    expect(src).toContain('isActionAllowed(')
-    // No case may re-check permissions inline; that's how they drift apart.
+    expect(src).toContain('authorizeAction(')
     expect(src).not.toMatch(/if \(!perms\.\w+\)/)
   })
 
   it('covers every action runAction can handle, and vice versa', () => {
     const src = readFileSync(join(__dirname, '..', 'actions.ts'), 'utf8')
-    const handled = [...Object.keys(EDITOR_COMMANDS), ...[...src.matchAll(/case '([a-z_]+)':/g)].map((m) => m[1])].sort()
-    const mapped = Object.keys(ACTION_PERMISSIONS).sort()
+    const handled = ['close_current', 'set_reminder', ...Object.keys(EDITOR_COMMANDS), ...[...src.matchAll(/case '([a-z_]+)':/g)].map((m) => m[1])].sort()
+    const mapped = Object.keys(ACTION_PERMISSIONS).filter(name => !(name in SERVICE_ACTION_PERMISSIONS)).sort()
     expect(handled).toEqual(mapped)
   })
 
@@ -87,7 +86,7 @@ describe('action permissions', () => {
     const serverTools = [...chatRoute.matchAll(/function:\s*\{\s*name:\s*'([a-z_]+)'/g)].map((m) => m[1])
     // ask_web is answered directly on the server and never sent as a desktop action.
     const clientBoundTools = [...serverTools.filter(name => name !== 'ask_web'), ...EDITOR_TOOLS.map(tool => tool.function.name)].sort()
-    expect(clientBoundTools).toEqual(Object.keys(ACTION_PERMISSIONS).sort())
+    expect(clientBoundTools).toEqual(Object.keys(ACTION_PERMISSIONS).filter(name => !(name in SERVICE_ACTION_PERMISSIONS)).sort())
   })
 
   it('has a refusal phrase for every gated action', () => {
@@ -97,12 +96,11 @@ describe('action permissions', () => {
     }
   })
 
-  it('only exempts actions that touch nothing on the machine', () => {
+  it('only omits a separate Settings switch for these user-requested actions', () => {
     const exempt = Object.entries(ACTION_PERMISSIONS)
       .filter(([, k]) => k === null)
       .map(([a]) => a)
       .sort()
-    // remember only writes Sentinel's own memory file; set_reminder its own reminder list.
-    expect(exempt).toEqual(['remember', 'set_reminder'])
+    expect(exempt).toEqual(['cancel_reminder', 'list_reminders', 'read_system_context', 'remember', 'set_reminder', 'use_clipboard'])
   })
 })

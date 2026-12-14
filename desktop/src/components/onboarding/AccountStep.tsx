@@ -84,6 +84,7 @@ export default function AccountStep({ onLinked }: AccountStepProps) {
           if (e.key === 'Enter') void submit()
         }}
         placeholder="Paste your pairing token"
+        aria-label="Pairing token"
         spellCheck={false}
         autoFocus
         className="ds-input font-mono"

@@ -6,34 +6,32 @@ import {
 } from '../../../shared/clipboardTypes'
 import { recordActionAttempt, type ActionAttemptStatus } from '../state/actionLogStore'
 import { useClipboardContextStore } from '../state/clipboardContextStore'
+import { authorizeAction, recheckActionAuthorization } from './actionConsent'
 
 /**
  * Clipboard-aware quick context: "I just copied this error — what's wrong?"
  *
- * The whole feature is one gate. The clipboard is read only when the request
- * itself points at it — a word for the clipboard, "what I just copied", or a
- * bare "this" in a question — and never otherwise. There is no timer, no
- * subscription, no "keep it warm" read anywhere in this file: if the gate
- * says no, the bridge is not called at all, and `clipboardInspect` has exactly
- * one caller in the codebase (this function), which the tests pin.
+ * Only the current request can trigger a read. An explicit request for
+ * clipboard contents provides intent; an ambiguous "this" always needs
+ * confirmation. There's no background read and only one route to the bridge.
  *
- * Everything read is also shown back: every read lands in the visible action
- * log and in the Settings history, so "what did it send about me?" always has
- * an answer.
+ * The action log records the outcome without private content; Settings shows
+ * an in-memory preview linked to the same audit entry.
  */
 
 /** What in the request pointed at the clipboard. */
 export type ClipboardReference = 'clipboard' | 'copy' | 'this'
 
-export type ClipboardUse =
-  /** Nothing in the request referenced the clipboard — it was NOT read. */
-  | { kind: 'none' }
+type ClipboardRead =
   | ({ kind: 'text'; reference: ClipboardReference } & ClipboardContext)
-  | { kind: 'empty'; reference: ClipboardReference }
-  | { kind: 'image'; reference: ClipboardReference }
-  | { kind: 'file'; reference: ClipboardReference }
-  | { kind: 'other'; reference: ClipboardReference }
-  | { kind: 'unavailable'; reference: ClipboardReference }
+  | { kind: 'empty' | 'image' | 'file' | 'other' | 'unavailable'; reference: ClipboardReference }
+
+export type ClipboardUse =
+  | { kind: 'none' }
+  | { kind: 'declined'; reference: ClipboardReference }
+  | ClipboardRead
+
+const CLIPBOARD_ACTION = 'use_clipboard'
 
 // --- What in the request points at the clipboard ------------------------
 
@@ -44,7 +42,15 @@ export type ClipboardUse =
 const NOT_A_CONTENT_REQUEST =
   /\b(?:sync|syncing|synchroni[sz](?:e|ed|ing)|sharing|share|between (?:my|the) devices|password|permission|settings?|toggle|turn (?:it |that )?(?:on|off)|enable|disable)\b/i
 
-const CLIPBOARD_WORD = /\b(?:my |the |this |that )?clipboard\b/i
+const CLIPBOARD_WORD = /\bclipboard\b/i
+const CLIPBOARD_CONTENT = /^(?:(?:please|(?:can|could|would|will) you) )?(?:(?:read|inspect|check|use|explain|review|summari[sz]e|translat(?:e)|analy[sz]e) (?:the (?:contents|text) (?:of|in) )?(?:my|the) clipboard(?: for [^?!;.]+)?|(?:show|tell) me (?:what(?: is|'s) in |the (?:contents|text) (?:of|in) )?(?:my|the) clipboard|what(?: is|'s) (?:currently |now )?(?:in|on) (?:my|the) clipboard|what does (?:my|the) clipboard (?:say|contain))(?: please)?[.!?]*$/i
+
+// An opt-out wins over a mention, and over the fallback to a bare "this".
+// Tie negation to reading/using content so "why isn't this working?" can still ask.
+const NEGATED_USE =
+  /\b(?:do not|don'?t|never|no|not|without|avoid|stop)\s+(?:\w+\s+){0,4}?(?:read(?:ing)?|us(?:e|ing)|access(?:ing)?|look(?:ing)? at|inspect(?:ing)?|check(?:ing)?|touch(?:ing)?|send(?:ing)?|past(?:e|ing)|includ(?:e|ing)|explain(?:ing)?|summari[sz](?:e|ing)|analy[sz](?:e|ing)|translat(?:e|ing))\b/i
+const OMIT_CLIPBOARD =
+  /\b(?:no|not|without|not from|instead of|ignore|skip|omit|leave out|exclude)\s+(?:(?:my|the|this|that) )?(?:clipboard|(?:copied|pasted) (?:text|content)|what(?:ever)? (?:i|we|you) (?:just )?(?:copied|cut|pasted))\b|\bleave (?:my |the )?clipboard (?:alone|untouched)\b/i
 
 /**
  * "What I just copied" and its cousins. Each pattern needs a copy verb AND
@@ -78,7 +84,7 @@ const OBSERVED = /^(?:this|that)\s+(?:is|has|doesn|won|can|keeps|looks|seems|sto
  * copied are still caught above — "this document I copied" is a copy mention.
  */
 const ON_SCREEN =
-  /\b(?:this|that|these|those)\s+(?:document|file|folder|page|window|screen|tab|app|application|website|site|email|repo|project|drive|browser|desktop|editor|image|photo|picture|video)\b/i
+  /\b(?:this|that|these|those)\s+(?:computer|pc|laptop|document|file|folder|page|window|screen|tab|app|application|website|site|email|repo|project|drive|browser|desktop|editor|image|photo|picture|video)\b/i
 
 /**
  * An instruction to DO something, which is not a request for content. Any
@@ -96,8 +102,8 @@ const ACTING =
 export function clipboardReference(raw: string): ClipboardReference | null {
   const text = raw.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim()
   if (!text) return null
-  if (NOT_A_CONTENT_REQUEST.test(text)) return null
-  if (CLIPBOARD_WORD.test(text)) return 'clipboard'
+  if (NOT_A_CONTENT_REQUEST.test(text) || NEGATED_USE.test(text) || OMIT_CLIPBOARD.test(text)) return null
+  if (CLIPBOARD_WORD.test(text)) return CLIPBOARD_CONTENT.test(text) ? 'clipboard' : null
   if (COPY_MENTIONS.some((pattern) => pattern.test(text))) return 'copy'
   if (DEMONSTRATIVE.test(text) && !ON_SCREEN.test(text) && !ACTING.test(text) && (ASKING.test(text) || OBSERVED.test(text)))
     return 'this'
@@ -118,30 +124,31 @@ async function readSnapshot(): Promise<ClipboardSnapshot> {
   }
 }
 
-function cap(text: string, reference: ClipboardReference): Extract<ClipboardUse, { kind: 'text' }> {
+function cap(text: string, reference: ClipboardReference): Extract<ClipboardRead, { kind: 'text' }> {
   const chars = text.length
   const truncated = chars > CLIPBOARD_MAX_CHARS
   return { kind: 'text', reference, text: truncated ? text.slice(0, CLIPBOARD_MAX_CHARS) : text, chars, truncated }
 }
 
-/**
- * Read the clipboard for THIS request, once, and account for it.
- *
- * Returns `{ kind: 'none' }` — with no bridge call of any kind — when the
- * request does not reference the clipboard. That single line is the promise
- * the tests hold: no explicit reference, no read.
- */
-export async function clipboardForRequest(raw: string): Promise<ClipboardUse> {
+/** Read the clipboard for this request, once, only after authorization. */
+export async function clipboardForRequest(raw: string, signal?: AbortSignal): Promise<ClipboardUse> {
   const reference = clipboardReference(raw)
   if (!reference) return { kind: 'none' }
 
+  const rejection = await authorizeAction({
+    action: CLIPBOARD_ACTION,
+    source: 'voice',
+    target: 'Clipboard',
+    summary: `Read the clipboard and allow up to ${CLIPBOARD_MAX_CHARS} characters of text to be sent with this request?`,
+    requireConfirmation: reference === 'this',
+    signal,
+  })
+  const check = () => recheckActionAuthorization({ action: CLIPBOARD_ACTION, source: 'voice', auditTarget: 'Clipboard', signal })
+  if (rejection !== null || check()) return { kind: 'declined', reference }
+
   const snapshot = await readSnapshot()
-  const use: ClipboardUse =
-    snapshot.kind === 'text'
-      ? cap(snapshot.text, reference)
-      : snapshot.kind === 'empty'
-        ? { kind: 'empty', reference }
-        : { kind: snapshot.kind, reference }
+  if (signal?.aborted && check()) return { kind: 'declined', reference }
+  const use: ClipboardRead = snapshot.kind === 'text' ? cap(snapshot.text, reference) : { kind: snapshot.kind, reference }
 
   note(raw, use)
   return use
@@ -162,6 +169,8 @@ export function clipboardReply(use: ClipboardUse): string | null {
     case 'none':
     case 'text':
       return null
+    case 'declined':
+      return "I didn't read your clipboard or send anything from it."
     case 'empty':
       return use.reference === 'this' ? null : EMPTY_CLIPBOARD_REPLY
     case 'image':
@@ -181,7 +190,7 @@ export function clipboardContext(use: ClipboardUse): ClipboardContext | null {
   return { text: use.text, chars: use.chars, truncated: use.truncated }
 }
 
-function target(use: ClipboardUse): string {
+function target(use: ClipboardRead): string {
   switch (use.kind) {
     case 'text':
       return `${use.chars} character${use.chars === 1 ? '' : 's'} of text`
@@ -195,34 +204,30 @@ function target(use: ClipboardUse): string {
       return 'Non-text (not read)'
     case 'unavailable':
       return 'Clipboard (not read)'
-    case 'none':
-      return ''
   }
 }
 
-function outcome(use: ClipboardUse): string {
+function outcome(use: ClipboardRead): string {
   switch (use.kind) {
     case 'text':
       return use.truncated
-        ? `Used the first ${CLIPBOARD_MAX_CHARS} of ${use.chars} characters of clipboard text as context for this answer.`
-        : `Used ${use.chars} characters of clipboard text as context for this answer.`
+        ? `Prepared the first ${CLIPBOARD_MAX_CHARS} of ${use.chars} characters of clipboard text as context for this request.`
+        : `Prepared ${use.chars} characters of clipboard text as context for this request.`
     case 'empty':
       return 'Read the clipboard for this answer — it was empty, so nothing was used.'
     case 'image':
-      return 'An image was on the clipboard. I said I cannot read that yet; nothing was sent.'
+      return 'An image was on the clipboard. Only text can be used; nothing was sent.'
     case 'file':
-      return 'A file was on the clipboard. I said I cannot read that yet; nothing was sent.'
+      return 'A file was on the clipboard. Only text can be used; nothing was sent.'
     case 'other':
       return 'The clipboard held something that is not text. Nothing was sent.'
     case 'unavailable':
       return 'The clipboard could not be read. Nothing was sent.'
-    case 'none':
-      return ''
   }
 }
 
-/** A read that produced nothing usable is a failure worth seeing as one. */
-function statusFor(use: ClipboardUse): ActionAttemptStatus {
+/** Empty is a successful inspection; unreadable or unsupported content isn't usable. */
+function statusFor(use: ClipboardRead): ActionAttemptStatus {
   switch (use.kind) {
     case 'text':
     case 'empty':
@@ -237,11 +242,9 @@ function statusFor(use: ClipboardUse): ActionAttemptStatus {
  * never the content) and the full preview in the Settings history, which holds
  * it in memory only and can be cleared.
  */
-function note(request: string, use: ClipboardUse): void {
-  if (use.kind === 'none') return
-
-  recordActionAttempt({
-    action: 'use_clipboard',
+function note(request: string, use: ClipboardRead): void {
+  const { id, ts, status } = recordActionAttempt({
+    action: CLIPBOARD_ACTION,
     label: 'Use clipboard',
     target: target(use),
     source: 'voice',
@@ -250,10 +253,12 @@ function note(request: string, use: ClipboardUse): void {
   })
 
   useClipboardContextStore.getState().push({
-    ts: Date.now(),
+    id,
+    ts,
+    status,
     reference: use.reference,
     request: request.trim().slice(0, 160),
-    outcome: use.kind === 'text' ? 'used' : use.kind,
+    outcome: use.kind === 'text' ? 'prepared' : use.kind,
     chars: use.kind === 'text' ? use.chars : 0,
     truncated: use.kind === 'text' ? use.truncated : false,
     preview: use.kind === 'text' ? clipboardPreview(use.text) : '',

@@ -23,16 +23,16 @@ A voice assistant that lives on your Windows PC and actually operates it. Not a 
 
 **Use VS Code by voice.** [Install and pair the extension](vscode-extension/README.md), then try *“Sentinel, read my active file”* or *“Sentinel, run my tests.”* The first reads the editor buffer, including unsaved edits. The second asks you to approve a workspace **Test** task in VS Code and reports how it exited; it cannot type arbitrary commands into a terminal. Writes also require approval. The editor connection stays on this PC and is separate from dashboard device pairing.
 
-Every machine action maps through a tested permission table (`desktop/src/services/actionPermissions.ts`), and Sentinel refuses out loud when a switch is off. There is no arbitrary shell-command tool by design.
+Delegated desktop actions use a shared permission and confirmation gate. If a permission is off, the action is blocked. If **Ask before running desktop actions** is on, each request needs its own approval, even for actions without a separate switch, such as listing or setting reminders. Approval on one request never carries over to the next. Direct controls in the app, such as a local **Stop** button, are deliberate user input and do not ask again. There is no arbitrary shell-command tool by design.
 
 **See your screen — on request by default, or opt-in background context.**
-- **On request (default):** *"Help me with this"* or *"What does this error mean?"* grabs a single frame at the moment you ask (`look_at_screen`) and never stores it.
-- **Save a screenshot:** *"Take a screenshot"* or *"Grab my screen"* saves one frame to `Pictures/Sentinel Screenshots` as a timestamped PNG and confirms with a short reply; it names the folder only the first time. It uses the same *Look at my screen* switch, and with that switch off Sentinel says it can't take screenshots and captures nothing.
-- **Background context (opt-in, off by default):** Enable *"Watch my screen in the background"* in Settings if you want Sentinel to sample downscaled frames every ~3 seconds when the screen changes. A red **`Watching screen · stop`** badge stays visible the entire time capture is open, and clicking it stops capture immediately.
+- **By request (default):** A screen question that selects `look_at_screen` captures one frame and sends it to the server for analysis. This does not save a local screenshot.
+- **Save a screenshot:** *"Take a screenshot"* or *"Grab my screen"* saves one frame locally to `Pictures/Sentinel Screenshots` as a timestamped PNG. Both actions use *Look at my screen* and honor **Ask before running desktop actions**.
+- **Background context (opt-in, off by default):** Enable *"Watch my screen in the background"* in Settings to sample downscaled frames and send changed frames to the server for analysis. A red **`Watching screen · stop`** badge stays visible while capture is open; click it to stop.
 
-**Use what you just copied.** Copy an error message, a code snippet or a URL, then ask *"explain this"*, *"what does this mean?"*, *"what did I just copy?"* or *"what's in my clipboard"* — the answer arrives knowing exactly what you copied.
-- **Read only when you ask.** No timer, no polling, no background read: the clipboard is touched at the moment your request itself names it — the word *clipboard*, *"what I just copied"*, or a bare *"this"* in a question. *"Summarise this document"* and *"close that window"* are about the screen and read nothing. A test fails if a second code path to the OS ever appears.
-- **You always see what was used.** **Control Center → Clipboard used for answers** shows every read: the request that caused it, how much was sent, and the exact text — held in memory only, with a **Forget it** button. **Recent desktop actions** keeps the counts and outcomes (`Use clipboard` · `412 characters of text`), never the content itself.
+**Use what you just copied.** Ask *"what did I just copy?"* or *"what's in my clipboard"* to use copied text in the current answer.
+- **Read only for the request.** No timer or polling for answer context. Naming clipboard contents follows the normal action confirmation setting; an ambiguous *"explain this"* always asks before reading. Declining reads nothing. *"Summarise this document"* and *"close that window"* do not trigger a clipboard read.
+- **Preview, not a delivery receipt.** **Control Center → Clipboard used for answers** shows the request, read outcome, character count and a short preview of prepared text, held only in memory with a **Forget it** button. The matching entry in **Recent desktop actions** records the read outcome, never the request or clipboard text.
 - **Capped.** At most the first 4000 characters (~1000 tokens) reach the prompt, and a truncated one says so in the prompt itself, so a huge copy-paste cannot blow the budget and the model knows it is only seeing the head.
 - **Text only, for now.** An image or a file gets *"I can't read that from the clipboard yet"* instead of something unusable; an empty clipboard says so. This is separate from **Sync clipboard between my devices**, which is a different, opt-in switch that uploads what you copy.
 
@@ -51,9 +51,14 @@ Every machine action maps through a tested permission table (`desktop/src/servic
 
 **Remote control.** Drive another linked PC over WebRTC. After the email code or device PIN check, the session header reports the selected path (direct or TURN), negotiated codec, received resolution, decoded frame rate, and round-trip time. Hover over it for bitrate, drops, and freezes. `HTTP JPEG fallback` means low-rate stills, **not** TURN video. Try **720p60 — smoothest** for motion or **1080p30 — balanced** for text; presets are ceilings, not guaranteed frame rates.
 
-Update the dashboard and **both** desktop apps together: the two peers use the same generation-tagged signaling format. For test measurements, fault injection, and reproduction commands, see [the two-peer loopback test](desktop/tests/loopback/README.md).
+Update the dashboard and **both** desktop apps together. Remote control JPEG fallback now uses the verified session, not the manual live feed. The file-request migration drops old requests that do not identify a requester device. For measurements and local test instructions, see [the two-peer loopback test](desktop/tests/loopback/README.md).
 
 **Know you.** Facts you tell it live in a local JSON file (`memories.json`). It also keeps an aggregated local activity journal — app, day, time bucket, minutes — so it can reflect on durable habits without logging timestamped window titles.
+
+**Find it again.** **Control Center → Search this PC** (`Ctrl+K`) searches three things at once and groups the results by type: past **conversations**, what Sentinel **remembers**, and the **privacy log**. Choosing a result takes you straight to it — the memory, the conversation turn, or the log entry is scrolled into view and highlighted. It only searches data already on this device and makes no network call.
+- **Conversation history** keeps what you said to Sentinel and what it answered, on this PC only, so you can search it later. It is a history, not something later conversations read, and it is never uploaded. It is on by default; turn it off or clear it on the **Conversation history** card. Private replies — things you copy, your screen, reminders and editor results — are never kept, and at most the last 300 turns are.
+- **Privacy log** lists, in time order, what Sentinel ran or blocked, when it read the clipboard or the screen, and what it did on its own. It is one view of records that already exist and adds none; each is removed in its own section (**Clipboard used for answers**, **Screen context history**, **Recent desktop actions**, **Recent proactive activity**).
+- **Fast on a long history.** The search builds an index once per source and then only updates what changed, so typing is a lookup rather than a rescan of everything, and it waits for a pause in typing before searching.
 
 **Speak first.** When allowed, Sentinel uses the foreground window title to offer help if you seem stuck. In **Control Center → What Sentinel can do → Let Sentinel talk to me first**, turn this off immediately or set quiet hours in local time (initially off, with **22:00–07:00** prefilled). Both pause unsolicited greetings, suggestions, daily briefings, background observation, and automatic learning. Replies and learning you ask for still work.
 
@@ -63,7 +68,7 @@ Update the dashboard and **both** desktop apps together: the two peers use the s
 
 **Focus mode (automatic).** On top of quiet hours, Sentinel notices when the window in front is one you would not want interrupted — a fullscreen app or video, a video call on Zoom, Teams, Webex, GoToMeeting or Skype (or a Google Meet / Zoom meeting tab in the browser), or a running PowerPoint slide show — and holds every proactive action and the daily briefing until it ends, then resumes by itself. It reads only the foreground window's title, class name and rectangle (what Windows already shows in the taskbar) every few seconds, only while proactive assistance is on; no screen content is captured. Background screen watching pauses with it. Reminders you set still show their notification, but are not read aloud until the call or presentation is over. This layers on quiet hours rather than replacing them: either one holds proactive actions. The **Status** line under **Let Sentinel talk to me first** says exactly why proactive assistance is paused at any moment — *Switched off*, *Quiet hours* (with the time they end), or *Focus mode* (with what was detected) — listing every reason that applies, or *Active* when none does.
 
-**Manage your devices & account.** Pair devices, watch live screens, queue whitelisted remote commands, browse user folders across linked PCs, opt in to clipboard sync, revoke all active web sessions + device tokens at once, or delete your account from the web dashboard.
+**Manage your devices & account.** Pair devices, watch live screens, queue whitelisted remote commands, opt in to clipboard sync, revoke all active web sessions + device tokens at once, or delete your account from the web dashboard. Starting a screen share remotely requires approval on the target PC even if action confirmations are off. Browsing or downloading files from another linked PC requires that PC to enable **Let my other devices browse and download files**, off by default and separate from locally opening files. Remote file requests also honor **Ask before running desktop actions**.
 
 ---
 
@@ -72,19 +77,23 @@ Update the dashboard and **both** desktop apps together: the two peers use the s
 - **On-device STT:** Microphone audio is processed locally by an adaptive voice-activity detector and Whisper. Raw audio is never uploaded.
 - **Pinned credential boundary:** Pairing tokens are encrypted on disk via OS keystore (`safeStorage` / DPAPI) in the Electron main process, never exposed to renderer JS, and outbound `/api/device/*` requests are pinned to the configured server origin (`desktop/electron/apiGuard.ts`). Changing the server URL automatically unlinks any previous server's token.
 - **Browser-proof device API:** `/api/device/*` rejects any request carrying an `Origin` header, hashes tokens with SHA-256 at rest, and rate-limits chat, vision, signaling, frames, and auth failures in separate buckets.
-- **Visible capture & control:** Screen sharing, opt-in background screen watching, and remote mouse/keyboard control each display a persistent on-screen indicator/banner with one-click local stop.
-- **Clipboard on request only:** the OS clipboard is read during a request that names it and nothing else — never on a timer or in the background — capped before it is sent, and shown back in Settings with the exact text used. An image or file is never read into the prompt.
+- **Visible capture & control:** Screen sharing, opt-in background watching, and remote mouse/keyboard control show a capture indicator or banner. Use **Stop screen capture and remote control** in the tray when the floating HUD is click-through.
+- **Scoped chat context:** Routine voice chat does not attach PC vitals, foreground window titles, or the activity journal. Explicit supported diagnostics requests can attach a limited vitals snapshot after the action gate. The device status heartbeat does not include voice transcripts or private replies.
 - **Local memory:** `memories.json` and the aggregated habits journal stay on your PC; only top relevant facts are attached as text context during chat.
+- **Local conversation history:** The searchable history of your conversations (`conversations.json`) stays on your PC. It is never read back into a conversation or uploaded, private replies are never written to it, and it can be switched off or cleared in **Control Center → Conversation history**.
+- **Search is local:** Searching from the Control Center covers conversations, memories and the privacy log using only data already on the device. It makes no network call.
 - **No camera access and no arbitrary shell execution.** The editor can run only a test task that you select and approve in VS Code, not a command supplied by the model. Sentinel uses the standard OS cursor and never hides it.
 
 ---
 
 ## Layout
 
+See the [dashboard and desktop redesign comparison](docs/design-comparison.md) for changes in navigation, controls, and contrast.
+
 ```
 desktop/    Electron 30 + React 18 — voice HUD, Control Center, OS actions, WebRTC remote control
 dashboard/  Next.js 14 + Clerk + Prisma (Neon Postgres) — accounts, device API, web remote view
-shared/     Versioned editor action names and argument validation (used by dashboard and desktop)
+shared/     Cross-app design tokens, editor and remote command contracts, and shared data types
 vscode-extension/  Optional VS Code extension — authenticated local workspace commands
 ```
 
@@ -112,10 +121,15 @@ cd desktop   && npm install && npm run dev   # Electron desktop app
 
 ```bash
 cd desktop && npm test                    # Vitest (permissions, bridge, voice, remote control)
+cd desktop && npm test -- accessibility   # Keyboard-only action flow + live-region announcements (jsdom)
+cd desktop && npm test -- unifiedSearch  # Search across conversations, memories and the privacy log, incl. large-history speed
 cd vscode-extension && npm run test:host  # Installed VS Code, Node 24+, git; run npm ci in desktop and vscode-extension first
 cd desktop && npm run test:loopback       # Headless Edge two-peer WebRTC + input loopback
 cd desktop && npm run build               # Type-check & bundle renderer + Electron main/preload
 cd desktop && npm run dist                # Build desktop/release/Sentinel-Setup.exe
+cd dashboard && npm test                  # Unit tests (node:test)
+cd dashboard && npm run test:security     # Route guards, rate limits, destructive confirmations
+cd dashboard && npm run test:a11y         # Announced dynamic content + keyboard confirmations
 cd dashboard && npm run build             # Prisma generate + Next.js production build
 ```
 

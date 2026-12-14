@@ -28,6 +28,7 @@ export default function PublicDownloadPage() {
     <div className="bg-ambient min-h-screen">
       <SiteHeader />
 
+      <main id="main-content">
       <section className="mx-auto max-w-3xl px-6 pb-16 pt-36 text-center">
         <div className="mb-6 flex justify-center">
           <div className="rounded-full border border-line bg-bg-panel p-3.5 shadow-ds-card">
@@ -99,6 +100,7 @@ export default function PublicDownloadPage() {
           </Link>
         </div>
       </section>
+      </main>
 
       <SiteFooter />
     </div>

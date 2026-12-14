@@ -64,8 +64,9 @@ model Device {
   screen   ScreenFrame?
   /// Sessions where this device is the one being controlled.
   sessions RemoteSession[] @relation("TargetSessions")
-  /// File browse/fetch requests aimed at this device.
-  fileRequests FileRequest[]
+  /// File browse/fetch requests aimed at this device or submitted by it.
+  fileRequests FileRequest[] @relation("FileRequestTarget")
+  requestedFiles FileRequest[] @relation("FileRequestRequester")
 
   /// Versioned, salted scrypt hash of this device's PIN. Null means no PIN fallback.
   remotePinHash       String?
@@ -113,22 +114,28 @@ model RemoteSession {
 /// answer back. `payload` holds a folder listing or a base64 file, so it's a
 /// Text column rather than the short status strings commands use.
 model FileRequest {
-  id        String   @id @default(cuid())
-  deviceId  String
-  device    Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  id                String   @id @default(cuid())
+  deviceId          String
+  device            Device   @relation("FileRequestTarget", fields: [deviceId], references: [id], onDelete: Cascade)
+  requesterDeviceId String
+  requester         Device   @relation("FileRequestRequester", fields: [requesterDeviceId], references: [id], onDelete: Cascade)
   /// list | read
-  kind      String
+  kind              String
   /// Folder key + relative path — never an absolute path from the caller.
-  root      String
-  relPath   String   @default("")
+  root              String
+  relPath           String   @default("")
   /// pending -> done | failed
-  state     String   @default("pending")
-  payload   String?
-  error     String?
-  createdAt DateTime @default(now())
-  ranAt     DateTime?
+  state             String   @default("pending")
+  payload           String?
+  error             String?
+  createdAt         DateTime @default(now())
+  /// A hard deadline for both pending work and its result, never extended by completion.
+  expiresAt         DateTime
+  ranAt             DateTime?
 
-  @@index([deviceId, state])
+  @@index([deviceId, state, createdAt])
+  @@index([requesterDeviceId])
+  @@index([expiresAt])
 }
 
 /// WebRTC handshake traffic for a session: offers, answers, ICE candidates.

@@ -1,4 +1,5 @@
-import React, { memo } from 'react'
+import React, { memo, useEffect, useState } from 'react'
+import { hasRemoteInput, onControlledChange } from '../../services/remoteHost'
 import { useSettingsStore } from '../../state/settingsStore'
 import {
   PERMISSION_CATALOG,
@@ -20,9 +21,14 @@ interface PermissionListProps {
 
 function PermissionList({ showWhy = false, renderExtra }: PermissionListProps) {
   const permissions = useSettingsStore((s) => s.permissions)
+  const [remoteInput, setRemoteInput] = useState(hasRemoteInput)
+  useEffect(() => onControlledChange(setRemoteInput), [])
 
   return (
     <div className="grid gap-2.5" data-testid="permission-list">
+      {remoteInput && <p role="status" className="text-xs text-status-warning-ink">
+        End remote control before granting new permissions.
+      </p>}
       {PERMISSION_CATALOG.map((p) => (
         <div
           key={p.key}
@@ -41,7 +47,10 @@ function PermissionList({ showWhy = false, renderExtra }: PermissionListProps) {
               )}
             </div>
             <button
-              onClick={() => togglePermission(p.key)}
+              onClick={() => {
+                if (!hasRemoteInput() || useSettingsStore.getState().permissions[p.key]) togglePermission(p.key)
+              }}
+              disabled={remoteInput && !permissions[p.key]}
               aria-pressed={permissions[p.key]}
               aria-label={p.title}
               className="ds-switch"

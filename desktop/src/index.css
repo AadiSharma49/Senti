@@ -246,7 +246,7 @@ input[type='radio'] {
     box-shadow: 0 0 0 2px var(--ds-bg-canvas), 0 0 0 4px rgba(240, 164, 41, 0.72);
   }
   .ds-btn:disabled {
-    opacity: 0.45;
+    opacity: 0.6;
     cursor: not-allowed;
   }
 
@@ -467,6 +467,10 @@ input[type='radio'] {
     margin-top: -7px;
   }
   input[type='range']:focus { outline: none; }
+  input[type='range']:focus-visible {
+    box-shadow: 0 0 0 2px var(--ds-bg-canvas), 0 0 0 4px rgba(240, 164, 41, 0.72);
+    border-radius: 999px;
+  }
 }
 
 @keyframes orb-spin {
@@ -489,4 +493,18 @@ html.orb-mode #root {
 html.orb-mode body::before,
 html.orb-mode body::after {
   display: none !important;
+}
+
+/* --- Reduced motion ---------------------------------------------------
+   Respect the OS setting: animations become instant state changes
+   (WCAG 2.3.3), rather than something the user has to sit through. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

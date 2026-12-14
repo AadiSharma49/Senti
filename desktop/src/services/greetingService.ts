@@ -264,7 +264,7 @@ export async function say(greeting: Greeting, lang: string, signal?: AbortSignal
     const voice = pickVoice(speakable(cachedVoices, !!localOnly), lang)
     // An unspecified/default voice can also be online. When there is no offline
     // voice, speak only this non-sensitive notice and leave the result on screen.
-    const utter = new SpeechSynthesisUtterance(localOnly && !voice ? 'The editor result is on screen. No offline voice is available.' : text)
+    const utter = new SpeechSynthesisUtterance(localOnly && !voice ? 'The result is on screen. No offline voice is available.' : text)
     if (voice) utter.voice = voice
     utter.lang = voice?.lang || lang
     utter.rate = 0.96

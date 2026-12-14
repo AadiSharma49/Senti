@@ -137,25 +137,24 @@ describe('screen frame uploads and the server size limit', () => {
     // A remote session only exists once remote control has been granted.
     useSettingsStore.setState({ permissions: { ...DEFAULT_PERMISSIONS, remoteControl: true } })
     screen = NEVER_FITS
-    await share.getScreenStream()
+    await share.getScreenStream('verified-session')
     await tick(20_000)
     expect(posted()).toEqual([])
     expect(stop).not.toHaveBeenCalled() // WebRTC still owns the stream
-    expect(issue()?.kind).toBe('blocked')
+    expect(issue()).toBeNull() // relay quality is not a manual share issue
     screen = LANDSCAPE_EDITOR
     await tick(1000)
-    expect(posted()).toEqual([54_151])
-    expect(issue()?.kind).toBe('reduced')
+    expect(posted()).toEqual([54_151, 54_151, 54_151, 54_151, 54_151])
+    expect(issue()).toBeNull()
   })
 
   it('returns to full sharpness once the screen is simple enough again', async () => {
     screen = PORTRAIT_EDITOR
-    share.setFastFrames(true)
     await share.startScreenShare()
-    await tick(400)
+    await tick()
     expect(issue()?.kind).toBe('reduced')
     screen = LANDSCAPE_EDITOR
-    await tick(200 * 100)
+    await tick(70_000)
     expect(posted().at(-1)).toBe(342_935)
     expect(issue()).toBeNull()
     // Finding out costs nothing extra: only the first step down re-encoded (twice).

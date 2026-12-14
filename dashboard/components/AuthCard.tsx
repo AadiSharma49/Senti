@@ -34,7 +34,7 @@ export default function AuthCard({ mode }: AuthCardProps) {
 
   return (
     <div className="bg-ambient flex min-h-screen items-center justify-center px-6 py-16">
-      <div className="w-full max-w-md">
+      <main id="main-content" className="w-full max-w-md">
         <Link href="/" className="mb-8 flex items-center justify-center gap-3">
           <SentinelMark size={40} />
           <span className="font-display text-xl font-semibold tracking-[-0.015em] text-primary">
@@ -60,6 +60,7 @@ export default function AuthCard({ mode }: AuthCardProps) {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Your name"
+                  autoComplete="name"
                   className="ds-input"
                 />
               </Field>
@@ -70,6 +71,7 @@ export default function AuthCard({ mode }: AuthCardProps) {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
+                autoComplete="email"
                 className="ds-input"
               />
             </Field>
@@ -79,6 +81,7 @@ export default function AuthCard({ mode }: AuthCardProps) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
+                autoComplete={isSignup ? 'new-password' : 'current-password'}
                 className="ds-input"
               />
             </Field>
@@ -112,7 +115,7 @@ export default function AuthCard({ mode }: AuthCardProps) {
             )}
           </div>
         </div>
-      </div>
+      </main>
     </div>
   )
 }

@@ -3,7 +3,6 @@ import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
 import { isImageDataUri, readJson } from '@/lib/http'
 import { rateLimit, type RateLimit } from '@/lib/ratelimit'
 import { describeImage, describeScreenContext } from '@/lib/vision'
-import { generateSpeech } from '@/lib/tts'
 
 /**
  * "Look at my screen and help me with this."
@@ -23,8 +22,8 @@ const MAX_IMAGE_CHARS = 4_000_000
 const MAX_BODY = 5_000_000
 
 /**
- * Interactive "look at my screen" runs a 1200-token vision call + paid TTS,
- * so cap it tighter than the overall 15/min vision bucket in deviceAuth.ts.
+ * Interactive "look at my screen" runs a 1200-token vision call, so cap it
+ * tighter than the overall 15/min vision bucket in deviceAuth.ts.
  */
 const VISION_ASK_LIMIT: RateLimit = { limit: 6, windowMs: 60_000 }
 
@@ -74,12 +73,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ context: ctx }, { headers: NO_STORE })
   }
 
-  // User asked: get a text answer and voice it.
+  // The answer may quote the screen. Return text only for on-device speech.
   const answer = await describeImage(image, question || 'What am I looking at, and what should I do?', language)
   if (!answer) {
     const spoken = "I couldn't get a look at your screen just now — my eyes are busy. Try me again in a moment."
-    return NextResponse.json({ reply: spoken, audio: await generateSpeech(spoken) }, { headers: NO_STORE })
+    return NextResponse.json({ reply: spoken, audio: null, degraded: true }, { headers: NO_STORE })
   }
 
-  return NextResponse.json({ reply: answer, audio: await generateSpeech(answer) }, { headers: NO_STORE })
+  return NextResponse.json({ reply: answer, audio: null }, { headers: NO_STORE })
 }

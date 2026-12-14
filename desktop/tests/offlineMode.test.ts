@@ -244,7 +244,7 @@ describe('with no network', () => {
     // Done locally: the model was never asked, and every action is in the log as usual.
     expect(chats()).toEqual([])
     expect(useActionLogStore.getState().entries.map((e) => `${e.action}:${e.status}`)).toEqual([
-      'open_folder:executed', 'show_desktop:executed', 'lock_workstation:executed', 'set_volume:executed', 'set_volume:executed',
+      'remember:executed', 'open_folder:executed', 'show_desktop:executed', 'lock_workstation:executed', 'set_volume:executed', 'set_volume:executed',
     ])
   })
 
@@ -423,6 +423,17 @@ describe('when the server is up but the model is not', () => {
     await hear('tell me a joke')
     expect(chats()).toHaveLength(1)
     expect(lastSaid()).toBe("My brain still isn't responding. Give it a minute.")
+  })
+
+  it('does not send local reminder details in device status or later chat history', async () => {
+    await hear('remind me to discuss my private plan in 20 minutes')
+    expect(lastSaid()).toContain('private plan')
+    expect(say.mock.lastCall?.[0]).toMatchObject({ localOnly: true })
+    expect(JSON.stringify(activity.mock.calls)).not.toContain('private plan')
+
+    await hear('tell me a joke')
+    expect(chats().at(-1)?.body?.messages).toEqual([{ role: 'user', content: 'tell me a joke' }])
+    expect(senti.systemInfo).not.toHaveBeenCalled()
   })
 
   it('recovers with the first answer that arrives', async () => {

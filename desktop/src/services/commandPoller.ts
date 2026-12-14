@@ -1,5 +1,6 @@
 import { api } from './api'
-import { runAction } from './actions'
+import { runRemoteAction } from './actions'
+import { useActionConfirmStore } from '../state/actionConfirmStore'
 import { useWakeStore } from '../state/wakeStore'
 
 /**
@@ -19,65 +20,142 @@ interface RemoteCommand {
   args: Record<string, unknown>
 }
 
-let timer: number | null = null
-let busy = false
+interface PollGeneration {
+  controller: AbortController
+  timer: number
+  busy: boolean
+  linkage: number
+  hud?: { state: 'working' | 'speaking'; detail: string }
+}
 
-async function poll(): Promise<void> {
-  if (busy) return
-  busy = true
+let active: PollGeneration | null = null
+let linkage = 0
+// A dispatched OS operation cannot always be interrupted. Wait for its outcome
+// before a restart may take more work, so the same command isn't dispatched twice.
+let executing = false
+// Retry failed acknowledgements before taking more work. Keep no action arguments.
+let receipt: { id: string; ok: boolean; result: string } | null = null
+
+async function acknowledge(): Promise<boolean> {
+  const sent = receipt
+  if (!sent) return true
+  const res = await api(COMMANDS_PATH, { method: 'PATCH', body: sent })
+  if (res.ok && receipt === sent) receipt = null
+  return res.ok
+}
+
+function setRemoteHud(gen: PollGeneration, state: 'working' | 'speaking', detail: string): void {
+  gen.hud = { state, detail }
+  useWakeStore.setState(gen.hud)
+  if (state !== 'working' || gen.controller.signal.aborted) return
   try {
+    void window.senti?.hudShow?.()
+  } catch {
+    // No bridge outside Electron.
+  }
+}
+
+function clearRemoteHud(gen: PollGeneration): void {
+  const hud = gen.hud
+  gen.hud = undefined
+  const wake = useWakeStore.getState()
+  if (!hud || wake.state !== hud.state || wake.detail !== hud.detail) return
+  useWakeStore.setState({ state: 'listening', detail: '' })
+  if (useActionConfirmStore.getState().pending) return
+  try {
+    void window.senti?.hudHide?.()
+  } catch {
+    // No bridge outside Electron.
+  }
+}
+
+function holdResult(signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, 1800)
+    signal.addEventListener('abort', finish, { once: true })
+  })
+}
+
+async function poll(gen: PollGeneration): Promise<void> {
+  const { signal } = gen.controller
+  if (gen.busy || executing || signal.aborted) return
+  gen.busy = true
+  try {
+    if (!await acknowledge() || signal.aborted) return
     const res = await api<{ commands?: RemoteCommand[] }>(COMMANDS_PATH)
-    if (!res.ok) return
+    // Main's network request can still complete after stop. Its answer belongs
+    // only to the generation that requested it, never to a new link or start.
+    if (!res.ok || signal.aborted) return
     const commands = res.data?.commands ?? []
 
+    const seen = new Set<string>()
     for (const cmd of commands) {
-      // Show it on the orb, so a remote command isn't invisible at the machine.
-      useWakeStore.setState({ state: 'working', detail: 'From your phone…' })
-      try {
-        void window.senti?.hudShow?.()
-      } catch {
-        // no bridge outside Electron
-      }
+      if (signal.aborted) break
+      if (!cmd?.id || seen.has(cmd.id)) continue
+      seen.add(cmd.id)
+      setRemoteHud(gen, 'working', 'From your phone…')
+      if (signal.aborted) break
 
-      let result = 'Done.'
-      let ok = true
+      let result = 'That failed on the PC.'
+      let ok = false
+      executing = true
       try {
-        const outcome = await runAction({ name: cmd.action, args: cmd.args }, 'remote')
-        if (outcome) result = outcome
-        // A refusal from the permission dial or user cancellation is a real answer, not a crash.
-        ok = !/not allowed|^cancelled\b/i.test(result)
+        const outcome = await runRemoteAction({ name: cmd.action, args: cmd.args }, signal)
+        result = outcome.text ?? 'Done.'
+        ok = outcome.status === 'executed'
       } catch {
-        result = 'That failed on the PC.'
-        ok = false
+        // Unexpected renderer failure; never report a successful operation.
+      } finally {
+        executing = false
       }
+      // A stop can retain a receipt for this pairing, but never send a result
+      // from the old pairing using newly installed credentials.
+      if (gen.linkage === linkage) receipt = { id: cmd.id, ok, result }
+      if (signal.aborted) break
+      let acknowledged = false
+      try { acknowledged = await acknowledge() } catch { /* keep the receipt and retry */ }
+      if (signal.aborted) break
 
-      await api(COMMANDS_PATH, { method: 'PATCH', body: { id: cmd.id, ok, result } })
-
-      useWakeStore.setState({ state: 'speaking', detail: result })
-      await new Promise((r) => setTimeout(r, 1800))
-      useWakeStore.setState({ state: 'listening', detail: '' })
-      try {
-        void window.senti?.hudHide?.()
-      } catch {
-        // ignore
-      }
+      setRemoteHud(gen, 'speaking', result)
+      if (signal.aborted) break
+      await holdResult(signal)
+      clearRemoteHud(gen)
+      if (!acknowledged) break // never execute another command while this receipt is pending
     }
   } catch {
     // Offline or unlinked — just try again next tick.
   } finally {
-    busy = false
+    gen.busy = false
   }
 }
 
 export function startCommandPolling(): void {
-  if (timer !== null) return
-  void poll()
-  timer = window.setInterval(() => void poll(), POLL_MS)
+  if (active) return
+  const gen: PollGeneration = {
+    controller: new AbortController(),
+    timer: window.setInterval(() => void poll(gen), POLL_MS),
+    busy: false,
+    linkage,
+  }
+  active = gen
+  // Let a StrictMode trial mount clean up before sending any requests.
+  void Promise.resolve().then(() => poll(gen))
 }
 
-export function stopCommandPolling(): void {
-  if (timer !== null) {
-    clearInterval(timer)
-    timer = null
+export function stopCommandPolling({ discardReceipt = false } = {}): void {
+  if (discardReceipt) {
+    linkage++
+    receipt = null
   }
+  const gen = active
+  active = null
+  if (!gen) return
+  clearInterval(gen.timer)
+  gen.controller.abort()
+  clearRemoteHud(gen)
 }

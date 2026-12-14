@@ -34,6 +34,34 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
   const [confirmText, setConfirmText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const signOutToggleRef = useRef<HTMLButtonElement | null>(null)
+  const deleteToggleRef = useRef<HTMLButtonElement | null>(null)
+  const signOutCancelRef = useRef<HTMLButtonElement | null>(null)
+  const deleteCancelRef = useRef<HTMLButtonElement | null>(null)
+
+  /** Closing a confirmation puts focus back on the button that opened it. */
+  const closeMode = (trigger: { current: HTMLButtonElement | null }) => {
+    setMode('idle')
+    trigger.current?.focus()
+  }
+
+  // Opening a confirmation moves focus into it (to Cancel, matching the
+  // DevicesManager pattern), and Escape closes it from anywhere — including
+  // after Tab has walked past the panel.
+  useEffect(() => {
+    if (mode === 'idle') return
+    const trigger = mode === 'confirm-signout' ? signOutToggleRef : deleteToggleRef
+    const cancel = mode === 'confirm-signout' ? signOutCancelRef : deleteCancelRef
+    cancel.current?.focus()
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      closeMode(trigger)
+    }
+    window.addEventListener('keydown', onEscape)
+    return () => window.removeEventListener('keydown', onEscape)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode])
 
   const finishRedirect = async (redirectUrl: string) => {
     // Server already revoked all sessions / deleted the user and expired the
@@ -120,7 +148,10 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
       <div className="flex flex-wrap gap-3">
         <button
           type="button"
+          ref={signOutToggleRef}
           disabled={busy}
+          aria-expanded={mode === 'confirm-signout'}
+          aria-controls="danger-zone-signout-panel"
           onClick={() => {
             setError(null)
             setMode(mode === 'confirm-signout' ? 'idle' : 'confirm-signout')
@@ -131,7 +162,10 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
         </button>
         <button
           type="button"
+          ref={deleteToggleRef}
           disabled={busy}
+          aria-expanded={mode === 'confirm-delete'}
+          aria-controls="danger-zone-delete-panel"
           onClick={() => {
             setError(null)
             setConfirmText('')
@@ -144,7 +178,12 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
       </div>
 
       {mode === 'confirm-signout' && (
-        <div className="ds-callout-danger mt-4 p-4">
+        <div
+          id="danger-zone-signout-panel"
+          role="group"
+          aria-label="Confirm sign out of all devices"
+          className="ds-callout-danger mt-4 p-4"
+        >
           <p className="text-sm leading-relaxed text-primary">
             This signs out every active browser session and unlinks all paired Sentinel PCs (revoking
             their device tokens and ending any live remote sessions). You will need to sign back in and
@@ -161,8 +200,9 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
             </button>
             <button
               type="button"
+              ref={signOutCancelRef}
               disabled={busy}
-              onClick={() => setMode('idle')}
+              onClick={() => closeMode(signOutToggleRef)}
               className="ds-btn ds-btn-secondary ds-btn-sm"
             >
               Cancel
@@ -173,6 +213,9 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
 
       {mode === 'confirm-delete' && (
         <form
+          id="danger-zone-delete-panel"
+          role="group"
+          aria-label="Confirm account deletion"
           onSubmit={(e) => void handleDeleteAccount(e)}
           className="ds-callout-danger mt-4 p-4"
         >
@@ -200,10 +243,11 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
             </button>
             <button
               type="button"
+              ref={deleteCancelRef}
               disabled={busy}
               onClick={() => {
                 setConfirmText('')
-                setMode('idle')
+                closeMode(deleteToggleRef)
               }}
               className="ds-btn ds-btn-secondary ds-btn-sm"
             >
@@ -213,7 +257,11 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
         </form>
       )}
 
-      {error && <p className="mt-3 text-xs text-status-danger-ink">{error}</p>}
+      {error && (
+        <p role="alert" className="mt-3 text-xs text-status-danger-ink">
+          {error}
+        </p>
+      )}
     </div>
   )
 }

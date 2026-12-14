@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { Reminder } from '../../../shared/reminderTypes'
+import { logAttempt } from '../services/actionConsent'
 
 /**
  * The pending reminders and timers, mirrored from the main process — which
@@ -46,8 +47,11 @@ export const useReminderStore = create<ReminderStore>((set, get) => ({
       // Main also announces the change; this covers a bridge without events.
       if (ok) set({ pending: get().pending.filter((r) => r.id !== id) })
       else await get().refresh()
+      logAttempt('cancel_reminder', 'Reminders', 'local', ok ? 'executed' : 'failed',
+        ok ? 'Cancelled a pending reminder.' : 'No reminder was cancelled.')
       return ok
     } catch {
+      logAttempt('cancel_reminder', 'Reminders', 'local', 'failed', 'No reminder was cancelled.')
       return false
     }
   },

@@ -51,6 +51,7 @@ export default function RemoteFiles({ deviceId, deviceName }: { deviceId: string
         <span className="ds-label">Files on {deviceName}</span>
         <select
           value={root}
+          aria-label="Folder root"
           onChange={(e) => {
             setRoot(e.target.value as FileRoot)
             setRel('')
@@ -71,12 +72,17 @@ export default function RemoteFiles({ deviceId, deviceName }: { deviceId: string
         <span className="truncate font-mono text-xs text-muted">/{rel}</span>
       </div>
 
-      {msg && <div className="mb-2 font-mono text-xs text-accent">{msg}</div>}
+      <div
+        role="status"
+        className={msg ? 'mb-2 font-mono text-xs text-accent' : 'sr-only font-mono text-xs'}
+      >
+        {msg}
+      </div>
 
       {busy ? (
-        <div className="py-4 text-center text-xs text-muted">Asking {deviceName}…</div>
+        <div role="status" className="py-4 text-center text-xs text-muted">Asking {deviceName}…</div>
       ) : items.length === 0 ? (
-        <div className="py-4 text-center text-xs text-muted">Nothing here.</div>
+        <div role="status" className="py-4 text-center text-xs text-muted">Nothing here.</div>
       ) : (
         <div className="max-h-72 overflow-auto">
           {items.map((it) => (
@@ -91,7 +97,7 @@ export default function RemoteFiles({ deviceId, deviceName }: { deviceId: string
                   it.dir ? 'font-medium text-accent hover:underline' : 'cursor-default text-primary'
                 }`}
               >
-                {it.dir ? '📁 ' : ''}
+                <span aria-hidden="true">{it.dir ? '📁 ' : ''}</span>
                 {it.name}
               </button>
               {!it.dir && (

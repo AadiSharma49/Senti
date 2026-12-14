@@ -29,15 +29,14 @@ export type ActionConfirmer = (req: ActionConfirmationRequest) => Promise<boolea
 
 interface InternalQueuedItem {
   item: PendingActionConfirmation
-  resolve: (approved: boolean) => void
-  timer: ReturnType<typeof setTimeout>
+  finish: (approved: boolean) => void
 }
 
 interface ActionConfirmState {
   pending: PendingActionConfirmation | null
   queueLength: number
-  approveCurrent: () => void
-  denyCurrent: () => void
+  approveCurrent: (id: string) => void
+  denyCurrent: (id: string) => void
   resetConfirmations: () => void
 }
 
@@ -46,10 +45,9 @@ let customConfirmer: ActionConfirmer | null = null
 let confirmSeq = 0
 
 function syncStoreState(set: (partial: Partial<ActionConfirmState>) => void): void {
-  const head = internalQueue[0]?.item ?? null
-  set({ pending: head, queueLength: internalQueue.length })
+  set({ pending: internalQueue[0]?.item ?? null, queueLength: internalQueue.length })
   try {
-    if (head) {
+    if (internalQueue[0]) {
       void window.senti?.hudShow?.()
       void window.senti?.setHudInteractive?.(true)
     } else {
@@ -60,32 +58,32 @@ function syncStoreState(set: (partial: Partial<ActionConfirmState>) => void): vo
   }
 }
 
-function settleHead(approved: boolean, set: (partial: Partial<ActionConfirmState>) => void): void {
-  const current = internalQueue.shift()
-  if (!current) return
-  clearTimeout(current.timer)
+function settleAt(index: number, approved: boolean, set: (partial: Partial<ActionConfirmState>) => void): void {
+  if (index < 0) return
+  const [entry] = internalQueue.splice(index, 1)
+  entry.finish(approved)
   syncStoreState(set)
-  current.resolve(approved)
+}
+
+function settleHead(id: string, approved: boolean, set: (partial: Partial<ActionConfirmState>) => void): void {
+  // An event from a dismissed or expired prompt cannot decide its successor.
+  if (internalQueue[0]?.item.id === id) settleAt(0, approved, set)
 }
 
 export const useActionConfirmStore = create<ActionConfirmState>((set) => ({
   pending: null,
   queueLength: 0,
 
-  approveCurrent: () => {
-    settleHead(true, set)
+  approveCurrent: (id) => {
+    settleHead(id, true, set)
   },
 
-  denyCurrent: () => {
-    settleHead(false, set)
+  denyCurrent: (id) => {
+    settleHead(id, false, set)
   },
 
   resetConfirmations: () => {
-    while (internalQueue.length > 0) {
-      const entry = internalQueue.shift()!
-      clearTimeout(entry.timer)
-      entry.resolve(false)
-    }
+    for (const entry of internalQueue.splice(0)) entry.finish(false)
     syncStoreState(set)
   },
 }))
@@ -95,13 +93,23 @@ export function setActionConfirmer(confirmer: ActionConfirmer | null): void {
   customConfirmer = confirmer
 }
 
-export async function requestActionConfirmation(req: ActionConfirmationRequest): Promise<boolean> {
-  if (customConfirmer) {
-    try {
-      return (await customConfirmer(req)) === true
-    } catch {
-      return false
-    }
+export async function requestActionConfirmation(req: ActionConfirmationRequest, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false
+  const confirmer = customConfirmer
+  if (confirmer) {
+    return new Promise<boolean>((resolve) => {
+      const finish = (approved: boolean) => {
+        signal?.removeEventListener('abort', cancel)
+        resolve(approved)
+      }
+      const cancel = () => finish(false)
+      signal?.addEventListener('abort', cancel, { once: true })
+      try {
+        void Promise.resolve(confirmer(req)).then(value => finish(value === true), cancel)
+      } catch {
+        cancel()
+      }
+    })
   }
 
   return new Promise<boolean>((resolve) => {
@@ -113,34 +121,18 @@ export async function requestActionConfirmation(req: ActionConfirmationRequest):
       createdAt,
     }
 
-    const timer = setTimeout(() => {
-      const idx = internalQueue.findIndex((q) => q.item.id === item.id)
-      if (idx === -1) return
-      const [expired] = internalQueue.splice(idx, 1)
-      useActionConfirmStore.setState({
-        pending: internalQueue[0]?.item ?? null,
-        queueLength: internalQueue.length,
-      })
-      if (internalQueue.length === 0) {
-        try {
-          void window.senti?.setHudInteractive?.(false)
-        } catch {
-          // ignore
-        }
-      }
-      expired.resolve(false)
-    }, ACTION_CONFIRM_TIMEOUT_MS)
-
-    internalQueue.push({ item, resolve, timer })
-    useActionConfirmStore.setState({
-      pending: internalQueue[0]?.item ?? null,
-      queueLength: internalQueue.length,
-    })
-    try {
-      void window.senti?.hudShow?.()
-      void window.senti?.setHudInteractive?.(true)
-    } catch {
-      // outside Electron
+    const cancel = (): void => settleAt(internalQueue.indexOf(entry), false, useActionConfirmStore.setState)
+    const timer = setTimeout(cancel, ACTION_CONFIRM_TIMEOUT_MS)
+    const entry: InternalQueuedItem = {
+      item,
+      finish: (approved: boolean) => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', cancel)
+        resolve(approved)
+      },
     }
+    signal?.addEventListener('abort', cancel, { once: true })
+    internalQueue.push(entry)
+    syncStoreState(useActionConfirmStore.setState)
   })
 }

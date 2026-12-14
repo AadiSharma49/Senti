@@ -7,11 +7,10 @@ import {
   isImageDataUri,
   isSafeName,
   isSafeRelativePath,
-  isValidCommand,
   languageTag,
   oneOf,
-  parseCommandArgs,
-} from '../validation.ts'
+  validateCommand,
+} from '../../../shared/validation.ts'
 
 describe('isId', () => {
   it('accepts cuid/Clerk-shaped ids and rejects traversal, spaces and non-strings', () => {
@@ -103,65 +102,78 @@ describe('oneOf / boolish', () => {
   })
 })
 
-describe('parseCommandArgs', () => {
-  it('keeps only understood, in-range arguments', () => {
+describe('validateCommand', () => {
+  it('normalizes supported fields without forwarding enqueue metadata', () => {
     assert.deepEqual(
-      parseCommandArgs({ name: 'chrome', direction: 'mute', mode: 'shutdown', on: 'true' }),
-      { name: 'chrome', direction: 'mute', mode: 'shutdown', on: true }
+      validateCommand('open_folder', { deviceId: 'dev_1', action: 'open_folder', root: ' Documents ', path: ' Reports/2026 ' }),
+      { action: 'open_folder', args: { root: 'documents', path: 'Reports/2026' } }
     )
-
-    // Unknown enums, unsafe names and junk are dropped rather than stored.
-    assert.deepEqual(
-      parseCommandArgs({ name: '../../cmd.exe', direction: 'sideways', mode: 'format c:', on: 'yes' }),
-      {}
-    )
-    assert.deepEqual(parseCommandArgs({ direction: 'up', mode: 'reboot' }), {
-      direction: 'up',
-      mode: 'reboot',
+    assert.deepEqual(validateCommand('open_app', { name: ' chrome ' }), {
+      action: 'open_app', args: { name: 'chrome' },
     })
+    assert.deepEqual(validateCommand('open_file', { query: ' resume ' }), {
+      action: 'open_file', args: { query: 'resume' },
+    })
+    for (const on of [true, false, 'true', 'false']) {
+      assert.deepEqual(validateCommand('screen_share', { on }), {
+        action: 'screen_share', args: { on: on === true || on === 'true' },
+      })
+    }
   })
 
-  it('rejects commands whose required argument is missing or invalid', () => {
-    const ok = (action, body) => isValidCommand(action, parseCommandArgs(body))
+  it('accepts supported commands with omitted arguments', () => {
+    const supported = [
+      ['power', { mode: 'shutdown' }],
+      ['power', { mode: 'reboot' }],
+      ['set_volume', { direction: 'down' }],
+      ['focus_window', { name: 'VS Code' }],
+      ['close_app', { name: 'chrome' }],
+      ['open_folder', { name: 'downloads' }],
+      ['open_folder', { root: 'documents' }],
+      ['open_file', { name: 'resume' }],
+      ['open_file', { root: 'documents', path: 'work/Resume.pdf' }],
+      ['reveal_in_explorer', { query: 'budget.xlsx' }],
+      ['reveal_in_explorer', { root: 'downloads', path: 'invoices/march.pdf' }],
+      ['clean_temp', {}],
+      ['empty_recycle_bin', {}],
+      ['lock_workstation', {}],
+      ['screen_share', { on: true }],
+    ]
+    for (const [action, args] of supported) {
+      assert.deepEqual(validateCommand(action, args), { action, args })
+    }
+  })
 
-    assert.equal(ok('power', { mode: 'shutdown' }), true)
-    assert.equal(ok('power', {}), false)
-    assert.equal(ok('power', { mode: 'format c:' }), false)
+  it('rejects missing required arguments, invalid shapes, and unsupported actions', () => {
+    const argumentFree = ['clean_temp', 'empty_recycle_bin', 'lock_workstation']
+    for (const action of COMMAND_ACTIONS.filter((name) => !argumentFree.includes(name))) {
+      assert.equal(validateCommand(action, {}), null, action)
+    }
+    for (const args of [null, undefined, [], 'on']) {
+      assert.equal(validateCommand('screen_share', args), null)
+    }
+    assert.equal(validateCommand('open_file', { root: 'documents' }), null)
+    assert.equal(validateCommand('run_shell', {}), null)
+    assert.equal(validateCommand('exec', {}), null)
+  })
 
-    assert.equal(ok('set_volume', { direction: 'down' }), true)
-    assert.equal(ok('set_volume', {}), false)
-
-    assert.equal(ok('open_app', { name: 'chrome' }), true)
-    assert.equal(ok('open_app', { name: '../../cmd.exe' }), false)
-    assert.equal(ok('focus_window', { name: 'VS Code' }), true)
-    assert.equal(ok('focus_window', { name: '../powershell' }), false)
-    assert.equal(ok('focus_window', {}), false)
-    assert.equal(ok('close_app', {}), false)
-
-    // Scoped file & folder commands require safe names or allowlisted roots + safe relative paths.
-    assert.equal(ok('open_folder', { name: 'downloads' }), true)
-    assert.equal(ok('open_folder', { root: 'documents', path: 'Reports/2026' }), true)
-    assert.equal(ok('open_folder', { root: 'appdata', path: 'Local' }), false)
-    assert.equal(ok('open_folder', {}), false)
-
-    assert.equal(ok('open_file', { query: 'resume' }), true)
-    assert.equal(ok('open_file', { root: 'documents', path: 'work/Resume.pdf' }), true)
-    assert.equal(ok('open_file', { root: 'documents', path: '../secrets.txt' }), false)
-    assert.equal(ok('open_file', { query: '../../Windows/win.ini' }), false)
-    assert.equal(ok('open_file', {}), false)
-
-    assert.equal(ok('reveal_in_explorer', { query: 'budget.xlsx' }), true)
-    assert.equal(ok('reveal_in_explorer', { root: 'downloads', path: 'invoices/march.pdf' }), true)
-    assert.equal(ok('reveal_in_explorer', { root: 'downloads', path: '..\\..\\cmd.exe' }), false)
-    assert.equal(ok('reveal_in_explorer', {}), false)
-
-    // Arbitrary shell/exec actions are absent from COMMAND_ACTIONS.
-    assert.equal(oneOf('run_shell', COMMAND_ACTIONS), undefined)
-    assert.equal(oneOf('exec', COMMAND_ACTIONS), undefined)
-
-    // Argument-free actions stay valid.
-    assert.equal(ok('lock_workstation', {}), true)
-    assert.equal(ok('screen_share', {}), true)
-    assert.equal(ok('screen_share', { on: 'false' }), true)
+  it('rejects malformed supplied fields even when the remaining fields would be valid', () => {
+    const malformed = [
+      ['screen_share', { on: 'yes' }],
+      ['screen_share', { on: null }],
+      ['screen_share', { on: undefined }],
+      ['open_folder', { root: 'documents', path: '../private' }],
+      ['open_folder', { root: 'documents', path: ' ' }],
+      ['open_file', { query: 'resume', root: 'appdata' }],
+      ['open_file', { query: 'resume', path: 'reports:2026' }],
+      ['open_file', { query: 'resume', path: 'a/'.repeat(201) }],
+      ['open_file', { query: 'resume', name: 'a/b' }],
+      ['reveal_in_explorer', { name: 'budget.xlsx', query: ['budget'] }],
+      ['power', { mode: 'shutdown', direction: 'sideways' }],
+      ['set_volume', { direction: 'up', mode: 'invalid' }],
+    ]
+    for (const [action, args] of malformed) {
+      assert.equal(validateCommand(action, args), null, `${action}: ${JSON.stringify(args)}`)
+    }
   })
 })

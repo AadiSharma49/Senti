@@ -7,6 +7,7 @@ import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
 import { languageTag, readJson } from '@/lib/http'
 import { llmChatRich, type ChatMsg } from '@/lib/llm'
 import { answerFromWeb, webSearchEnabled } from '@/lib/websearch'
+import { generateSpeech } from '@/lib/tts'
 import { CHAT_RESPONSE_BUDGET_MS, LLM_BUDGET_MS, deadlineIn } from '@/lib/deadline'
 
 /**
@@ -332,15 +333,14 @@ const TOOLS = [
 
 // Editor tools have a separately negotiated, stricter argument contract below.
 const KNOWN_ACTIONS = new Set(TOOLS.map(tool => tool.function.name))
-import { generateSpeech } from '@/lib/tts'
 
 /**
  * Conversational assistant endpoint — Sentinel's Jarvis.
  *
  * The desktop transcribes the user's spoken question on-device (Whisper), then
- * POSTs the running conversation here. We answer with the configured LLM, then
- * voice the reply with ElevenLabs. Keys stay server-side; the desktop only ever
- * sends text and receives the reply plus audio.
+ * POSTs the running conversation here. We answer with the configured LLM.
+ * Requests with clipboard, screen or vitals context get text only; other
+ * replies can also include audio synthesized with server-side keys.
  *
  * Called from the desktop's Electron MAIN process, never a browser — so there
  * is no CORS here by design (see lib/deviceAuth.ts). This is also the most
@@ -549,7 +549,12 @@ export async function POST(req: Request) {
 
   // Live screen context from the background watcher — tells the LLM what the
   // user is doing RIGHT NOW so it can help without being asked.
-  const screenCtx = body.screenContext
+  const systemBlock = systemContext(system)
+  const screenBlock = screenContextPrompt(body.screenContext)
+  const clipboardBlock = clipboardContextPrompt(body.clipboard)
+  // The model can quote any supplied context. Do not give that reply to a
+  // second service just to voice it, even on the web or rescue paths below.
+  const privateContext = !!(systemBlock || screenBlock || clipboardBlock)
   const devicesBlock = await deviceContext(device)
 
   // One clock for the whole reply. The desktop stops waiting after 25 s, so
@@ -560,10 +565,10 @@ export async function POST(req: Request) {
   const llmDeadline = deadlineIn(LLM_BUDGET_MS)
   const replyDeadline = deadlineIn(CHAT_RESPONSE_BUDGET_MS)
   const voiceBudget = () => replyDeadline - Date.now()
+  const speechFor = (text: string) => privateContext ? null : generateSpeech(text, voiceBudget())
 
   const result = await llmChatRich({
-    system: persona(name, language) + systemContext(system) + memoryContext(memories) + devicesBlock + screenContextPrompt(screenCtx) +
-      clipboardContextPrompt(body.clipboard) +
+    system: persona(name, language) + systemBlock + memoryContext(memories) + devicesBlock + screenBlock + clipboardBlock +
       (supportsEditor ? '\nFor explicit editor/workspace requests, use the corresponding VS Code tool, not open_app, OS file search, a screenshot, or web search. Never claim an editor result yourself. If the complete write will not fit, ask for a smaller change.' : ''),
     messages,
     search: true,
@@ -637,7 +642,7 @@ export async function POST(req: Request) {
     const spoken =
       answer ||
       "I can't reach the web right now, so I'd only be guessing — and I'd rather not."
-    const audio = await generateSpeech(spoken, voiceBudget())
+    const audio = await speechFor(spoken)
     return NextResponse.json({ reply: spoken, audio, action: null }, { headers: NO_STORE })
   }
 
@@ -733,7 +738,7 @@ export async function POST(req: Request) {
 
   // The apology is spoken by the desktop's own voice: there is no point
   // spending more of the wait on a provider call for it.
-  const audio = degraded ? null : await generateSpeech(reply, voiceBudget())
+  const audio = degraded ? null : await speechFor(reply)
 
   return NextResponse.json({ reply, audio, action, ...(degraded ? { degraded: true } : {}) }, { headers: NO_STORE })
 }

@@ -119,6 +119,7 @@ export default async function Home() {
     <div className="bg-ambient min-h-screen">
       <SiteHeader />
 
+      <main id="main-content">
       {/* Hero */}
       <section className="relative overflow-hidden border-b border-line-subtle">
         <div className="ds-grid-backdrop pointer-events-none absolute inset-0 opacity-60 [mask-image:radial-gradient(ellipse_at_center,black_30%,transparent_75%)]" />
@@ -281,6 +282,7 @@ export default async function Home() {
           </div>
         </div>
       </section>
+      </main>
 
       <SiteFooter />
     </div>

@@ -13,17 +13,26 @@ export type PermissionKey =
   | 'closeApps'
   | 'cleanup'
   | 'files'
+  | 'remoteFiles'
   | 'codeBridge'
   | 'screenShare'
   | 'seeScreen'
   | 'systemControl'
 
 /**
- * null means "needs no permission" — and every one of those is deliberate:
- * `remember` only writes to Sentinel's own local memory file, and
- * `set_reminder` only to its own reminder list. Neither touches anything on
- * the machine.
+ * Service-owned requests are authorized directly, not callable as model tools.
+ * A null permission key means there is no separate Settings switch. It does
+ * not waive per-action confirmation or the requirement for user intent.
  */
+export const SERVICE_ACTION_PERMISSIONS = {
+  use_clipboard: null,
+  read_system_context: null,
+  list_reminders: null,
+  cancel_reminder: null,
+  remote_file_list: 'remoteFiles',
+  remote_file_read: 'remoteFiles',
+} as const
+
 export const ACTION_PERMISSIONS: Record<string, PermissionKey | null> = {
   ...Object.fromEntries(Object.keys(EDITOR_COMMANDS).map(name => [name, 'codeBridge' as const])),
   open_app: 'openApps',
@@ -44,6 +53,7 @@ export const ACTION_PERMISSIONS: Record<string, PermissionKey | null> = {
   set_volume: 'systemControl',
   remember: null,
   set_reminder: null,
+  ...SERVICE_ACTION_PERMISSIONS,
 }
 
 export const DENIED_PHRASE: Record<string, string> = {
@@ -63,6 +73,8 @@ export const DENIED_PHRASE: Record<string, string> = {
   look_at_screen: 'look at your screen',
   lock_workstation: 'lock your PC',
   power: 'power off or restart your PC',
+  remote_file_list: 'list your files for another device',
+  remote_file_read: 'send your files to another device',
   set_volume: 'change the volume',
 }
 
@@ -88,6 +100,12 @@ export const ACTION_LABELS: Record<string, string> = {
   set_volume: 'Change volume',
   remember: 'Save memory',
   set_reminder: 'Set reminder',
+  list_reminders: 'List reminders',
+  cancel_reminder: 'Cancel reminder',
+  use_clipboard: 'Use clipboard',
+  read_system_context: 'Check PC vitals',
+  remote_file_list: 'List files on this PC',
+  remote_file_read: 'Download file from this PC',
 }
 
 /** True when `action` is part of the explicit known-safe desktop action allowlist. */

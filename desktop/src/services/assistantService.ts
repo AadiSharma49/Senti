@@ -30,15 +30,18 @@ const CHAT_PATH = '/api/device/chat'
 export const CHAT_PATIENCE_MS = 8_000
 
 /**
- * Wait for the reply — or, if it is taking a while and the server turns out
- * to be unreachable, stop waiting. Resolves to null in that case. The request
- * itself is left to finish (or time out) in the main process; its result is
+ * Wait for the reply, cancellation, or a confirmed outage. A request already
+ * handed to the main process is left to finish (or time out); its result is
  * simply no longer wanted.
  */
-async function replyOrOutage<T>(call: Promise<T>): Promise<T | null> {
+async function replyOrOutage<T>(call: Promise<T>, signal?: AbortSignal): Promise<T | null> {
   let finished = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let cancel!: () => void
   const outage = new Promise<null>((resolve) => {
+    cancel = () => resolve(null)
+    if (signal?.aborted) return cancel()
+    signal?.addEventListener('abort', cancel, { once: true })
     timer = setTimeout(() => {
       void serverReachable().then((reachable) => {
         if (!reachable && !finished) resolve(null)
@@ -49,6 +52,7 @@ async function replyOrOutage<T>(call: Promise<T>): Promise<T | null> {
     return await Promise.race([call, outage])
   } finally {
     finished = true
+    signal?.removeEventListener('abort', cancel)
     clearTimeout(timer)
   }
 }
@@ -70,6 +74,10 @@ export interface Reply {
    * spoken, but it is never an answer to keep, learn from or act on.
    */
   failure?: ConnectivityCause
+  /** Keep personal local data out of subsequent cloud chat and external speech. */
+  private?: boolean
+  /** A contextual model reply must also bypass non-local browser voices. */
+  localOnly?: boolean
 }
 
 /**
@@ -77,11 +85,11 @@ export interface Reply {
  * just said. Sending all of them buries the relevant ones once there are more
  * than a handful — see memoryRecall for how they're ranked.
  */
-async function loadMemories(query: string, allowed?: () => boolean): Promise<string[] | null> {
+async function loadMemories(query: string, live: () => boolean): Promise<string[] | null> {
   try {
-    if (allowed && !allowed()) return null
+    if (!live()) return null
     const mems = await window.senti?.memoryList?.()
-    if (allowed && !allowed()) return null
+    if (!live()) return null
     if (!Array.isArray(mems)) return []
     return rankMemories(
       mems.filter((m) => m?.text),
@@ -119,23 +127,32 @@ export async function askSenti(
    * Clipboard text, read at the moment of a request that named the clipboard
    * and nowhere else. Sent separately so it can be capped and shown as such.
    */
-  clipboard?: ClipboardContext | null
+  clipboard?: ClipboardContext | null,
+  /** Cancellation of a direct turn must not turn it into a proactive request. */
+  signal?: AbortSignal
 ): Promise<Reply> {
+  const live = () => !signal?.aborted && (!allowed || allowed())
   // Rank against the newest user turn — that's what the reply must serve.
   const latest = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
-  const memories = await loadMemories(latest, allowed)
-  if (memories === null || (allowed && !allowed())) return emptyReply()
+  const memories = await loadMemories(latest, live)
+  if (memories === null || !live()) return emptyReply()
 
   // Already known to be offline: don't spend a deadline finding out again. A
   // person asking gets one quick look first, so the first question after the
   // connection returns is answered rather than refused on stale news.
   if (connectivityMode() === 'offline') {
     if (allowed) return emptyReply()
-    if (await stillOffline()) return unavailableReply()
+    const offline = await stillOffline()
+    if (!live()) return emptyReply()
+    if (offline) return unavailableReply()
   }
 
   let res
   try {
+    const codeBridgeVersion = voiceTurn && typeof window.senti?.codeBridgeRequest === 'function' ? CODE_BRIDGE_VERSION : undefined
+    // Memory recall and the offline recheck can outlive the turn; do not hand
+    // a canceled turn's private context to the IPC bridge.
+    if (!live()) return emptyReply()
     res = await replyOrOutage(api<{
       reply?: string
       audio?: string
@@ -148,14 +165,14 @@ export async function askSenti(
       proactive: !!allowed,
       body: {
         messages, language: lang, system: system || undefined, memories, screenContext, clipboard: clipboard || undefined,
-        codeBridgeVersion: voiceTurn && typeof window.senti?.codeBridgeRequest === 'function' ? CODE_BRIDGE_VERSION : undefined,
+        codeBridgeVersion,
       },
-    }))
+    }), signal)
   } catch (error) {
-    if (allowed) return emptyReply()
+    if (allowed || signal?.aborted) return emptyReply()
     throw error
   }
-  if (allowed && !allowed()) return emptyReply()
+  if (!live()) return emptyReply()
 
   // Still no reply, and the server has stopped answering even a ping.
   if (res === null) return allowed ? emptyReply() : unavailableReply()
@@ -166,7 +183,9 @@ export async function askSenti(
   if (net === 'unreachable' || net === 'timeout') {
     if (allowed) return emptyReply()
     // The server answers a ping but not this: it is up, and the model is not.
-    if (await serverReachable()) noteBrain(false, net === 'timeout' ? 'timeout' : 'service')
+    const reachable = await serverReachable()
+    if (!live()) return emptyReply()
+    if (reachable) noteBrain(false, net === 'timeout' ? 'timeout' : 'service')
     return unavailableReply()
   }
 
@@ -197,7 +216,8 @@ export async function askSenti(
   const generated = typeof data.reply === 'string' ? data.reply.trim() : ''
   if (allowed && !generated) return emptyReply()
   const text = generated || 'Sorry, I did not catch that.'
-  const audio = typeof data.audio === 'string' && data.audio.startsWith('data:audio') ? data.audio : null
+  const localOnly = !!(system || screenContext || clipboard)
+  const audio = !localOnly && typeof data.audio === 'string' && data.audio.startsWith('data:audio') ? data.audio : null
   const action = data.action && typeof data.action.name === 'string' ? data.action : null
-  return { text, audio, action }
+  return { text, audio, action, ...(localOnly ? { localOnly: true } : {}) }
 }

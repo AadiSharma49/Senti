@@ -1,5 +1,9 @@
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useActionConfirmStore } from '../../state/actionConfirmStore'
+import { holdConfirmationInput } from './confirmationInputLease'
+
+type InputLease = ReturnType<typeof holdConfirmationInput>
+type InputState = { requestId: string; lease: InputLease | null; armedAt: number | null }
 
 /**
  * Interactive consent prompt shown before Sentinel executes a state-changing
@@ -7,7 +11,8 @@ import { useActionConfirmStore } from '../../state/actionConfirmStore'
  *
  * Focus lands on "Deny" when opened (matching DevicesManager's destructive
  * confirmation pattern) so a stray Enter or Space press cannot approve an
- * action unintentionally, and Escape always cancels.
+ * action unintentionally, Escape always cancels, and Tab is trapped inside the
+ * dialog so keyboard users cannot wander into the app behind it.
  */
 export default function ActionConfirmationModal() {
   const pending = useActionConfirmStore((s) => s.pending)
@@ -15,28 +20,92 @@ export default function ActionConfirmationModal() {
   const approve = useActionConfirmStore((s) => s.approveCurrent)
   const deny = useActionConfirmStore((s) => s.denyCurrent)
   const denyRef = useRef<HTMLButtonElement | null>(null)
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  const currentLease = useRef<InputLease | null>(null)
+  const [inputState, setInputState] = useState<InputState | null>(null)
+  const requestId = pending?.id
+
+  useEffect(() => {
+    if (!requestId) return
+    let lease: InputLease
+    try {
+      lease = holdConfirmationInput(window.senti, crypto.randomUUID())
+    } catch {
+      setInputState({ requestId, lease: null, armedAt: null })
+      return
+    }
+    currentLease.current = lease
+    void lease.ready.then((ready) => {
+      if (currentLease.current !== lease || useActionConfirmStore.getState().pending?.id !== requestId) return
+      setInputState({ requestId, lease, armedAt: ready ? performance.now() : null })
+    })
+    return () => {
+      currentLease.current = null
+      lease.release()
+    }
+  }, [requestId])
 
   useEffect(() => {
     if (!pending) return
+    // Remember who asked, so closing the dialog does not drop focus on <body>.
+    const opener =
+      document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null
     denyRef.current?.focus()
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        deny()
+        deny(pending.id)
+        return
       }
+      if (e.key !== 'Tab') return
+      const dialog = dialogRef.current
+      if (!dialog) return
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => {
+        if (el.hasAttribute('hidden')) return false
+        if (el.getAttribute('aria-hidden') === 'true') return false
+        if (el.getClientRects().length > 0) return true
+        // No layout (or display:none) — fall back to the computed style.
+        const style = window.getComputedStyle(el)
+        return style.display !== 'none' && style.visibility !== 'hidden'
+      })
+      if (focusable.length === 0) return
+      // The tab order is computed here rather than left to the browser, so
+      // focus cycles through the dialog's own controls in either direction
+      // and can never step out into the app behind it.
+      const active = document.activeElement as HTMLElement | null
+      const index = active ? focusable.indexOf(active) : -1
+      let next: number
+      if (index === -1) next = e.shiftKey ? focusable.length - 1 : 0
+      else if (e.shiftKey) next = index === 0 ? focusable.length - 1 : index - 1
+      else next = index === focusable.length - 1 ? 0 : index + 1
+      e.preventDefault()
+      focusable[next].focus()
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      opener?.focus()
+    }
   }, [pending, deny])
 
   if (!pending) return null
+  const gate = inputState?.requestId === pending.id ? inputState : null
+  const canAllow = gate !== null && gate.armedAt !== null
 
   return (
     <div
+      key={pending.id}
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
       style={{ pointerEvents: 'auto' }}
     >
       <div
+        ref={dialogRef}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="senti-action-confirm-title"
@@ -72,11 +141,17 @@ export default function ActionConfirmationModal() {
           </p>
         )}
 
+        <p role="status" className="mt-2 text-xs text-muted">
+          {!gate ? 'Pausing Sentinel remote input…' : canAllow
+            ? 'Sentinel remote input paused.'
+            : 'Allow is unavailable because Sentinel could not safely pause remote input.'}
+        </p>
+
         <div className="mt-5 flex items-center justify-end gap-2.5">
           <button
             ref={denyRef}
             type="button"
-            onClick={deny}
+            onClick={() => deny(pending.id)}
             data-testid="action-confirm-deny"
             className="ds-btn ds-btn-secondary ds-btn-sm"
           >
@@ -84,7 +159,18 @@ export default function ActionConfirmationModal() {
           </button>
           <button
             type="button"
-            onClick={approve}
+            disabled={!canAllow}
+            onClick={(event) => {
+              if (gate?.armedAt == null || gate.lease !== currentLease.current ||
+                useActionConfirmStore.getState().pending?.id !== pending.id) return
+              // Discard older browser-queued activations; this is not OS input authentication.
+              if (event.timeStamp < gate.armedAt) return
+              if (!gate.lease?.canApprove()) {
+                setInputState({ ...gate, armedAt: null })
+                return
+              }
+              approve(pending.id)
+            }}
             data-testid="action-confirm-allow"
             className="ds-btn ds-btn-primary ds-btn-sm"
           >

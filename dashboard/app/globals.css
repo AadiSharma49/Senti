@@ -19,7 +19,8 @@
   --ds-border-strong: #424152;
   --ds-border-accent: rgba(240, 164, 41, 0.42);
 
-  /* Typography Ink — WCAG AA/AAA verified */
+  /* Typography Ink — primary/secondary meet WCAG AAA (>= 7:1) on every dark
+     surface; muted is AA-only (>= 4.5:1, ~5.6:1 on the card surface). */
   --ds-text-primary: #F5F3EE;
   --ds-text-secondary: #BCB8B0;
   --ds-text-muted: #948F86;
@@ -86,11 +87,13 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #333340;
+  /* >= 3:1 against the canvas (WCAG 1.4.11) — the old #333340 was 1.57:1
+     and read as an invisible smudge. */
+  background: #6A6A7C;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #4B4A5E;
+  background: #8282A0;
 }
 
 select option {
@@ -208,7 +211,10 @@ input[type='radio'] {
   box-shadow: 0 0 0 2px var(--ds-bg-canvas), 0 0 0 4px rgba(240, 164, 41, 0.72);
 }
 .ds-btn:disabled {
-  opacity: 0.45;
+  /* Disabled controls are exempt from 1.4.3, but 0.45 left the label at
+     ~2.7:1 and genuinely unreadable; 0.6 keeps it clearly secondary yet
+     legible. */
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
@@ -360,4 +366,23 @@ input[type='radio'] {
   );
   background-size: 800px 100%;
   animation: sentinel-shimmer 1.5s linear infinite;
+}
+
+/* --- Reduced motion ---------------------------------------------------
+   Respect the OS setting (WCAG 2.3.3): the loading pulse/shimmer and every
+   transition become instant state changes instead of movement to sit through. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .sentinel-pulse,
+  .sentinel-shimmer {
+    animation: none !important;
+  }
 }

@@ -1,3 +1,5 @@
+import { API_TIMEOUT_HEAVY_MS } from '../../../shared/connectivityTypes'
+import { FILE_REQUEST_TTL_MS } from '../../../shared/remoteFileProtocol'
 import { api } from './api'
 
 /**
@@ -10,8 +12,7 @@ import { api } from './api'
  */
 const FILES_PATH = '/api/device/files'
 const POLL_MS = 900
-/** A sleeping or busy PC shouldn't leave the UI hanging forever. */
-const TIMEOUT_MS = 45_000
+const NO_ANSWER = 'That machine didn’t answer — is it awake and running Senti?'
 
 export const FILE_ROOTS = ['desktop', 'documents', 'downloads', 'pictures', 'videos', 'music'] as const
 export type FileRoot = (typeof FILE_ROOTS)[number]
@@ -25,25 +26,33 @@ export interface RemoteItem {
 
 /** Queue a request and wait for the answer. Throws with a readable reason. */
 async function request(deviceId: string, kind: 'list' | 'read', root: string, relPath: string): Promise<string> {
+  // Count from before POST and recheck after every wait; a response arriving
+  // after the requester timed out must not become a late download.
+  const startWall = Date.now()
+  const startMono = performance.now()
+  const remaining = () => FILE_REQUEST_TTL_MS - Math.max(Date.now() - startWall, performance.now() - startMono)
   const start = await api<{ id?: string }>(FILES_PATH, {
     method: 'POST',
     body: { deviceId, kind, root, relPath },
   })
+  if (remaining() <= 0) throw new Error(NO_ANSWER)
   const id = start.data?.id
   if (!start.ok || !id) throw new Error("Couldn't reach that device.")
 
-  const deadline = Date.now() + TIMEOUT_MS
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, POLL_MS))
+  while (remaining() > 0) {
+    await new Promise((r) => setTimeout(r, Math.min(POLL_MS, remaining())))
+    const timeoutMs = remaining()
+    if (timeoutMs <= 0) break
     const res = await api<{ state?: string; payload?: string; error?: string }>(
-      `${FILES_PATH}?id=${encodeURIComponent(id)}`
+      `${FILES_PATH}?id=${encodeURIComponent(id)}`, { timeoutMs: Math.min(timeoutMs, API_TIMEOUT_HEAVY_MS) },
     )
+    if (remaining() <= 0 || res.status === 404) break
     if (!res.ok) continue
     const { state, payload, error } = res.data ?? {}
     if (state === 'failed') throw new Error(error || 'That machine refused.')
     if (state === 'done' && payload) return payload
   }
-  throw new Error('That machine didn’t answer — is it awake and running Senti?')
+  throw new Error(NO_ANSWER)
 }
 
 export async function listRemote(

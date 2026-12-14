@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { CLIPBOARD_MAX_CHARS } from '../../../../shared/clipboardTypes'
 import {
   CLIPBOARD_HISTORY_LIMIT,
   useClipboardContextStore,
@@ -15,16 +16,16 @@ const WHY: Record<ClipboardUseEntry['reference'], string> = {
 
 export const outcomeLine = (entry: ClipboardUseEntry): string => {
   switch (entry.outcome) {
-    case 'used':
-      return `${entry.chars} character${entry.chars === 1 ? '' : 's'} sent${
-        entry.truncated ? ' — cut to the first 4000, the rest was never sent' : ''
-      }`
+    case 'prepared':
+      return entry.truncated
+        ? `Prepared the first ${CLIPBOARD_MAX_CHARS} of ${entry.chars} characters`
+        : `${entry.chars} character${entry.chars === 1 ? '' : 's'} prepared`
     case 'empty':
       return 'Empty — nothing was sent'
     case 'image':
-      return 'An image — I said I cannot read that yet, nothing was sent'
+      return 'An image — only text can be used, nothing was sent'
     case 'file':
-      return 'A file — I said I cannot read that yet, nothing was sent'
+      return 'A file — only text can be used, nothing was sent'
     case 'other':
       return 'Not text — nothing was sent'
     case 'unavailable':
@@ -38,9 +39,8 @@ export interface ClipboardHistoryListProps {
 }
 
 /**
- * Every time Sentinel read the clipboard, and exactly what it sent because of
- * it. The counterpart to the screen context history, with the same promise:
- * no background reads, no silent reads, and a way to clear it.
+ * Each on-demand clipboard read and a preview of the text prepared for it,
+ * without implying that the request was delivered to the model.
  */
 export function ClipboardHistoryList({ history, onClear }: ClipboardHistoryListProps) {
   return (
@@ -51,6 +51,8 @@ export function ClipboardHistoryList({ history, onClear }: ClipboardHistoryListP
             Clipboard used for answers
           </h4>
           <span
+            role="status"
+            aria-live="polite"
             className="ds-badge ds-badge-neutral font-mono tabular-nums"
             aria-label={`${history.length} clipboard reads`}
           >
@@ -69,8 +71,9 @@ export function ClipboardHistoryList({ history, onClear }: ClipboardHistoryListP
       </div>
       <p className="section-sub mt-1">
         Sentinel never reads your clipboard in the background — no timer, no polling, nothing while
-        you are not asking. Every entry is one request that named it, with the exact text that was
-        sent (first 4000 characters at most), held in memory only until you clear it or restart.
+        you are not asking. It asks for confirmation when you only say &ldquo;this&rdquo;. This history
+        shows previews of text prepared for your request (first {CLIPBOARD_MAX_CHARS} characters at most),
+        held in memory only until you clear it or restart.
       </p>
 
       {history.length === 0 ? (
@@ -87,7 +90,7 @@ export function ClipboardHistoryList({ history, onClear }: ClipboardHistoryListP
           className="mt-3.5 max-h-64 space-y-2 overflow-y-auto rounded-ds-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {history.slice().reverse().map((entry) => (
-            <li key={entry.ts} data-testid="clipboard-read" className="ds-well px-3.5 py-2.5">
+            <li key={entry.id} data-testid="clipboard-read" className="ds-well px-3.5 py-2.5">
               <div className="flex flex-wrap items-center justify-between gap-x-3 text-xs">
                 <span className="font-medium text-accent">Because {WHY[entry.reference]}</span>
                 <time dateTime={new Date(entry.ts).toISOString()} className="font-mono tabular-nums text-muted">
@@ -96,7 +99,7 @@ export function ClipboardHistoryList({ history, onClear }: ClipboardHistoryListP
               </div>
               <p className="mt-1 break-words text-sm text-primary">You said: {entry.request}</p>
               <p className="mt-1 text-xs text-secondary">{outcomeLine(entry)}</p>
-              {entry.outcome === 'used' && entry.preview && (
+              {entry.outcome === 'prepared' && entry.preview && (
                 <p
                   data-testid="clipboard-preview"
                   className="mt-2 whitespace-pre-wrap break-all rounded-ds-md border border-line-subtle bg-bg-panel px-2.5 py-2 font-mono text-xs text-primary"

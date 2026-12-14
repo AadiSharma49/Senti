@@ -46,6 +46,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
   const [heard, setHeard] = useState(false)
   const [quiet, setQuiet] = useState(false)
   const [testError, setTestError] = useState<string | null>(null)
+  const radioRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   // Device list, kept live: plugging a headset in mid-setup should just appear.
   // `loaded` waits for the first test open below: before permission is
@@ -157,19 +158,44 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
   return (
     <div className="grid gap-3">
       {missingSaved && (
-        <div className="ds-callout-warning p-3 text-xs text-status-warning-ink">
+        <div role="status" className="ds-callout-warning p-3 text-xs text-status-warning-ink">
           You picked &ldquo;{missingSaved}&rdquo;, but it isn&apos;t connected right now.
         </div>
       )}
 
       <div role="radiogroup" aria-label="Microphone" className="grid gap-2">
-        {options.map((m) => {
+        {options.map((m, i) => {
           const on = m.id === selected
+          // Roving tabindex: the group is one Tab stop, arrows move between
+          // the radios (focus moves, Space/Enter picks), instead of making
+          // the user Tab through every microphone just to reach the button.
+          const tabbable = options.findIndex((o) => o.id === selected)
           return (
             <button
               key={m.id || 'windows-default'}
+              ref={(el) => {
+                radioRefs.current[i] = el
+              }}
               role="radio"
               aria-checked={on}
+              tabIndex={i === (tabbable >= 0 ? tabbable : 0) ? 0 : -1}
+              onKeyDown={(e) => {
+                const delta =
+                  e.key === 'ArrowDown' || e.key === 'ArrowRight'
+                    ? 1
+                    : e.key === 'ArrowUp' || e.key === 'ArrowLeft'
+                    ? -1
+                    : 0
+                const count = options.length
+                if (count === 0) return
+                let next: number | null = null
+                if (delta !== 0) next = (i + delta + count) % count
+                else if (e.key === 'Home') next = 0
+                else if (e.key === 'End') next = count - 1
+                if (next === null) return
+                e.preventDefault()
+                radioRefs.current[next]?.focus()
+              }}
               onClick={() => setSelected(m.id)}
               className={`flex items-center gap-3 rounded-ds-md border px-4 py-3 text-left text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 on

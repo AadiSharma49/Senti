@@ -81,11 +81,21 @@ export default function SetupWizard({ initialStep = 'account' }: { initialStep?:
                   Welcome to Sentinel
                 </h1>
               </div>
-              <div className="ds-badge ds-badge-neutral shrink-0 font-mono uppercase tracking-[0.14em]">
+              <div
+                role="status"
+                className="ds-badge ds-badge-neutral shrink-0 font-mono uppercase tracking-[0.14em]"
+              >
                 Step {index + 1} / {order.length}
               </div>
             </div>
-            <div className="h-1.5 overflow-hidden rounded-full border border-line-subtle bg-bg-inset">
+            <div
+              role="progressbar"
+              aria-label="Setup progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(progress)}
+              className="h-1.5 overflow-hidden rounded-full border border-line-subtle bg-bg-inset"
+            >
               <motion.div
                 className="h-full rounded-full bg-accent"
                 initial={false}

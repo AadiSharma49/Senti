@@ -1,20 +1,16 @@
 import { create } from 'zustand'
 import type { ClipboardReference } from '../services/clipboardContext'
+import type { DesktopActionLogEntry } from './actionLogStore'
 
 /**
- * The visible record of clipboard reads — the counterpart to the screen
- * context history, and the same promise: you can always see what Sentinel used
- * about you, and you can clear it.
- *
- * Held in memory only and never persisted, because this holds the user's own
- * copied content: an entry disappears on restart, and Clear empties it now.
- * The action log keeps the counts and outcomes (never the content) on disk.
+ * An in-memory preview of each clipboard read, linked to the action log entry.
+ * This holds part of the user's copied content and request, so it is never
+ * persisted. The action log keeps only counts and outcomes on disk.
  */
 
-export type ClipboardUseOutcome = 'used' | 'empty' | 'image' | 'file' | 'other' | 'unavailable'
+export type ClipboardUseOutcome = 'prepared' | 'empty' | 'image' | 'file' | 'other' | 'unavailable'
 
-export interface ClipboardUseEntry {
-  ts: number
+export interface ClipboardUseEntry extends Pick<DesktopActionLogEntry, 'id' | 'ts' | 'status'> {
   /** What in the request pointed at the clipboard. */
   reference: ClipboardReference
   /** The request itself, so the read can never be anonymous. */
@@ -22,9 +18,9 @@ export interface ClipboardUseEntry {
   outcome: ClipboardUseOutcome
   /** Characters on the clipboard before the cap. */
   chars: number
-  /** Whether text was cut to the cap before being sent. */
+  /** Whether text was cut to the cap while preparing the context. */
   truncated: boolean
-  /** Exactly what was sent, single-lined and capped for reading. */
+  /** A short, single-line preview of the prepared text. */
   preview: string
 }
 

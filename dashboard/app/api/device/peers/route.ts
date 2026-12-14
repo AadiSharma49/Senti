@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
-import { COMMAND_ACTIONS, isId, isValidCommand, oneOf, parseCommandArgs, readJson } from '@/lib/http'
+import { isId, readJson, validateCommand } from '@/lib/http'
 
 /**
  * Device-to-device control: your LAPTOP's Senti seeing and commanding your PC.
@@ -57,13 +57,10 @@ export async function POST(req: Request) {
   if (!read.ok) return read.response
   const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
   const deviceId = isId(body.deviceId) ? body.deviceId : ''
-  const action = oneOf(body.action, COMMAND_ACTIONS)
-  if (!deviceId || !action)
+  const command = validateCommand(body.action, body)
+  if (!deviceId || !command)
     return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
-  // Same argument contract (and required-argument check) as /api/commands.
-  const args = parseCommandArgs(body)
-  if (!isValidCommand(action, args))
-    return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
+  const { action, args } = command
   // Commanding yourself through the cloud would just be a slower local call.
   if (deviceId === auth.device.id)
     return NextResponse.json({ error: 'Target is this device' }, { status: 400, headers: NO_STORE })

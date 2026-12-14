@@ -4,15 +4,7 @@ import { clerkBackendEnabled } from '@/lib/auth'
 import { dbEnabled, prisma } from '@/lib/prisma'
 import { rateLimit } from '@/lib/ratelimit'
 import { isSameOriginRequest } from '@/lib/account'
-import {
-  COMMAND_ACTIONS,
-  NO_STORE,
-  isId,
-  isValidCommand,
-  oneOf,
-  parseCommandArgs,
-  readJson,
-} from '@/lib/http'
+import { NO_STORE, isId, readJson, validateCommand } from '@/lib/http'
 
 /**
  * The phone side of remote control: queue a command for one of YOUR machines.
@@ -61,16 +53,12 @@ export async function POST(req: Request) {
   const body = (read.body && typeof read.body === 'object' ? read.body : {}) as Record<string, unknown>
 
   const deviceId = isId(body.deviceId) ? body.deviceId : ''
-  const action = oneOf(body.action, COMMAND_ACTIONS)
-  if (!deviceId || !action)
+  // Validate raw arguments before checking target ownership. Malformed fields
+  // must not disappear and change what the desktop will do.
+  const command = validateCommand(body.action, body)
+  if (!deviceId || !command)
     return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
-
-  // Validate arguments BEFORE checking ownership, so a malformed command costs
-  // no query. A required-but-invalid argument (power mode, volume direction,
-  // app name) rejects the whole request rather than queueing a no-op.
-  const args = parseCommandArgs(body)
-  if (!isValidCommand(action, args))
-    return NextResponse.json({ error: 'Bad request' }, { status: 400, headers: NO_STORE })
+  const { action, args } = command
 
   // The device must belong to the signed-in user.
   const device = await prisma.device.findFirst({ where: { id: deviceId, userId } })

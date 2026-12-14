@@ -72,7 +72,7 @@ export async function GET(req: Request) {
 
   // Mine are the ones the OTHER side sent.
   const rows = await prisma.remoteSignal.findMany({
-    where: { sessionId, fromViewer: !end.isViewer },
+    where: { sessionId, fromViewer: !end.isViewer, kind: { in: ['offer', 'answer', 'ice'] } },
     orderBy: { createdAt: 'asc' },
     take: 50,
   })

@@ -11,10 +11,13 @@ import { useWakeStore } from './state/wakeStore'
 import { useUiStore } from './state/uiStore'
 import { useGreetingStore } from './state/greetingStore'
 import { useUpdateStore } from './state/updateStore'
+import { useDeviceStore } from './state/deviceStore'
+import { logAttempt } from './services/actionConsent'
+import { stopShareFromControls } from './services/screenShareControls'
 import { startReporting, stopReporting } from './services/statusReporter'
-import { startCommandPolling, stopCommandPolling } from './services/commandPoller'
+import { watchLinkedCommandPolling } from './services/commandPollingLifecycle'
 import { startClipboardSync, stopClipboardSync } from './services/clipboardSync'
-import { startRemoteHost, stopRemoteHost } from './services/remoteHost'
+import { endControlSession, startRemoteHost, stopRemoteHost } from './services/remoteHost'
 import { startProactive, stopProactive, withProactivePermission } from './services/proactive'
 import { startReminderAlerts, stopReminderAlerts } from './services/reminderAlerts'
 import { useReminderStore } from './state/reminderStore'
@@ -51,6 +54,20 @@ function App() {
   useEffect(() => {
     const off = window.senti?.onOpenSettings?.(() => useUiStore.getState().openSettings())
     return () => off?.()
+  }, [])
+
+  // The native tray remains usable while the HUD passes mouse clicks through.
+  useEffect(() => {
+    const offStop = window.senti?.onTrayStopCapture?.(() => {
+      useSettingsStore.getState().setPermissions({ watchScreen: false })
+      void endControlSession()
+      void stopShareFromControls()
+    })
+    const offReminder = window.senti?.onTrayReminderCancelled?.((ok) => {
+      logAttempt('cancel_reminder', 'Reminders', 'local', ok ? 'executed' : 'failed',
+        ok ? 'Cancelled a reminder from the tray.' : 'Could not confirm reminder cancellation from the tray.')
+    })
+    return () => { offStop?.(); offReminder?.() }
   }, [])
 
   // Tap-to-talk hotkey (Ctrl+Shift+Space): open a conversation from anywhere.
@@ -105,36 +122,42 @@ function App() {
     useUiStore.getState().openSettings()
   }, [signedIn, settings.permissions.alwaysListening])
 
-  // Report live status, and watch for commands sent from your phone.
+  // Remote commands are only accepted on a configured and linked desktop.
+  useEffect(() => watchLinkedCommandPolling(), [])
+
+  // Report live status while using the desktop.
   useEffect(() => {
-    if (signedIn) {
-      startReporting()
-      startCommandPolling()
-    } else {
+    if (!signedIn) {
       stopReporting()
-      stopCommandPolling()
+      return
     }
+    startReporting()
+    return stopReporting
   }, [signedIn])
 
-  // Copy here, paste on your other machines — opt-in (off by default).
+  // Remote hosts stop synchronously on unlink, even if React batches UI updates.
   useEffect(() => {
-    if (signedIn && settings.permissions.clipboardSync) startClipboardSync()
-    else stopClipboardSync()
-    return () => stopClipboardSync()
-  }, [signedIn, settings.permissions.clipboardSync])
-
-  // Listen for another of your machines asking to drive this one. The session
-  // still can't do anything until its PIN is verified.
-  useEffect(() => {
-    if (signedIn && settings.permissions.remoteControl) startRemoteHost()
-    else stopRemoteHost()
-  }, [signedIn, settings.permissions.remoteControl])
-
-  // Serve files to your other machines, while you allow file access at all.
-  useEffect(() => {
-    if (signedIn && settings.permissions.files) startFileHost()
-    else stopFileHost()
-  }, [signedIn, settings.permissions.files])
+    const sync = () => {
+      const { linked, changingServer } = useDeviceStore.getState()
+      const { setupCompleted, permissions } = useSettingsStore.getState()
+      const allowed = setupCompleted && linked && !changingServer
+      if (allowed && permissions.clipboardSync) startClipboardSync()
+      else stopClipboardSync()
+      if (allowed && permissions.remoteControl) startRemoteHost()
+      else stopRemoteHost()
+      if (allowed) startFileHost()
+      else stopFileHost()
+    }
+    const offDevice = useDeviceStore.subscribe((state, previous) => {
+      if (state.linked !== previous.linked || state.changingServer !== previous.changingServer) sync()
+    })
+    const offSettings = useSettingsStore.subscribe((state, previous) => {
+      if (state.setupCompleted !== previous.setupCompleted || state.permissions.clipboardSync !== previous.permissions.clipboardSync ||
+          state.permissions.remoteControl !== previous.permissions.remoteControl) sync()
+    })
+    sync()
+    return () => { offDevice(); offSettings(); stopRemoteHost(); stopFileHost(); stopClipboardSync() }
+  }, [])
 
   // Let Sentinel notice what you're up to and speak first now and then.
   useEffect(() => {

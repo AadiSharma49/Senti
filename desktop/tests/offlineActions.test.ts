@@ -197,7 +197,7 @@ describe('answerOfflineAction — the gates are the same ones', () => {
     expect(useActionConfirmStore.getState().pending).toMatchObject({ action: 'power', target: 'shutdown' })
     expect(power).not.toHaveBeenCalled()
 
-    useActionConfirmStore.getState().denyCurrent()
+    useActionConfirmStore.getState().denyCurrent(useActionConfirmStore.getState().pending!.id)
     expect((await answer)?.text).toBe('Cancelled — I did not run that action.')
     expect(power).not.toHaveBeenCalled()
   })

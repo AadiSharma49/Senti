@@ -52,6 +52,14 @@ function matchesWhere(row, where) {
         if (!(row[key] instanceof Date) || row[key].getTime() < cond.gte.getTime()) return false
         continue
       }
+      if ('gt' in cond) {
+        if (!(row[key] instanceof Date) || row[key].getTime() <= cond.gt.getTime()) return false
+        continue
+      }
+      if ('lte' in cond) {
+        if (!(row[key] instanceof Date) || row[key].getTime() > cond.lte.getTime()) return false
+        continue
+      }
       if ('lt' in cond) {
         if (!(row[key] instanceof Date) || row[key].getTime() >= cond.lt.getTime()) return false
         continue
@@ -66,9 +74,11 @@ function createState() {
   const users = []
   const devices = []
   const remoteSessions = []
+  const remoteSignals = []
   const deviceCommands = []
   const sharedClipboards = []
   const screenFrames = []
+  const fileRequests = []
 
   let lockTail = Promise.resolve()
 
@@ -192,6 +202,30 @@ function createState() {
         return { count: before - remoteSessions.length }
       },
     },
+    remoteSignal: {
+      findFirst: async ({ where: { session, ...where } }) => {
+        const row = remoteSignals.find((s) => matchesWhere(s, where) && (!session ||
+          remoteSessions.some((r) => r.id === s.sessionId && matchesWhere(r, session))))
+        return row ? { ...row } : null
+      },
+      findMany: async ({ where, take }) => remoteSignals.filter((s) => matchesWhere(s, where)).slice(0, take),
+      upsert: async ({ where, update, create }) => {
+        const row = remoteSignals.find((s) => matchesWhere(s, where))
+        if (row) Object.assign(row, update)
+        else remoteSignals.push({ ...create })
+        return row ?? create
+      },
+      deleteMany: async ({ where: { session, ...where } }) => {
+        let count = 0
+        for (let i = remoteSignals.length - 1; i >= 0; i--) {
+          const s = remoteSignals[i]
+          if (!matchesWhere(s, where) || (session && !remoteSessions.some((r) => r.id === s.sessionId && matchesWhere(r, session)))) continue
+          remoteSignals.splice(i, 1)
+          count++
+        }
+        return { count }
+      },
+    },
     deviceCommand: {
       create: async ({ data }) => {
         const row = {
@@ -249,6 +283,41 @@ function createState() {
         return { count }
       },
     },
+    fileRequest: {
+      create: async ({ data }) => {
+        const row = { id: `file_${randomUUID().slice(0, 12)}`, state: 'pending', payload: null, error: null, ...data }
+        fileRequests.push(row)
+        return { ...row }
+      },
+      findFirst: async ({ where }) => {
+        const row = fileRequests.find((r) => matchesWhere(r, where))
+        return row ? { ...row } : null
+      },
+      findMany: async ({ where, take = fileRequests.length }) => fileRequests
+        .filter((r) => matchesWhere(r, where))
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .slice(0, take)
+        .map((r) => {
+          const { id, kind, root, relPath, createdAt, expiresAt } = r
+          return { id, kind, root, relPath, createdAt, expiresAt }
+        }),
+      updateMany: async ({ where, data }) => {
+        const rows = fileRequests.filter((r) => matchesWhere(r, where))
+        rows.forEach((r) => Object.assign(r, data))
+        return { count: rows.length }
+      },
+      deleteMany: async ({ where }) => {
+        const before = fileRequests.length
+        for (let i = fileRequests.length - 1; i >= 0; i--) {
+          if (matchesWhere(fileRequests[i], where)) fileRequests.splice(i, 1)
+        }
+        return { count: before - fileRequests.length }
+      },
+    },
+    $queryRaw: async (sql) => {
+      if (!/clock_timestamp\(\)/i.test(sql.join(''))) throw new Error(`Unexpected query: ${sql.join('')}`)
+      return [{ now: new Date() }]
+    },
     $transaction: async (fnOrOps) => {
       if (Array.isArray(fnOrOps)) {
         return Promise.all(fnOrOps)
@@ -277,7 +346,7 @@ function createState() {
   }
 
   return {
-    tables: { users, devices, remoteSessions, deviceCommands, sharedClipboards, screenFrames },
+    tables: { users, devices, remoteSessions, remoteSignals, deviceCommands, sharedClipboards, screenFrames, fileRequests },
     prisma: db,
     /** Stands in for Electron main's `apiRequest`; a test points it at a real route handler. */
     deviceApi: null,
@@ -302,9 +371,11 @@ export function resetTestData() {
   testEnv.tables.users.length = 0
   testEnv.tables.devices.length = 0
   testEnv.tables.remoteSessions.length = 0
+  testEnv.tables.remoteSignals.length = 0
   testEnv.tables.deviceCommands.length = 0
   testEnv.tables.sharedClipboards.length = 0
   testEnv.tables.screenFrames.length = 0
+  testEnv.tables.fileRequests.length = 0
   testEnv.deviceApi = null
   testEnv.clerk.userId = null
   testEnv.clerk.sessionId = null

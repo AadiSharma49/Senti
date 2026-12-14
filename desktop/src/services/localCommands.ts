@@ -225,7 +225,7 @@ async function volumeReply(): Promise<Reply | null> {
   }
 }
 
-async function appReply(command: Extract<LocalCommand, { kind: 'open_app' | 'close_app' }>): Promise<Reply | null> {
+async function appReply(command: Extract<LocalCommand, { kind: 'open_app' | 'close_app' }>, signal?: AbortSignal): Promise<Reply | null> {
   const target = command.app.trim()
   if (!target) return null
   // No bridge at all (old main process, tests, a different platform): fall
@@ -233,7 +233,7 @@ async function appReply(command: Extract<LocalCommand, { kind: 'open_app' | 'clo
   const bridge = command.kind === 'open_app' ? window.senti?.openApp : window.senti?.closeApp
   if (typeof bridge !== 'function') return null
   try {
-    const result = await runLocalAppAction({ name: command.kind, args: { name: target } }, 'voice')
+    const result = await runLocalAppAction({ name: command.kind, args: { name: target } }, 'voice', signal)
     if (!result || result.unknown) return null // not an app this machine knows → normal flow
     return localReply(result.text)
   } catch {
@@ -248,7 +248,8 @@ async function appReply(command: Extract<LocalCommand, { kind: 'open_app' | 'clo
  * bridge, unreadable value, unrecognised app, permission denial handled by the
  * real action layer — anything that isn't a clean local answer.
  */
-export async function answerLocalCommand(raw: string): Promise<Reply | null> {
+export async function answerLocalCommand(raw: string, signal?: AbortSignal): Promise<Reply | null> {
+  if (signal?.aborted) return null
   const command = matchLocalCommand(raw)
   if (!command) return null
 
@@ -284,7 +285,7 @@ export async function answerLocalCommand(raw: string): Promise<Reply | null> {
       // saving one is missing altogether (a browser preview, an old build).
       if (typeof window.senti?.screenshotSave !== 'function') return null
       try {
-        const outcome = await runAction({ name: 'take_screenshot', args: {} }, 'voice')
+        const outcome = await runAction({ name: 'take_screenshot', args: {} }, 'voice', signal)
         return outcome ? localReply(outcome) : null
       } catch {
         return null
@@ -293,11 +294,11 @@ export async function answerLocalCommand(raw: string): Promise<Reply | null> {
       // Stored and timed by the main process, so it outlives this window. A
       // time that was not understood is answered here too — "I didn't catch
       // when" — and nothing is scheduled.
-      const text = await answerReminderCommand(command.command)
-      return text === null ? null : localReply(text)
+      const text = await answerReminderCommand(command.command, undefined, signal)
+      return text === null ? null : { ...localReply(text), private: true }
     }
     case 'open_app':
     case 'close_app':
-      return appReply(command)
+      return appReply(command, signal)
   }
 }

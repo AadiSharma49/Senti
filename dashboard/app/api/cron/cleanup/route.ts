@@ -3,6 +3,7 @@ import { dbEnabled, prisma } from '@/lib/prisma'
 import { tokensMatch } from '@/lib/crypto'
 import { clientIp, rateLimit } from '@/lib/ratelimit'
 import { NO_STORE } from '@/lib/http'
+import { REMOTE_SCREEN_SIGNAL_KIND } from '@/lib/screenFrames'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -15,6 +16,8 @@ export const dynamic = 'force-dynamic'
  *    RemoteSignal/RemoteInput rows automatically — see schema.prisma).
  *  - ScreenFrame rows nobody has refreshed in over an hour (a frame that old
  *    is a stale screenshot, not a live stream).
+ *  - Expired file requests and uncollected results (the file endpoint already
+ *    refuses to serve these, even before cleanup runs).
  *
  * Call via Vercel Cron (see vercel.json). Requests must carry
  * `Authorization: Bearer <CRON_SECRET>`, which Vercel sends automatically once
@@ -67,11 +70,20 @@ export async function GET(req: Request) {
     where: { updatedAt: { lt: new Date(now - STALE_FRAME_MS) } },
   })
 
+  const staleRemoteFrames = await prisma.remoteSignal.deleteMany({
+    where: { kind: REMOTE_SCREEN_SIGNAL_KIND, createdAt: { lt: new Date(now - STALE_FRAME_MS) } },
+  })
+
+  const expiredFileRequests = await prisma.fileRequest.deleteMany({
+    where: { expiresAt: { lte: new Date(now) } },
+  })
+
   return NextResponse.json(
     {
       ok: true,
       deletedSessions: deadSessions.count,
-      deletedFrames: staleFrames.count,
+      deletedFrames: staleFrames.count + staleRemoteFrames.count,
+      deletedFileRequests: expiredFileRequests.count,
     },
     { headers: NO_STORE }
   )

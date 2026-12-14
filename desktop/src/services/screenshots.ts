@@ -1,4 +1,5 @@
 import { SCREENSHOTS_FOLDER_NAME } from '../../../shared/screenshots'
+import { logAttempt } from './actionConsent'
 
 /**
  * Saved screenshots — what you're told when one lands on disk, and how to get
@@ -50,9 +51,13 @@ export function screenshotSavedReply(): string {
 
 /** Open the screenshots folder in Explorer (created first if it isn't there yet). */
 export async function openScreenshotsFolder(): Promise<boolean> {
+  let opened = false
   try {
-    return (await window.senti?.openScreenshotsFolder?.()) === true
+    opened = (await window.senti?.openScreenshotsFolder?.()) === true
   } catch {
-    return false
+    // An unavailable bridge is recorded the same as an Explorer failure.
   }
+  logAttempt('open_folder', SCREENSHOTS_FOLDER_LABEL, 'local', opened ? 'executed' : 'failed',
+    opened ? 'Opened the screenshots folder.' : 'Could not open the screenshots folder.')
+  return opened
 }

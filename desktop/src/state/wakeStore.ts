@@ -5,7 +5,7 @@ import { listeningStatus, resolveMic } from '../services/micChoice'
 import { UtteranceRecorder } from '../services/utteranceRecorder'
 import { loadSpeechRecognition, transcribeRaw } from '../services/speechRecognition'
 import { askSenti, type ChatTurn } from '../services/assistantService'
-import { getSystemSnapshot, describeSystem } from '../services/systemInfo'
+import { systemContextForRequest } from '../services/systemInfo'
 import { say, deviceLang } from '../services/greetingService'
 import { runAction } from '../services/actions'
 import { answerLocalCommand } from '../services/localCommands'
@@ -16,6 +16,7 @@ import { parseWake, parseDismiss } from '../services/wakeParse'
 import { micCaptureAllowed } from '../services/permissionCatalog'
 import { reportActivity } from '../services/statusReporter'
 import { useSettingsStore } from './settingsStore'
+import { useConversationLogStore } from './conversationLogStore'
 import { useUiStore } from './uiStore'
 import { useScreenContextStore } from './screenContextStore'
 import { startScreenContext, stopScreenContext } from '../services/screenContext'
@@ -70,7 +71,19 @@ const HISTORY_TURNS = 12
 let recorder: UtteranceRecorder | null = null
 let unsubscribeLevel: (() => void) | null = null
 let lastLevelAt = 0
-let busy = false
+interface ActiveUtterance {
+  controller: AbortController
+  reporting: boolean
+}
+let activeUtterance: ActiveUtterance | null = null
+
+function cancelUtterance(): void {
+  const active = activeUtterance
+  if (!active) return
+  activeUtterance = null
+  active.controller.abort()
+  if (active.reporting) reportActivity('Idle', false)
+}
 
 /**
  * Microphone hot-plug. Without this, unplugging the mic Sentinel was using left
@@ -232,6 +245,7 @@ function beginConversation(signal?: AbortSignal, allowed?: () => boolean): void 
   inConversation = true
   if (first) {
     history = []
+    useConversationLogStore.getState().beginConversation()
     playWakeChime()
   }
   useWakeStore.setState({ talking: true, state: 'heard', detail: 'Listening…' })
@@ -242,6 +256,11 @@ function beginConversation(signal?: AbortSignal, allowed?: () => boolean): void 
 }
 
 function endConversation(spokenOff: boolean): void {
+  // An unanswered automatic invitation can retract while Whisper is running.
+  // Its transcript cannot answer that invitation, but an explicit wake can
+  // still take the normal dormant path. An adopted/manual turn cannot survive
+  // the end of its conversation, even if another conversation opens next.
+  if (!invitation || spokenOff) cancelUtterance()
   releaseInvitation()
   inConversation = false
   history = []
@@ -306,7 +325,7 @@ function onDeviceChange(): void {
       const back = resolveMic(AudioCapture.savedMic(), await AudioCapture.inventory())
       if (back.kind !== 'chosen' && back.kind !== 'relabeled') return
       // Don't yank the mic out from under someone mid-sentence.
-      if (inConversation || busy) micSwitchPending = true
+      if (inConversation || activeUtterance) micSwitchPending = true
       else await reopenMic()
     })()
   }, 800)
@@ -325,8 +344,11 @@ function installMicWatch(): void {
 
 /** Hide Senti completely — window disappears, mic stays open, listening continues. */
 function dismissSenti(): void {
-  useWakeStore.setState({ hidden: true, state: 'listening', detail: '' })
-  setHud(false)
+  cancelUtterance()
+  if (inConversation) endConversation(false)
+  else setHud(false)
+  const state = useWakeStore.getState().state === 'off' ? 'off' : 'listening'
+  useWakeStore.setState({ hidden: true, state, detail: '' })
   void window.senti?.hideWindow?.()
   void say({ text: 'Okay.', audio: null }, deviceLang())
   // Stop watching the screen while hidden — the user dismissed Sentinel, which
@@ -335,12 +357,13 @@ function dismissSenti(): void {
 }
 
 /** Bring Sentinel back — shows the window and opens a conversation. */
-function restoreSenti(): void {
+function restoreSenti(signal?: AbortSignal): void {
   useWakeStore.setState({ hidden: false, state: 'heard', detail: 'Listening…' })
+  if (signal?.aborted) return
   setHud(true)
   void window.senti?.restoreWindow?.()
   const { watchScreen, seeScreen } = useSettingsStore.getState().permissions
-  if (watchScreen && seeScreen) startScreenContext()
+  if (!signal?.aborted && watchScreen && seeScreen) startScreenContext()
 }
 
 export const useWakeStore = create<WakeStore>((set, get) => ({
@@ -446,6 +469,7 @@ export const useWakeStore = create<WakeStore>((set, get) => ({
   },
 
   stop: () => {
+    cancelUtterance()
     releaseInvitation()
     stopScreenContext()
     micLost = false
@@ -491,26 +515,26 @@ export const useWakeStore = create<WakeStore>((set, get) => ({
 }))
 
 async function onUtterance(utterance: Utterance): Promise<void> {
-  if (busy) return
-  const store = useWakeStore.getState()
-  if (store.state === 'off') return
+  if (activeUtterance || useWakeStore.getState().state === 'off' || utterance.duration < 0.4) return
 
-  if (utterance.duration < 0.4) return
-
-  busy = true
+  const active: ActiveUtterance = { controller: new AbortController(), reporting: false }
+  activeUtterance = active
+  const { signal } = active.controller
   const invitationAtCapture = invitation
   /** Set once the words are understood and being acted on — after that, a failure is owed an answer. */
   let answering = false
   try {
     const heard = (await transcribeRaw(utterance)).trim()
-    if (!heard || useWakeStore.getState().state === 'off') return
+    if (!heard || signal.aborted) return
     useWakeStore.setState({ lastHeard: heard })
+    if (signal.aborted) return
 
     // Quiet hours may have started while Whisper was working, before the timer
     // delivers an abort. Close only that invitation; an explicit wake still
     // gets the normal dormant wake-word path below.
     const pending = invitation
     if (pending && (pending.signal.aborted || pending.allowed?.() === false)) pending.cancel()
+    if (signal.aborted) return
 
     if (inConversation) {
       // An in-flight transcript belongs to its original invitation, even if a
@@ -525,7 +549,7 @@ async function onUtterance(utterance: Utterance): Promise<void> {
       releaseInvitation(true) // the user owns this conversation from the first accepted turn
       keepConversationAlive()
       answering = true
-      await handleTurn(heard)
+      await handleTurn(heard, active)
       return
     }
 
@@ -533,11 +557,12 @@ async function onUtterance(utterance: Utterance): Promise<void> {
     if (storeNow.hidden) {
       const { woke, command } = parseWake(heard)
       if (!woke) return
-      restoreSenti()
+      restoreSenti(signal)
+      if (signal.aborted) return
       beginConversation()
       answering = !!command
-      if (command) await handleTurn(command)
-      else await ackEngaged()
+      if (command) await handleTurn(command, active)
+      else await ackEngaged(signal)
       return
     }
 
@@ -552,35 +577,43 @@ async function onUtterance(utterance: Utterance): Promise<void> {
 
     beginConversation()
     answering = !!command
-    if (command) await handleTurn(command)
-    else await ackEngaged()
+    if (command) await handleTurn(command, active)
+    else await ackEngaged(signal)
   } catch {
+    if (signal.aborted) return
     // An IPC failure is not a successful action. Don't leave the conversation
     // stuck working, holding the machine awake indefinitely — and, once a
     // request was understood, don't leave the person guessing whether it went
     // through: say that it didn't.
+    active.reporting = false
     reportActivity('Voice request interrupted', false)
     if (inConversation && answering) {
       const sorry = 'Something went wrong on my side. Try that again.'
       useWakeStore.setState({ state: 'speaking', detail: sorry })
-      try { await say({ text: sorry, audio: null }, deviceLang()) } catch { /* the HUD already says it */ }
-      if (inConversation) useWakeStore.setState({ state: 'listening', detail: 'Listening…' })
+      try {
+        if (!signal.aborted) await say({ text: sorry, audio: null }, deviceLang())
+      } catch { /* the HUD already says it */ }
+      if (!signal.aborted && inConversation) useWakeStore.setState({ state: 'listening', detail: 'Listening…' })
     } else if (inConversation) {
       useWakeStore.setState({ state: 'listening', detail: 'Request interrupted.' })
     }
   } finally {
-    busy = false
-    if (inConversation) keepConversationAlive()
+    if (activeUtterance === active) {
+      activeUtterance = null
+      if (inConversation) keepConversationAlive()
+    }
   }
 }
 
 /** A fast, local "I'm here" when you open with just the name — no round-trip. */
-async function ackEngaged(): Promise<void> {
+async function ackEngaged(signal: AbortSignal): Promise<void> {
+  if (signal.aborted || !inConversation) return
   const acks = ['Yeah?', "I'm listening.", 'Go ahead.', "What's up?"]
   const text = acks[Math.floor(Math.random() * acks.length)]
   useWakeStore.setState({ state: 'speaking', detail: text })
+  if (signal.aborted) return
   await say({ text, audio: null }, deviceLang())
-  if (inConversation) useWakeStore.setState({ state: 'listening', detail: 'Listening…' })
+  if (!signal.aborted && inConversation) useWakeStore.setState({ state: 'listening', detail: 'Listening…' })
 }
 
 /**
@@ -590,61 +623,76 @@ async function ackEngaged(): Promise<void> {
  * from the user's side: same history, same HUD, same spoken playback.
  */
 async function deliverReply(
+  active: ActiveUtterance,
   userText: string,
   spoken: string,
   audio: string | null,
-  privateResult: boolean,
-  /** False for "I'm offline right now": said, but not part of what the model is later shown. */
-  keep = true
+  { editorResult = false, keep = true, localOnly = editorResult }: {
+    editorResult?: boolean
+    /** Failure notices and privacy-sensitive turns do not become chat history. */
+    keep?: boolean
+    localOnly?: boolean
+  } = {}
 ): Promise<void> {
+  const { signal } = active.controller
+  if (signal.aborted || !inConversation) return
   const lang = deviceLang()
 
-  if (!inConversation) {
-    reportActivity('Idle', false)
-    return
-  }
-  if (privateResult && useSettingsStore.getState().permissions.codeBridge) {
+  if (editorResult && useSettingsStore.getState().permissions.codeBridge) {
     useWakeStore.setState({ editorResult: spoken })
+    if (signal.aborted) return
   }
-  if (keep && !privateResult && userText.length <= 4000 && spoken.length <= 4000) {
+  if (keep && !editorResult && !localOnly && userText.length <= 4000 && spoken.length <= 4000) {
     history.push({ role: 'user', content: userText }, { role: 'assistant', content: spoken })
     history = history.slice(-HISTORY_TURNS)
+    // The same line decides what the model remembers and what the local,
+    // searchable history keeps: private turns go to neither.
+    void useConversationLogStore.getState().record(userText, spoken)
   }
-  reportActivity(privateResult ? 'Local VS Code request finished' : spoken.slice(0, 120), false)
+  // The dashboard heartbeat must not contain a transcript or private results.
+  active.reporting = false
+  reportActivity(editorResult ? 'Local VS Code request finished' : 'Voice request finished', false)
+  if (signal.aborted) return
 
-  // Don't let the wake recorder hear the editor reply through the speakers and
-  // transcribe it as the user's next turn. stop() also discards its pre-roll.
-  const paused = privateResult ? recorder : null
+  // Prevent a private reply from being transcribed back into the conversation.
+  // stop() also discards the recorder's pre-roll.
+  const paused = localOnly ? recorder : null
   paused?.stop()
   useWakeStore.setState({ state: 'speaking', detail: spoken })
   try {
+    if (signal.aborted) return
     await Promise.all([
-      say({ text: spoken, audio, localOnly: privateResult }, lang),
+      say({ text: spoken, audio: localOnly ? null : audio, localOnly }, lang),
       // Keep the HUD readable even on a machine with no speech service.
-      privateResult ? new Promise(r => setTimeout(r, 2200)) : undefined,
+      editorResult ? new Promise(r => setTimeout(r, 2200)) : undefined,
     ])
   } finally {
     if (paused && recorder === paused) paused.start(audioCapture)
   }
 
-  if (inConversation) useWakeStore.setState({ state: 'listening', detail: 'Listening…' })
+  if (!signal.aborted && inConversation) useWakeStore.setState({ state: 'listening', detail: 'Listening…' })
 }
 
 /** One turn of the conversation: you said something, Senti answers (or acts). */
-async function handleTurn(text: string): Promise<void> {
+async function handleTurn(text: string, active: ActiveUtterance): Promise<void> {
+  const { signal } = active.controller
+  if (signal.aborted || !inConversation) return
   // Editor approval and configured tests may legitimately take longer than
   // the idle timeout. That timer is for silence BETWEEN turns, not active work.
   if (idleTimer !== null) clearTimeout(idleTimer)
   idleTimer = null
   setHud(true)
+  if (signal.aborted) return
   useWakeStore.setState({ state: 'working', detail: text })
+  if (signal.aborted) return
   // Fast path first: time, date, battery, volume and open/close app are
   // answered from this machine with no round-trip — no snapshot, no memory
   // recall, no network. Anything the matcher doesn't claim (or the OS doesn't
   // recognise) falls through to the model untouched.
-  const local = await answerLocalCommand(text)
+  const local = await answerLocalCommand(text, signal)
+  if (signal.aborted) return
   if (local) {
-    await deliverReply(text, local.text, local.audio, false)
+    await deliverReply(active, text, local.text, local.audio, { localOnly: local.private })
     return
   }
 
@@ -652,10 +700,11 @@ async function handleTurn(text: string): Promise<void> {
   // the background, and only when this request itself points at the clipboard.
   // When it points at it but cannot be used (an image, a file, an empty
   // clipboard), that is answered from here and never reaches the model.
-  const clipboard = await clipboardForRequest(text)
+  const clipboard = await clipboardForRequest(text, signal)
+  if (signal.aborted) return
   const clipboardLine = clipboardReply(clipboard)
   if (clipboardLine !== null) {
-    await deliverReply(text, clipboardLine, null, false)
+    await deliverReply(active, text, clipboardLine, null, { keep: false })
     return
   }
 
@@ -664,21 +713,33 @@ async function handleTurn(text: string): Promise<void> {
   // from the words alone is carried out, and anything else is answered at once
   // with a plain "I'm offline" — never a wait on a connection that isn't there.
   if (!fullyOnline()) {
-    const acted = await answerOfflineAction(text)
+    const acted = await answerOfflineAction(text, signal)
+    if (signal.aborted) return
     if (acted) {
-      await deliverReply(text, acted.text, null, false)
+      await deliverReply(active, text, acted.text, null, { localOnly: acted.private })
       return
     }
-    if (connectivityMode() === 'offline' && (await stillOffline())) {
-      await deliverReply(text, unavailableLine(), null, false, false)
-      return
+    if (connectivityMode() === 'offline') {
+      const offline = await stillOffline()
+      if (signal.aborted) return
+      if (offline) {
+        await deliverReply(active, text, unavailableLine(), null, { keep: false })
+        return
+      }
     }
   }
 
+  active.reporting = true
   reportActivity('Responding to a voice request', true)
+  if (signal.aborted) return
 
   const lang = deviceLang()
-  const snap = await getSystemSnapshot()
+  const diagnostics = await systemContextForRequest(text, signal)
+  if (signal.aborted) return
+  if (diagnostics.denied) {
+    await deliverReply(active, text, diagnostics.denied, null, { keep: false })
+    return
+  }
   const userTurn: ChatTurn = { role: 'user', content: text }
 
   // Attach recent screen context only when opt-in background watching is active.
@@ -693,35 +754,39 @@ async function handleTurn(text: string): Promise<void> {
   const reply = await askSenti(
     [...history, userTurn].slice(-HISTORY_TURNS),
     lang,
-    snap ? describeSystem(snap) : null,
+    diagnostics.system ?? null,
     ctxForLlm,
     true,
     undefined,
-    clipboardContext(clipboard)
+    clipboardContext(clipboard),
+    signal
   )
-  if (!inConversation) {
-    reportActivity('Idle', false)
-    return
-  }
+  if (signal.aborted) return
   if (reply.failure) {
     // Found out the hard way that the model is unavailable. The same local
     // allowlist applies; failing that, say so — and keep the apology out of
     // the history the model sees once it is back.
-    const acted = await answerOfflineAction(text)
-    await deliverReply(text, acted?.text ?? reply.text, null, false, !!acted)
+    const acted = await answerOfflineAction(text, signal)
+    await deliverReply(active, text, acted?.text ?? reply.text, null, { keep: !!acted, localOnly: acted?.private })
     return
   }
   let spoken = reply.text
   let audio = reply.audio
-  const privateResult = !!reply.action && isEditorAction(reply.action.name)
+  const actionName = reply.action?.name
+  // These results may contain personal data. A screen/clipboard context is for
+  // the current answer, not a permanent attachment to later chats.
+  const privateResult = actionName === 'look_at_screen' || actionName === 'set_reminder' || actionName === 'remember'
+  const editorResult = !!actionName && isEditorAction(actionName)
+  const localOnly = editorResult || privateResult || !!(reply.localOnly || reply.private)
   if (reply.action) {
     useWakeStore.setState({ detail: 'Working…' })
-    const outcome = await runAction(reply.action, 'voice')
+    if (signal.aborted) return
+    const outcome = await runAction(reply.action, 'voice', signal)
     if (outcome !== null) {
       spoken = outcome
       audio = null // the model's recording describes a prediction, not this outcome
     }
   }
 
-  await deliverReply(text, spoken, audio, privateResult)
+  await deliverReply(active, text, spoken, audio, { editorResult, localOnly })
 }

@@ -977,14 +977,14 @@ describe('6. Screen frame size cap (real /api/device/screen handler + real deskt
 
     // What a dense 16:9 code editor really encodes to at the PC's default 1280px / q0.5.
     const realistic = frameOf(343_000)
-    const ok = await post(token, JSON.stringify({ data: realistic, sharing: true }))
+    const ok = await post(token, JSON.stringify({ data: realistic, scope: 'manual' }))
     assert.equal(ok.status, 200)
-    assert.equal(stored().data, realistic)
+    assert.equal(stored().data, `manual:${realistic}`)
 
     const atLimit = frameOf(MAX_FRAME_CHARS)
-    const edge = await post(token, JSON.stringify({ data: atLimit, sharing: true }))
+    const edge = await post(token, JSON.stringify({ data: atLimit, scope: 'manual' }))
     assert.equal(edge.status, 200, 'a frame of exactly the limit is accepted')
-    assert.equal(stored().data.length, MAX_FRAME_CHARS)
+    assert.equal(stored().data, `manual:${atLimit}`)
 
     const over = await post(token, JSON.stringify({ data: frameOf(MAX_FRAME_CHARS + 1), sharing: true }))
     assert.equal(over.status, 413)
@@ -997,7 +997,7 @@ describe('6. Screen frame size cap (real /api/device/screen handler + real deskt
 
     // The rejected frame replaced nothing: viewers still get the last good one.
     assert.equal(testEnv.tables.screenFrames.length, 1)
-    assert.equal(stored().data, atLimit)
+    assert.equal(stored().data, `manual:${atLimit}`)
 
     // Size is not the only gate: a small non-image is still a plain 400.
     const svg = await post(token, JSON.stringify({ data: 'data:image/svg+xml;base64,PHN2Zz4=', sharing: true }))
@@ -1097,7 +1097,6 @@ describe('6. Screen frame size cap (real /api/device/screen handler + real deskt
     const issues = []
     const unsubscribe = screenShare.onScreenUploadIssue((issue) => issues.push(issue))
     try {
-      screenShare.setFastFrames(true) // 200ms cadence keeps the test short
       assert.equal(await screenShare.startScreenShare(), true)
 
       const deadline = Date.now() + 5000
@@ -1109,7 +1108,7 @@ describe('6. Screen frame size cap (real /api/device/screen handler + real deskt
         `every upload should be the first encode that fits, got ${sent}`
       )
       const row = testEnv.tables.screenFrames.find((f) => f.deviceId === device.id)
-      assert.equal(row.data.length, PORTRAIT['960@0.35'], 'the real route stored the shrunken frame')
+      assert.equal(row.data.length, PORTRAIT['960@0.35'] + 'manual:'.length, 'the real route stored the shrunken frame')
       assert.equal(row.sharing, true)
       assert.equal(issues.at(-1)?.kind, 'reduced')
       assert.match(issues.at(-1).message, /reduced quality/)

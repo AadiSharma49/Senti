@@ -5,6 +5,7 @@ import type { DueReminder, Reminder, ReminderAddResult, ReminderRequest } from '
 import type { ClipboardSnapshot } from '../../shared/clipboardTypes'
 import type { FocusState } from '../../shared/focusTypes'
 import type { NetOutcome } from '../../shared/connectivityTypes'
+import type { ConversationTurn } from '../../shared/conversationTypes'
 
 export interface ApiRequest {
   baseUrl?: string
@@ -59,6 +60,10 @@ interface SentinelAPI {
   hudHide: () => Promise<boolean>
   /** Temporarily accept pointer/keyboard events on the HUD for an interactive confirmation prompt. */
   setHudInteractive: (interactive: boolean) => Promise<boolean>
+  /** Suspend Sentinel's own injector for one desktop confirmation, then verify/release that lease. */
+  beginActionConfirmationInput: (id: string) => Promise<boolean>
+  isActionConfirmationInputHeld: (id: string) => boolean
+  endActionConfirmationInput: (id: string) => Promise<void>
   /** Fully hide the Sentinel window — it keeps listening in the background. */
   hideWindow: () => Promise<boolean>
   /** Restore the Sentinel window to HUD mode after it was hidden. */
@@ -106,7 +111,8 @@ interface SentinelAPI {
   ) => Promise<{ ok: boolean; label?: string; error?: string }>
   closeApp: (name: string) => Promise<{ ok: boolean; label?: string; error?: string }>
   /** Close whatever window is in the foreground right now. */
-  closeCurrentApp: () => Promise<{ ok: boolean; label: string; error?: string }>
+  prepareCloseCurrentApp: () => Promise<{ token: string; label: string } | null>
+  closeCurrentApp: (token: string) => Promise<{ ok: boolean; label: string; error?: 'stale' | 'denied' | 'failed' }>
   /** Minimise every window — back to the desktop. */
   showDesktop: () => Promise<boolean>
   cleanTemp: () => Promise<{ freedMB: number; files: number }>
@@ -169,6 +175,15 @@ interface SentinelAPI {
   memoryUpdate: (id: string, text: string) => Promise<SentinelMemory[]>
   memoryClear: () => Promise<SentinelMemory[]>
 
+  /**
+   * The searchable conversation log, stored by main in `conversations.json`.
+   * A history only: it is never read back into a conversation or uploaded.
+   */
+  conversationList: () => Promise<ConversationTurn[]>
+  /** Store turns that are not already stored; resolves to the whole log. */
+  conversationAppend: (turns: ConversationTurn[]) => Promise<ConversationTurn[]>
+  conversationClear: () => Promise<ConversationTurn[]>
+
   /** The local, aggregated activity journal Sentinel learns your habits from. */
   activityRecord: (process: string, title: string, minutes: number) => Promise<ActivityBucket[]>
   activityList: () => Promise<ActivityBucket[]>
@@ -190,6 +205,8 @@ interface SentinelAPI {
   /** Collect the ones that have fired since the last call; each is handed over once. */
   reminderTakeDue: () => Promise<DueReminder[]>
   onRemindersChanged: (cb: (pending: Reminder[]) => void) => () => void
+  onTrayStopCapture: (cb: () => void) => () => void
+  onTrayReminderCancelled: (cb: (ok: boolean) => void) => () => void
   onReminderDue: (cb: () => void) => () => void
 }
 

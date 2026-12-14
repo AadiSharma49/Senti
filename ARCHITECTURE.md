@@ -122,9 +122,54 @@ same-origin code (`'self' 'wasm-unsafe-eval'` for local Whisper WebAssembly,
 blocking inline scripts, `blob:`/`data:` scripts, and JS `eval`/`new Function`),
 and `connect-src` allows only `'self'` and the configured Sentinel API origin.
 
-**Seeing.** Screen access is split into two explicit switches:
+### Desktop consent and audit
+
+Delegated voice, model, offline, and remote requests use the action allowlist
+and `desktop/src/services/actionConsent.ts`. A disabled permission blocks the
+request. A `null` permission key means no separate switch; the **Ask before
+running desktop actions** setting still applies. A prompt approves only its
+own request ID. Revoking its permission invalidates that request even if the
+switch is turned back on. Remote commands have a narrower allowlist, and
+starting a manual share remotely requires approval on the target PC regardless
+of the optional confirmation setting. Main drains Sentinel’s remote input
+injector before enabling **Allow**. During remote control the Control Center
+cannot grant a permission, switch confirmations off, or start a manual share.
+A deliberate local **Stop** does not ask for another confirmation. The tray’s
+**Stop screen capture and remote control** is available even when the HUD is
+click-through.
+
+`useActionLogStore` retains the latest 25 desktop attempts on the local app
+origin. A voice-turn stop or a remote unlink invalidates pending dispatch;
+receipts retry acknowledgements without rerunning a command in the same
+renderer and pairing. Receipts do not survive a process restart. Entries carry
+an ID, timestamp, action, source (`voice`, `remote`, or
+`local`), status (`executed`, `rejected`, or `failed`), outcome, and a reason
+where applicable. It is a recent activity view, not a complete native or
+background event ledger. Clipboard previews share the ID, timestamp, and
+status of the corresponding read audit but hold the request and short preview
+only in memory. They indicate preparation, not delivery. The durable audit
+does not persist clipboard text, reminder text, memory facts, or vision
+payloads. Proactive activity and screen summaries retain their separate
+purposes and retention rules. The Control Center's **Privacy log** is a merged,
+chronological view of those existing records and keeps nothing of its own;
+there is no macro execution log.
+
+**Remote files** have an independent, default-off `remoteFiles` permission.
+Opening files locally (`files`) does not authorize sending a listing or file to
+another device. The target honors per-action confirmation, discards in-flight
+results after revocation, and resolves paths inside supported canonical roots
+without following links to collect entry metadata. Work queued before the
+current grant is ineligible. A request and its result expire after 45 seconds;
+only the requester device can retrieve the result, once. An already dispatched
+upload cannot be recalled. The Prisma migration drops legacy requests that
+cannot be associated with a requester. Update the dashboard and desktop apps
+together; legacy file hosts fail closed.
+
+**Seeing.** One-shot and background screen access are separate from live sharing:
 - `seeScreen` (**on by default**): powers one-shot `take_screenshot` and
-  `look_at_screen` ONLY when you ask. Nothing runs on a timer.
+  `look_at_screen` only on request. Screenshots are saved locally; vision
+  sends one frame to the server for analysis. Revocation during a pending
+  vision capture prevents upload.
 - `watchScreen` (**off by default**): opt-in 3-second background screen context
   (`screenContext.ts`). When enabled alongside `seeScreen`, it samples downscaled
   stills only when the frame changes, backs off exponentially (`6s` up to `60s`)
@@ -138,6 +183,47 @@ and `connect-src` allows only `'self'` and the configured Sentinel API origin.
 activity journal (`activity.json` — app, day, rough time-of-day, minutes) lets
 Sentinel reflect every few hours without recording timestamped window titles.
 
+### Search, conversation history, and the privacy log
+
+**Control Center → Search this PC** (`UnifiedSearch.tsx`) is one box over three
+local sources, grouped by type: **Conversations**, **Memories**, and **Privacy
+log** entries. Choosing a match publishes a jump (`searchNavStore`); the
+section that owns the item scrolls it into view, highlights it, and gives it
+focus. `Ctrl+K` (or `Ctrl+F`) focuses the box anywhere in the Control Center.
+
+**Conversation history** (`conversations.json`, owned by main through
+`electron/conversationLog.ts`) is the one new store. Before it, a conversation
+existed only in memory for the model's 12-turn context and was lost when it
+ended. It is on by default and holds at most 300 turns. It is a history, not
+context: nothing in it is read back into a conversation, attached to a request,
+or uploaded. Only turns that already qualify as chat context are logged — the
+same `keep && !editorResult && !localOnly` line in `wakeStore.ts` — so
+clipboard answers, screen and reminder replies, editor results, failure
+notices, and anything over 4000 characters are never written. The switch and
+**Clear history** are on the **Conversation history** card; turning it off
+stops new entries and leaves earlier ones until they are cleared.
+
+**Privacy log** (`services/privacyLog.ts`) merges records that already exist —
+the desktop action audit, clipboard reads, screen summaries, and proactive
+entries — newest first, each keeping the retention it already had. It adds no
+storage. Entries are removed in the section that owns them.
+
+**Search is local and indexed** (`services/unifiedSearch.ts`). It makes no
+network or bridge call. Each source has a token → documents index that is
+built once and then updated only when that source's array changes, and then
+only for new or replaced items. A keystroke changes the query, never the data,
+so it is a lookup: every word is resolved to its matching documents once per
+index version and cached, the rarest word's documents are the only ones
+scored, and the word being typed is matched as a prefix. Input is debounced
+by 120 ms (clearing is immediate). On 1,721 synthetic documents the index
+builds in about 35–75 ms and a query takes well under a millisecond at the
+median. `tests/unifiedSearch.test.ts` covers matching across all three
+sources, `tests/unifiedSearchScale.test.ts` the large-history behaviour
+(including that typing re-tokenizes nothing and that a selective query
+examines only the documents that can match), `tests/unifiedSearch.test.tsx`
+the box and the jumps, and `electron/__tests__/conversationLogIpc.test.ts`
+the file store.
+
 **Proactive controls.** The desktop persists the master switch, local-time quiet
 hours, and the most recent 25 proactive actions in `userData/proactive.json`,
 independent of the renderer port. The renderer invalidates pending automatic
@@ -146,6 +232,39 @@ requests, HUD display, and journal or memory writes. A new learned fact gets a
 durable history entry linked to its exact memory ID before it is saved. During
 quiet hours the optional screen watcher pauses too; the status heartbeat only
 reads RAM and disk space. User-requested actions keep their own permissions.
+
+### Accessibility
+
+Both apps follow the same rules, and the rules are test-enforced rather than
+aspirational:
+
+- **Announcements need a region that already exists.** Status text goes in a
+  `role="status"` / `aria-live="polite"` node that is mounted (usually empty)
+  *before* the text changes — inserting the region together with its content
+  is announced inconsistently. Desktop `StatusMessage`
+  (`desktop/src/components/common/StatusMessage.tsx`) is that component;
+  urgent failures stay on conditionally rendered `role="alert"` nodes
+  (`RemindersSection`, `MemorySection`, `AuthCard`, `DevicesManager`,
+  `AccountDangerZone`, `RemoteControlWindow`'s error pane).
+- **Confirmations own focus.** `ActionConfirmationModal` and the Control
+  Center panel trap Tab inside themselves, start on the safe control, close on
+  Escape, and return focus to whatever opened them. The dashboard's
+  `DevicesManager` and `AccountDangerZone` expose `aria-expanded` /
+  `aria-controls`, move focus into the panel on open, and restore it on cancel
+  or Escape (listened for at the window, so it works wherever focus is).
+- **Landmarks and bypass.** The root layout renders a skip link to
+  `#main-content`; the landing, download, auth, and dashboard shells each
+  provide that `<main>`.
+- **Contrast and motion are checked, not claimed.**
+  `desktop/tests/designSystemContrast.test.ts` gates every token pair
+  (muted text is AA, primary/secondary/accent are AAA) and bans
+  low-contrast utilities; `dashboard/app/globals.css` documents the same
+  numbers, uses a ≥3:1 scrollbar thumb, and honours
+  `prefers-reduced-motion`.
+
+Keyboard-only completion of a confirm-and-run action, and the announcement
+behaviour above, are covered by `desktop/tests/accessibility.test.tsx` (jsdom)
+and `dashboard/tests/a11y/accessibility.test.mjs` (`npm run test:a11y`).
 
 ## The dashboard
 
@@ -163,11 +282,12 @@ Shared machinery:
 - `lib/http.ts` — `readJson(req, maxBytes)` reads the stream with a byte
   counter, so a chunked request cannot bypass the cap (`Content-Length` is only
   a fast pre-check). Oversized → `413`, malformed JSON → `400`, empty → `{}`.
-- `lib/validation.ts` — the pure validators (`isId`, `isSafeName`,
-  `isSafeRelativePath`, `isImageDataUri`, `languageTag`, `oneOf`, `boolish`) and
-  the single remote-command contract (`COMMAND_ACTIONS`, `parseCommandArgs`,
-  `isValidCommand`) shared by `/api/commands` and `/api/device/peers`. Because
-  it has no framework imports it is unit-tested directly.
+- `shared/validation.ts` (re-exported by `dashboard/lib/validation.ts`) — pure
+  validators and the remote-command contract (`COMMAND_ACTIONS`,
+  `validateCommand`) shared by both queue endpoints and desktop dispatch.
+  Validation examines the supplied arguments before normalization so an invalid
+  value cannot silently become an omission. Remote sharing requires an
+  explicit start or stop flag.
 - `lib/deviceAuth.ts` — the device gate: rejects any request carrying `Origin`
   (the desktop speaks from Electron's main process, so a browser request is by
   definition not legitimate), hashes the bearer token before lookup, and applies
@@ -185,24 +305,24 @@ is deliberately Clerk-authed (a dashboard click), and says so.
 |---|---|---|---|---|
 | `POST /api/account` | Clerk session + same-origin | 5/min per user | 2 KiB | `action === "sign_out_all"` exactly; returns no secrets. |
 | `DELETE /api/account` | Clerk session + same-origin | 5/min per user | 2 KiB | `confirm === "DELETE"` exactly. |
-| `POST /api/commands` | Clerk session + same-origin | 10/min per user | 4 KiB | `deviceId` id-shaped; `action` in the shared 8-action set; args enum/format checked; device must belong to the user. Same-origin matters: a Clerk cookie alone must not let another site lock/power a PC. |
+| `POST /api/commands` | Clerk session + same-origin | 10/min per user | 4 KiB | `deviceId` id-shaped; allowlisted action and validated args; device must belong to the user. Same-origin matters: a Clerk cookie alone must not let another site lock/power a PC. |
 | `GET /api/commands` | Clerk session + same-origin | 120/min per user | — | `deviceId` id-shaped; ownership-scoped; returns last 8 only. |
-| `GET /api/cron/cleanup` | `CRON_SECRET` bearer, constant-time compare; **fails closed in production** if unset | 5/min per IP | — | Deletes only ended/abandoned sessions and stale frames. |
+| `GET /api/cron/cleanup` | `CRON_SECRET` bearer, constant-time compare; **fails closed in production** if unset | 5/min per IP | — | Removes ended/abandoned sessions, stale frames, and expired file requests/results. |
 | `POST /api/device/chat` | Device token (`chat`) | 20/min per token hash | 256 KiB | Messages: role-checked, ≤12 turns, ≤4000 chars each; `language` must be BCP-47-shaped (a non-string used to throw); `system` ≤1500; memories ≤40×300; screen-context fields capped. |
 | `GET /api/device/clipboard` | Device token (`stream`) | 300/min per token | — | Account-scoped single row. |
 | `POST /api/device/clipboard` | Device token (`stream`) | 300/min per token | 200 KiB | `text` must be a non-empty string, ≤100k chars. |
 | `GET /api/device/commands` | Device token (`policy`) | 60/min per token | — | Pending only, ≤5, own device. |
 | `PATCH /api/device/commands` | Device token (`policy`) | 60/min per token | 8 KiB | `id` id-shaped; `result` ≤300; device-scoped update; malformed stored args are discarded (and arrays rejected). |
 | `POST /api/device/files` | Device token (`policy`) | 60/min per token | 8 KiB | `deviceId` id-shaped and not self; `root` in a folder whitelist; `relPath` rejects absolute paths, drive letters and `..` traversal; target must be same account. |
-| `GET /api/device/files` | Device token (`policy`) | 60/min per token | — | `id` id-shaped; answer scoped to the caller's account; delivered payloads deleted. |
-| `PATCH /api/device/files` | Device token (`stream`) | 300/min per token | 20 MB + 64 KiB | `id` id-shaped; `payload` ≤20M chars; device-scoped, pending-only update. |
+| `GET /api/device/files` | Device token (`policy`) | 60/min per token | — | No query returns a server-time cutoff. `after` offers live jobs to the target only; `id` returns a live result once to its requester device only. |
+| `PATCH /api/device/files` | Device token (`stream`) | 300/min per token | 20 MB + 64 KiB | Target can answer only a live pending request newer than the supplied cutoff; accepts either an error or a payload ≤20M chars. |
 | `GET /api/device/greeting` | Device token (`greeting`) | 20/min per token | — | GET only (no body); `lang` must be BCP-47-shaped. Paid LLM + TTS. |
 | `GET /api/device/link` | Clerk session + same-origin | 30/min per IP **and** per user | — | Lists own devices; never returns tokens. |
 | `POST /api/device/link` | Clerk session + same-origin | 10/min per IP **and** per user | — | Issues a pairing token once; only its hash is stored. |
 | `DELETE /api/device/link` | Clerk session + same-origin | 10/min per IP **and** per user | 2 KiB | `id` id-shaped; ownership-scoped delete. |
 | `GET /api/device/peers` | Device token (`policy`) | 60/min per token | — | Same-account devices only; `self` marked. |
 | `POST /api/device/peers` | Device token (`policy`) | 60/min per token | 4 KiB | `deviceId` id-shaped and not self; `action` in the shared set; same argument contract as `/api/commands`; target same account. |
-| `GET /api/device/peers/screen` | Device token (`frameRead`) | 300/min per token | — | **No change needed** — see below. |
+| `GET /api/device/peers/screen` | Device token (`frameRead`) | 300/min per token | — | Same-account read of fresh, explicitly manual frames only. |
 | `GET /api/device/policy` | Device token (`policy`) | 60/min per token | — | Heartbeat; own device only. |
 | `POST /api/device/policy` | Device token (`policy`) | 60/min per token | 4 KiB | `status` ∈ `online|offline`; `name` ≤120, `os` ≤40, `hardwareId` ≤200 then hashed; cross-account hardware conflicts rejected. |
 | `POST /api/device/remote/input` | Device token (`remoteInput`) | 300/min per token | 512 KiB | Active, PIN-verified session required; viewer-only; ≤64 events, each a plain object ≤2000 chars; ids validated. |
@@ -214,32 +334,31 @@ is deliberately Clerk-authed (a dashboard click), and says so.
 | `GET /api/device/remote/session` | Device token (`remoteSession`) | 90/min per token | — | Target-only; stale sessions read as none. |
 | `POST /api/device/remote/signal` | Device token (`rtcSignal`) | 240/min per token | 32 KiB | `id` id-shaped; `kind` ∈ offer/answer/ice; payload ≤20k; caller must be an endpoint of an active session. |
 | `GET /api/device/remote/signal` | Device token (`rtcSignal`) | 240/min per token | — | Endpoint-scoped; only the other side's messages; consumed rows deleted. |
-| `POST /api/device/screen` | Device token (`frameWrite`) | 300/min per token | ≈489 KiB (frame + 1 KiB envelope) | `data` must be a raster `data:image/(jpeg|png|webp);base64,…` URI ≤500k chars (SVG is rejected). Anything larger is a `413` with `code: "frame_too_large"` and the limits as numbers (`maxFrameChars`, `maxBodyBytes`), whether the streamed body cap or the frame check caught it. |
-| `DELETE /api/device/screen` | Device token (`frameWrite`) | 300/min per token | — | Marks the feed cold; own device only. |
+| `GET /api/device/remote/screen` | Device token (`remoteFrameRead`) | 300/min per token | — | Active verified session’s viewer only; JPEG expires from view after 3s. |
+| `POST /api/device/remote/screen` | Device token (`remoteFrameWrite`) | 310/min per token | Same frame cap as manual | Active verified session’s target only. |
+| `DELETE /api/device/remote/screen` | Device token (`frameStop`) | 60/min per token | — | Removes the session JPEG; target only. |
+| `POST /api/device/screen` | Device token (`frameWrite`) | 300/min per token | ≈489 KiB (frame + 1 KiB envelope) | Requires `scope: "manual"` and a raster data URI ≤500k chars. Oversized frames return `413` / `frame_too_large` with the frame and body limits. |
+| `DELETE /api/device/screen` | Device token (`frameStop`) | 60/min per token | — | Marks the feed cold and clears the pixels; own device only. |
 | `POST /api/device/status` | Device token (`policy`) | 60/min per token | 4 KiB | `activity` ≤200, `vitals` ≤400, `status` ∈ `online|working|idle|offline`. |
-| `POST /api/device/vision` | Device token (`vision`) | 15/min per token, 6/min interactive, 120/hour per device | 5 MB | `image` must be a raster data URI ≤4M chars; `question` ≤400; `language` ≤20; paid vision + TTS. |
+| `POST /api/device/vision` | Device token (`vision`) | 15/min per token, 6/min interactive, 120/hour per device | 5 MB | `image` must be a raster data URI ≤4M chars; `question` ≤400; `language` ≤20; vision answers do not use external TTS. |
 | `GET /api/devices/live` | Clerk session + same-origin | 60/min per user | — | Own devices only; polled every 4s (≈15/min). |
 | `GET /api/screen` | Clerk session + same-origin | 600/min per user | — | `deviceId` id-shaped and owned; polled ≈50/min per device. |
 
-#### Why `GET /api/device/peers/screen` needed no changes
+#### Manual sharing and session fallback are separate
 
-It already met the bar and nothing about it is a real gap:
-- **Auth:** device token via `authenticateDevice(req, 'frameRead')`, which
-  rejects any request carrying `Origin` and looks the token up by SHA-256.
-- **Rate limit:** the dedicated `frameRead` bucket (300/min per token hash),
-  separate from streaming/commands so a screen watcher cannot starve control.
-- **Body:** GET only, so there is no body and no payload-size surface.
-- **Validation:** the single input is `?deviceId=`, used only inside a
-  parameterised `findFirst({ where: { id, userId } })`. An unknown or malformed
-  value simply fails the ownership predicate and returns `404`; it never
-  reaches a path, command, or unparameterised query. Adding an id-shape regex
-  would change that `404` into a `400` without changing what is reachable, so
-  it would be churn rather than hardening.
+Browser and sibling-device viewers only receive fresh, explicitly manual
+frames. The account feeds ignore legacy rows whose consent scope is unknown.
+JPEG fallback uses a different, verified-session-only relay, invisible to the
+browser and sibling watchers. Stop blocks further capture immediately, then
+clears the feed after any in-flight upload settles. If cleanup cannot be
+confirmed, frame freshness limits how long the last frame is viewable; stopping
+cannot recall pixels already received.
 
 #### Screen frame size: one limit, enforced on both ends
 
-`POST /api/device/screen` stores a base64 JPEG in the single `ScreenFrame` row
-per device, rewritten up to five times a second. The frame's data URI may be at
+Both upload routes cap frame size. Manual sharing stores a base64 JPEG in the
+single `ScreenFrame` row per device; the fallback stores only the latest frame
+per verified session. The frame's data URI may be at
 most **500,000 characters** (≈366 KiB of JPEG); the request body may be 1 KiB
 more for the JSON envelope. `readJson` enforces that while the body streams in,
 so an oversized upload is refused from `Content-Length` before any of it is
@@ -313,7 +432,9 @@ immediately upon delivery.
 ## What crosses the boundary
 
 **Never leaves your PC:** raw microphone audio, your full `memories.json` file,
-your `activity.json` habits journal, and the raw device token after pairing.
+your `activity.json` habits journal, the `conversations.json` search history,
+and the raw device token after pairing. Search over them is local and makes no
+network call.
 
 **Leaves by design:** transcribed text once you engage Sentinel, top relevant
 memory snippets for prompt context, device status/vitals, one screenshot when

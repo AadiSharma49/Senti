@@ -1,5 +1,4 @@
 import { api } from './api'
-import { peerScreen } from './peers'
 import { InputDelivery, type RemoteEvent } from './inputDelivery'
 export type { RemoteEvent } from './inputDelivery'
 import { startViewerPeer, type ViewerHandle } from './webrtc'
@@ -228,8 +227,10 @@ function stopPumps(): void {
   }
 }
 
-/** The target's newest screen frame, for the control window. */
-export async function targetFrame(deviceId: string): Promise<string | null> {
-  const s = await peerScreen(deviceId)
-  return s.frame
+/** Read only the current verified session's relay, never the account feed. */
+export async function targetFrame(): Promise<string | null> {
+  const id = sessionId
+  if (!id || !delivery) return null
+  const res = await api<{ frame?: string | null }>(`/api/device/remote/screen?id=${encodeURIComponent(id)}`)
+  return sessionId === id && res.ok && typeof res.data?.frame === 'string' ? res.data.frame : null
 }

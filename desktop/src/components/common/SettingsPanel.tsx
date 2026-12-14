@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useUiStore } from '../../state/uiStore'
 import { useSettingsStore } from '../../state/settingsStore'
@@ -6,10 +6,12 @@ import { useProactiveLogStore } from '../../state/proactiveLogStore'
 import { useDeviceStore } from '../../state/deviceStore'
 import { useWakeStore } from '../../state/wakeStore'
 import { syncPolicyFromDashboard } from '../../services/policySync'
-import { apiBase, apiOverride, saveServerOrigin } from '../../config'
+import { apiBase, apiOverride } from '../../config'
 import {
-  onScreenShareChange, onScreenUploadIssue, startScreenShare, stopScreenShare, type ScreenUploadIssue,
+  onScreenShareChange, onScreenUploadIssue, type ScreenUploadIssue,
 } from '../../services/screenShare'
+import { startShareFromControls, stopShareFromControls } from '../../services/screenShareControls'
+import { hasRemoteInput, onControlledChange } from '../../services/remoteHost'
 import { listPeers, commandPeer, peerScreen, type PeerDevice } from '../../services/peers'
 import { api } from '../../services/api'
 import { AudioCapture } from '../../services/audioCapture'
@@ -26,12 +28,17 @@ import ClipboardContextHistory from './ClipboardContextHistory'
 import ScreenshotFolderLink from './ScreenshotFolderLink'
 import DesktopActionLog from './DesktopActionLog'
 import PermissionList from './PermissionList'
+import StatusMessage from './StatusMessage'
+import UnifiedSearch from './UnifiedSearch'
+import ConversationHistory from './ConversationHistory'
+import PrivacyLog from './PrivacyLog'
 import MemorySection from './MemorySection'
 import RemindersSection from './RemindersSection'
 import ProactiveControls from './ProactiveControls'
 import UpdateSection from './UpdateSection'
 import ConnectivityBadge, { ConnectivityNotice } from './ConnectivityBadge'
 import { useUpdateStore } from '../../state/updateStore'
+import { useConversationLogStore } from '../../state/conversationLogStore'
 import type { SentinelMemory } from '../../vite-env'
 
 /**
@@ -41,6 +48,70 @@ import type { SentinelMemory } from '../../vite-env'
 export default function SettingsPanel() {
   const open = useUiStore((s) => s.settingsOpen)
   const close = useUiStore((s) => s.closeSettings)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
+
+  /**
+   * The Control Center covers the whole window, so it behaves like a modal:
+   * focus moves in when it opens, Tab cycles inside it instead of wandering
+   * into the app behind, Escape closes it, and focus returns to whatever
+   * opened it so the keyboard user is not dropped back on <body>.
+   */
+  useEffect(() => {
+    if (!open) return
+    openerRef.current =
+      document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null
+    panelRef.current?.focus()
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        // A control that handles Escape itself while in use — the search box
+        // clearing its text — keeps the Control Center open.
+        if (e.target instanceof HTMLElement && e.target.closest('[data-keep-open-on-escape]')) return
+        e.preventDefault()
+        close()
+        return
+      }
+      // Ctrl+K (or Ctrl+F) goes straight to search from anywhere in the panel.
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'f')) {
+        e.preventDefault()
+        document.getElementById('sentinel-search-input')?.focus()
+        return
+      }
+      if (e.key !== 'Tab') return
+      const panel = panelRef.current
+      if (!panel) return
+      const focusable = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => {
+        if (el.hasAttribute('hidden')) return false
+        if (el.getAttribute('aria-hidden') === 'true') return false
+        if (el.getClientRects().length > 0) return true
+        const style = window.getComputedStyle(el)
+        return style.display !== 'none' && style.visibility !== 'hidden'
+      })
+      if (focusable.length === 0) return
+      // Computed here rather than left to the browser, so Tab cycles through
+      // the panel's own controls instead of walking into the app behind it.
+      const active = document.activeElement as HTMLElement | null
+      const index = active ? focusable.indexOf(active) : -1
+      let next: number
+      if (index === -1) next = e.shiftKey ? focusable.length - 1 : 0
+      else if (e.shiftKey) next = index === 0 ? focusable.length - 1 : index - 1
+      else next = index === focusable.length - 1 ? 0 : index + 1
+      e.preventDefault()
+      focusable[next].focus()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      openerRef.current?.focus()
+    }
+  }, [open, close])
 
   const resetConfiguration = useSettingsStore((s) => s.resetConfiguration)
   const permissions = useSettingsStore((s) => s.permissions)
@@ -55,6 +126,8 @@ export default function SettingsPanel() {
   const micThreshold = useWakeStore((s) => s.micThreshold)
   const speaking = useWakeStore((s) => s.speaking)
   const [screenSharing, setScreenSharing] = useState(false)
+  const [remoteInput, setRemoteInput] = useState(hasRemoteInput)
+  useEffect(() => onControlledChange(setRemoteInput), [])
   const [screenIssue, setScreenIssue] = useState<ScreenUploadIssue | null>(null)
   useEffect(() => onScreenShareChange(setScreenSharing), [])
   useEffect(() => onScreenUploadIssue(setScreenIssue), [])
@@ -80,6 +153,8 @@ export default function SettingsPanel() {
       ?.memoryList?.()
       .then((m) => alive && Array.isArray(m) && setMemories(m))
       .catch(() => {})
+    // The conversation log lives in main; pick up anything written since the panel was last open.
+    void useConversationLogStore.getState().refresh()
     return () => {
       alive = false
     }
@@ -211,7 +286,7 @@ export default function SettingsPanel() {
   } | null>(null)
   const [watchingId, setWatchingId] = useState<string | null>(null)
   const [browsingId, setBrowsingId] = useState<string | null>(null)
-  const [watchFrame, setWatchFrame] = useState<string | null>(null)
+  const [watchFrame, setWatchFrame] = useState<{ deviceId: string; frame: string } | null>(null)
   useEffect(() => {
     if (!open || !deviceLinked) return
     let alive = true
@@ -227,16 +302,19 @@ export default function SettingsPanel() {
     }
   }, [open, deviceLinked])
 
-  // Watch a sibling's screen: pull its newest frame about as fast as it uploads.
+  // A slow, older poll must not restore a frame after a newer poll saw sharing stop.
   useEffect(() => {
-    if (!open || !watchingId) {
-      setWatchFrame(null)
-      return
-    }
+    setWatchFrame(null)
+    if (!open || !deviceLinked || !watchingId) return
     let alive = true
+    let requested = 0
+    let applied = 0
     const pull = async () => {
-      const s = await peerScreen(watchingId)
-      if (alive) setWatchFrame(s.frame)
+      const id = ++requested
+      const s = await peerScreen(watchingId).catch(() => ({ frame: null }))
+      if (!alive || id < applied) return
+      applied = id
+      setWatchFrame(s.frame ? { deviceId: watchingId, frame: s.frame } : null)
     }
     void pull()
     const t = setInterval(() => void pull(), 1200)
@@ -244,7 +322,7 @@ export default function SettingsPanel() {
       alive = false
       clearInterval(t)
     }
-  }, [open, watchingId])
+  }, [open, deviceLinked, watchingId])
 
   const sendToPeer = async (
     d: PeerDevice,
@@ -320,16 +398,13 @@ export default function SettingsPanel() {
   }
 
   const saveServer = async () => {
-    const res = await saveServerOrigin(serverInput)
+    const res = await useDeviceStore.getState().changeServerOrigin(serverInput)
     if (!res.ok) {
       setServerMsg({ ok: false, text: res.error || 'Invalid server URL.' })
       return
     }
     setServerInput(res.override)
-    if (res.unlinked) {
-      await useDeviceStore.getState().refresh()
-      setLinkMsg(null)
-    }
+    if (res.unlinked) setLinkMsg(null)
     setServerMsg({
       ok: true,
       text: res.unlinked
@@ -395,7 +470,12 @@ export default function SettingsPanel() {
       animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 0.99 }}
       transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-      className="bg-ambient fixed inset-0 z-50 flex flex-col text-primary"
+      ref={panelRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sentinel-control-center-title"
+      tabIndex={-1}
+      className="bg-ambient fixed inset-0 z-50 flex flex-col text-primary outline-none"
       style={{ pointerEvents: 'auto' }}
     >
       {/* Home header */}
@@ -424,7 +504,7 @@ export default function SettingsPanel() {
           </span>
           <div>
             <div className="font-display text-base font-semibold tracking-[0.12em] text-primary">SENTINEL</div>
-            <div className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.22em] text-accent">
+            <div id="sentinel-control-center-title" className="font-mono text-[0.625rem] font-semibold uppercase tracking-[0.22em] text-accent">
               Control Center
             </div>
           </div>
@@ -488,6 +568,8 @@ export default function SettingsPanel() {
       <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 overflow-auto px-7 py-7">
         {/* Only while not fully online: what is out, what still works. */}
         <ConnectivityNotice />
+
+        <UnifiedSearch memories={memories} />
 
         {/* Never asked which mic to use (set up before Sentinel asked, or
             skipped it): ask here, first thing, rather than keep guessing. */}
@@ -555,6 +637,7 @@ export default function SettingsPanel() {
                       <span className="w-16 shrink-0 text-muted">Input</span>
                       <select
                         value={micId}
+                        aria-label="Microphone input"
                         onChange={(e) => void changeMic(e.target.value)}
                         className="ds-select min-w-0 flex-1 py-1.5 text-xs"
                       >
@@ -577,6 +660,7 @@ export default function SettingsPanel() {
                       <span className="w-16 shrink-0 text-muted">Language</span>
                       <select
                         value={lang}
+                        aria-label="Reply language"
                         onChange={(e) => {
                           setLangState(e.target.value)
                           setLang(e.target.value)
@@ -640,7 +724,8 @@ export default function SettingsPanel() {
                 {key === 'screenShare' && permissions.screenShare && (
                   <div className="mt-3.5 border-t border-line-subtle pt-3.5">
                     <button
-                      onClick={() => void (screenSharing ? stopScreenShare() : startScreenShare())}
+                      disabled={remoteInput && !screenSharing}
+                      onClick={() => void (screenSharing ? stopShareFromControls() : startShareFromControls())}
                       className={`ds-btn w-full ${
                         screenSharing ? 'ds-btn-danger' : 'ds-btn-accent'
                       }`}
@@ -653,9 +738,8 @@ export default function SettingsPanel() {
                       </div>
                     )}
                     <div className="mt-2 text-xs leading-relaxed text-muted">
-                      Starting it here always works. Starting it by voice or from your phone
-                      usually does too, but Windows can occasionally require a direct click —
-                      if that happens, tap this button instead.
+                      {remoteInput ? 'End remote control before starting a manual share.'
+                        : 'Start sharing here if Windows requires a direct click.'}
                     </div>
                   </div>
                 )}
@@ -676,6 +760,14 @@ export default function SettingsPanel() {
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <RemindersSection />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <ConversationHistory />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <PrivacyLog />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
@@ -704,12 +796,15 @@ export default function SettingsPanel() {
                 <div>
                   <div className="text-[0.9375rem] font-semibold text-primary">Ask before running desktop actions</div>
                   <div className="mt-1 text-xs leading-relaxed text-secondary">
-                    Show an explicit Allow / Deny confirmation prompt on screen before Sentinel opens an
-                    app, focuses a window, opens or reveals a file, or runs any other system action.
+                    Show an explicit Allow / Deny prompt before Sentinel carries out a request to
+                    open a file, capture a screen, use clipboard content, set a reminder, or run another desktop action.
                   </div>
                 </div>
                 <button
-                  onClick={() => setConfirmActions(!confirmActions)}
+                  onClick={() => {
+                    if (!hasRemoteInput() || !useSettingsStore.getState().confirmActions) setConfirmActions(!useSettingsStore.getState().confirmActions)
+                  }}
+                  disabled={remoteInput && confirmActions}
                   aria-pressed={confirmActions}
                   aria-label="Ask before running desktop actions"
                   className="ds-switch"
@@ -753,7 +848,7 @@ export default function SettingsPanel() {
               </p>
             </div>
             {peers.length <= 1 ? (
-              <div className="ds-card border-dashed p-4 text-xs leading-relaxed text-secondary">
+              <div role="status" className="ds-card border-dashed p-4 text-xs leading-relaxed text-secondary">
                 {peers.length === 0
                   ? 'Loading your devices…'
                   : 'Just this machine so far. Install Sentinel on another device and link the same account to control it from here.'}
@@ -886,18 +981,18 @@ export default function SettingsPanel() {
                               </div>
                             </div>
                           )}
-                          {peerMsg[d.id] && <div className="mt-2 font-mono text-xs text-accent">{peerMsg[d.id]}</div>}
+                          <StatusMessage message={peerMsg[d.id] ?? ''} testId="peer-command-status" className="font-mono" />
                           {browsingId === d.id && <RemoteFiles deviceId={d.id} deviceName={d.name} />}
                           {watchingId === d.id && (
                             <div className="mt-3">
-                              {watchFrame ? (
+                              {deviceLinked && watchFrame?.deviceId === d.id ? (
                                 <img
-                                  src={watchFrame}
+                                  src={watchFrame.frame}
                                   alt={`${d.name} screen`}
                                   className="w-full rounded-ds-md border border-line"
                                 />
                               ) : (
-                                <div className="ds-well flex aspect-video w-full items-center justify-center border-dashed text-xs text-muted">
+                                <div role="status" className="ds-well flex aspect-video w-full items-center justify-center border-dashed text-xs text-muted">
                                   Waiting for {d.name}&apos;s screen — tap &ldquo;Share screen&rdquo; first if
                                   it isn&apos;t streaming yet.
                                 </div>
@@ -927,6 +1022,7 @@ export default function SettingsPanel() {
                   onChange={(e) => setPinInput(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && pinInput.length >= 4 && void saveRemotePin()}
                   placeholder={remotePinSet ? 'New PIN' : 'Set a PIN (4-12)'}
+                  aria-label="Remote PIN for this PC"
                   className="ds-input w-44 font-mono tracking-widest"
                 />
                 <button
@@ -945,7 +1041,7 @@ export default function SettingsPanel() {
                   </button>
                 )}
               </div>
-              {pinMsg && <div className="mt-2 font-mono text-xs text-accent">{pinMsg}</div>}
+              <StatusMessage message={pinMsg} testId="remote-pin-status" className="font-mono" />
             </div>
 
             {/* Which physical monitor gets shared/controlled, on a multi-monitor PC. */}
@@ -987,12 +1083,14 @@ export default function SettingsPanel() {
                   value={turnUrls}
                   onChange={(e) => setTurnUrls(e.target.value)}
                   placeholder="turn:host:3478"
+                  aria-label="TURN server URLs"
                   className="ds-input font-mono text-xs"
                 />
                 <input
                   value={turnUser}
                   onChange={(e) => setTurnUser(e.target.value)}
                   placeholder="username"
+                  aria-label="TURN username"
                   className="ds-input text-xs"
                 />
                 <input
@@ -1000,6 +1098,7 @@ export default function SettingsPanel() {
                   value={turnPass}
                   onChange={(e) => setTurnPass(e.target.value)}
                   placeholder="credential"
+                  aria-label="TURN credential"
                   className="ds-input text-xs"
                 />
               </div>
@@ -1019,7 +1118,7 @@ export default function SettingsPanel() {
                   </button>
                 )}
               </div>
-              {turnMsg && <div className="mt-2 font-mono text-xs text-accent">{turnMsg}</div>}
+              <StatusMessage message={turnMsg} testId="turn-status" className="font-mono" />
             </div>
           </motion.section>
         )}
@@ -1049,6 +1148,7 @@ export default function SettingsPanel() {
                 value={tokenInput}
                 onChange={(e) => setTokenInput(e.target.value)}
                 placeholder="Paste pairing token from dashboard"
+                aria-label="Pairing token"
                 className="ds-input font-mono"
               />
               <button
@@ -1060,11 +1160,11 @@ export default function SettingsPanel() {
               </button>
             </div>
           )}
-          {linkMsg && (
-            <div className={`mt-2.5 text-xs ${linkMsg.ok ? 'text-status-success-ink' : 'text-status-danger-ink'}`}>
-              {linkMsg.text}
-            </div>
-          )}
+          <StatusMessage
+            message={linkMsg?.text ?? ''}
+            tone={linkMsg?.ok ? 'success' : 'danger'}
+            testId="link-device-status"
+          />
 
           <div className="mt-5 border-t border-line-subtle pt-4">
             <div className="ds-label">Sentinel server</div>
@@ -1076,6 +1176,7 @@ export default function SettingsPanel() {
                 value={serverInput}
                 onChange={(e) => setServerInput(e.target.value)}
                 placeholder="https://your-sentinel.vercel.app"
+                aria-label="Sentinel server URL"
                 className="ds-input font-mono"
               />
               <button
@@ -1085,11 +1186,11 @@ export default function SettingsPanel() {
                 Save server
               </button>
             </div>
-            {serverMsg && (
-              <div className={`mt-2.5 text-xs ${serverMsg.ok ? 'text-status-success-ink' : 'text-status-danger-ink'}`}>
-                {serverMsg.text}
-              </div>
-            )}
+            <StatusMessage
+              message={serverMsg?.text ?? ''}
+              tone={serverMsg?.ok ? 'success' : 'danger'}
+              testId="server-url-status"
+            />
           </div>
         </motion.section>
 

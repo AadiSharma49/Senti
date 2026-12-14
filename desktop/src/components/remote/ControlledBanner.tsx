@@ -16,6 +16,7 @@ export default function ControlledBanner() {
 
   return (
     <div
+      role="alert"
       className="fixed left-1/2 top-3 z-[80] flex -translate-x-1/2 items-center gap-3 rounded-full border border-status-warning/55 bg-bg-panel px-4 py-2 text-sm font-medium text-primary shadow-ds-elevated backdrop-blur-md"
       style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
     >

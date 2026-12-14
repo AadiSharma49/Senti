@@ -45,9 +45,12 @@ export const LIMITS = {
   remotePinRead: { limit: 20, windowMs: 60_000 },
   /** Starting a remote session or submitting its PIN / one-time email code. */
   remoteAuth: { limit: 10, windowMs: 60_000 },
-  frameWrite: { limit: 300, windowMs: 60_000 }, // fastest upload cadence is 200ms
+  frameWrite: { limit: 300, windowMs: 60_000 },
   frameRead: { limit: 300, windowMs: 60_000 },
-  /** Screen vision: paid multimodal LLM (Groq/Gemini) + optional TTS. */
+  remoteFrameWrite: { limit: 310, windowMs: 60_000 }, // 200ms cadence
+  remoteFrameRead: { limit: 300, windowMs: 60_000 },
+  frameStop: { limit: 60, windowMs: 60_000 }, // Frame traffic cannot spend the stop budget.
+  /** Screen vision: paid multimodal LLM (Groq/Gemini). */
   vision: { limit: 15, windowMs: 60_000 },
   /** Unauthenticated attempts (bad/absent token) — brute-force defence. */
   reject: { limit: 30, windowMs: 60_000 },

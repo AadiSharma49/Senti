@@ -7,8 +7,10 @@ import {
   clipboardPromptBlock,
   toClipboardContext,
 } from '../../../../shared/clipboardTypes'
+import { ACTION_CONFIRM_TIMEOUT_MS, useActionConfirmStore } from '../../state/actionConfirmStore'
 import { useActionLogStore } from '../../state/actionLogStore'
 import { useClipboardContextStore } from '../../state/clipboardContextStore'
+import { useSettingsStore } from '../../state/settingsStore'
 import {
   clipboardContext,
   clipboardForRequest,
@@ -22,16 +24,14 @@ import {
  *
  * Three promises, in order of how badly they break trust if they go:
  *
- *   1. The clipboard is read ONLY when the request itself references it. No
- *      reference means no bridge call at all — not a slow one, not a cached
- *      one, not one on a timer. The single-call-site test makes sure no new
- *      code path can quietly add a read.
- *   2. What is sent is capped, and the cap says so.
+ *   1. The clipboard is read ONLY when the request references it and the
+ *      consent gate permits the read. No reference means no bridge call at all.
+ *      The single-call-site test makes sure no code path can quietly add a read.
+ *   2. The text prepared for the model is capped, and the cap says so.
  *   3. Anything that is not text is refused in words rather than sent.
  *
- * Everything read is recorded visibly: an action-log entry (counts and
- * outcomes, never content) plus a history entry holding exactly what went to
- * the model, in memory only.
+ * Each read gets a canonical action-log entry without content, linked to an
+ * in-memory history entry with a short preview.
  */
 
 // The network is never reached from here, and must never be.
@@ -46,10 +46,19 @@ function stubBridge(extra: Record<string, unknown> = {}) {
 
 const log = () => useActionLogStore.getState().entries
 const history = () => useClipboardContextStore.getState().history
+const confirmation = () => useActionConfirmStore.getState()
+
+function settleClipboardPrompt(allow: boolean) {
+  const { pending, approveCurrent, denyCurrent } = confirmation()
+  expect(pending?.action).toBe('use_clipboard')
+  if (allow) approveCurrent(pending!.id)
+  else denyCurrent(pending!.id)
+}
 
 beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
+  useSettingsStore.setState({ confirmActions: false })
   useActionLogStore.setState({ entries: [] })
   useClipboardContextStore.setState({ history: [] })
   clipboardInspect.mockResolvedValue({ kind: 'text', text: 'hello world' })
@@ -57,6 +66,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  confirmation().resetConfirmations()
+  useSettingsStore.setState({ confirmActions: false })
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -89,17 +100,34 @@ describe('the gate — the clipboard is read only when the request references it
     'delete this',
     'turn that off',
     'send this to bob',
+    // A mention is not a request to inspect or attach contents.
+    'what is a clipboard?',
+    'how do I read my clipboard?',
+    'explain this clipboard feature',
+    'I read my clipboard earlier',
+    'get help with the clipboard',
     // clipboard talk that is about settings, not contents
     'sync my clipboard',
     'how do I turn on clipboard sync',
     'is clipboard sharing on',
     'can you turn off clipboard permissions',
+    // opt-outs override explicit mentions and the "this" fallback
+    'don’t read my clipboard',
+    'please do not use the clipboard',
+    'please do not summarize my clipboard',
+    'explain this without reading my clipboard',
+    'ignore my clipboard and explain this',
+    'explain this — no clipboard',
+    'do not look at what I copied',
+    'explain this instead of what I copied',
+    'leave my clipboard alone',
     // nothing at all
     '',
     '   ',
   ]
 
   it.each(NO_REFERENCE)('never reads it for %j', async (phrase) => {
+    expect(clipboardReference(phrase)).toBeNull()
     const use = await clipboardForRequest(phrase)
 
     expect(use).toEqual({ kind: 'none' })
@@ -136,9 +164,16 @@ describe('the gate — the clipboard is read only when the request references it
     ['look at this stack trace', 'this'],
   ]
 
-  it.each(WITH_REFERENCE)('reads exactly once for %j', async (phrase, reference) => {
-    const use = await clipboardForRequest(phrase)
-    expect(use).toMatchObject({ kind: 'text', reference, text: 'hello world' })
+  it.each(WITH_REFERENCE)('reads exactly once for %j after any required approval', async (phrase, reference) => {
+    const request = clipboardForRequest(phrase)
+    if (reference === 'this') {
+      expect(confirmation().pending?.action).toBe('use_clipboard')
+      expect(clipboardInspect).not.toHaveBeenCalled()
+      settleClipboardPrompt(true)
+    } else {
+      expect(confirmation().pending).toBeNull()
+    }
+    expect(await request).toMatchObject({ kind: 'text', reference, text: 'hello world' })
     expect(clipboardInspect).toHaveBeenCalledTimes(1)
     expect(vi.getTimerCount()).toBe(0)
   })
@@ -149,6 +184,92 @@ describe('the gate — the clipboard is read only when the request references it
     expect(clipboardReference('why is this broken')).toBe('this')
     expect(clipboardReference('delete this')).toBeNull()
     expect(clipboardReference('open chrome')).toBeNull()
+  })
+})
+
+describe('on-demand clipboard consent', () => {
+  it.each([
+    ['read my clipboard', true],
+    ['what did I just copy', true],
+    ['explain this', false],
+  ] as const)('does not read %j before approval or after denial (confirmActions=%s)', async (phrase, confirmActions) => {
+    useSettingsStore.setState({ confirmActions })
+    const request = clipboardForRequest(phrase)
+
+    expect(confirmation().pending).toMatchObject({ action: 'use_clipboard', label: 'Use clipboard', source: 'voice' })
+    expect(confirmation().pending?.summary).toContain(`up to ${CLIPBOARD_MAX_CHARS} characters`)
+    expect(clipboardInspect).not.toHaveBeenCalled()
+    expect(log()).toEqual([])
+    expect(history()).toEqual([])
+
+    settleClipboardPrompt(false)
+    const use = await request
+    expect(clipboardInspect).not.toHaveBeenCalled()
+    expect(clipboardContext(use)).toBeNull()
+    expect(clipboardReply(use)).toBe("I didn't read your clipboard or send anything from it.")
+    expect(apiMock).not.toHaveBeenCalled()
+    expect(history()).toEqual([])
+    expect(log()).toHaveLength(1)
+    expect(log()[0]).toMatchObject({
+      action: 'use_clipboard',
+      target: 'Clipboard',
+      status: 'rejected',
+      reason: 'user-cancelled',
+    })
+  })
+
+  it('dismisses a stopped turn’s prompt without reading the clipboard', async () => {
+    const controller = new AbortController()
+    const request = clipboardForRequest('explain this', controller.signal)
+    const id = confirmation().pending!.id
+    controller.abort()
+    confirmation().approveCurrent(id)
+    expect(await request).toEqual({ kind: 'declined', reference: 'this' })
+    expect(clipboardInspect).not.toHaveBeenCalled()
+    expect(confirmation().pending).toBeNull()
+  })
+
+  it('leaves the clipboard unread if the prompt expires', async () => {
+    const request = clipboardForRequest('explain this')
+    await vi.advanceTimersByTimeAsync(ACTION_CONFIRM_TIMEOUT_MS)
+
+    expect(await request).toMatchObject({ kind: 'declined', reference: 'this' })
+    expect(confirmation().pending).toBeNull()
+    expect(clipboardInspect).not.toHaveBeenCalled()
+    expect(log()).toHaveLength(1)
+    expect(log()[0].status).toBe('rejected')
+  })
+
+  it('stores only canonical audit metadata on disk, keeping the preview and transcript in memory', async () => {
+    const setItem = vi.fn()
+    vi.stubGlobal('localStorage', { setItem })
+    useSettingsStore.setState({ confirmActions: true })
+    const transcript = 'read my clipboard for private-ticket-508'
+    const contents = 'private text from the clipboard'
+    clipboardInspect.mockResolvedValue({ kind: 'text', text: contents })
+
+    const request = clipboardForRequest(transcript)
+    expect(clipboardInspect).not.toHaveBeenCalled()
+    settleClipboardPrompt(true)
+    expect(clipboardContext(await request)?.text).toBe(contents)
+    expect(clipboardInspect).toHaveBeenCalledTimes(1)
+    expect(log()).toHaveLength(1)
+
+    const { id, ts, status } = log()[0]
+    expect(status).toBe('executed')
+    expect(history()).toHaveLength(1)
+    expect(history()[0]).toMatchObject({ id, ts, status, request: transcript, preview: contents })
+
+    const denied = clipboardForRequest(transcript)
+    settleClipboardPrompt(false)
+    expect(await denied).toMatchObject({ kind: 'declined' })
+    expect(history()).toHaveLength(1)
+    expect(log()).toHaveLength(2)
+    expect(setItem).toHaveBeenCalledTimes(2)
+    const stored = JSON.stringify(log())
+    expect(setItem).toHaveBeenLastCalledWith('senti:actionLog', stored)
+    expect(stored).not.toContain('private-ticket-508')
+    expect(stored).not.toContain(contents)
   })
 })
 
@@ -233,14 +354,14 @@ describe('oversized clipboard content', () => {
     expect(entry).toMatchObject({ action: 'use_clipboard', label: 'Use clipboard', status: 'executed' })
     expect(entry.target).toBe(`${huge.length} characters of text`)
     expect(entry.outcome).toBe(
-      `Used the first ${CLIPBOARD_MAX_CHARS} of ${huge.length} characters of clipboard text as context for this answer.`
+      `Prepared the first ${CLIPBOARD_MAX_CHARS} of ${huge.length} characters of clipboard text as context for this request.`
     )
     // The action log holds counts and outcomes — never the copied content itself.
     expect(JSON.stringify(entry)).not.toContain('TypeError')
 
     // The history is where the content is shown back, capped to one readable line.
     const shown = history()[0]
-    expect(shown).toMatchObject({ chars: huge.length, truncated: true, outcome: 'used' })
+    expect(shown).toMatchObject({ chars: huge.length, truncated: true, outcome: 'prepared' })
     expect(shown.preview.length).toBeLessThanOrEqual(CLIPBOARD_PREVIEW_CHARS)
     expect(shown.preview).not.toContain('\n')
     expect(shown.preview).toContain('TypeError: cannot read properties of undefined')
@@ -264,7 +385,7 @@ describe('oversized clipboard content', () => {
     expect(use).toMatchObject({ kind: 'text', text: 'https://example.com/x', truncated: false, chars: 21 })
     if (use.kind !== 'text') return
     expect(clipboardPromptBlock(clipboardContext(use)!)).toContain('[The user\'s clipboard — 21 characters]')
-    expect(log()[0].outcome).toBe('Used 21 characters of clipboard text as context for this answer.')
+    expect(log()[0].outcome).toBe('Prepared 21 characters of clipboard text as context for this request.')
   })
 })
 
@@ -273,12 +394,12 @@ describe('non-text and unreadable clipboards', () => {
     [
       { kind: 'image' },
       "I can't read that from the clipboard yet — I can only use text you've copied, not images.",
-      'An image was on the clipboard. I said I cannot read that yet; nothing was sent.',
+      'An image was on the clipboard. Only text can be used; nothing was sent.',
     ],
     [
       { kind: 'file' },
       "I can't read a file from the clipboard yet — copy its text and ask me again.",
-      'A file was on the clipboard. I said I cannot read that yet; nothing was sent.',
+      'A file was on the clipboard. Only text can be used; nothing was sent.',
     ],
     [
       { kind: 'other' },
@@ -305,7 +426,12 @@ describe('non-text and unreadable clipboards', () => {
     expect(entry.status).toBe('failed')
     expect(entry.outcome).toBe(outcome)
     expect(entry.target).toMatch(/\(not read\)$/)
-    expect(history()[0].outcome).toBe((snapshot as { kind: string }).kind)
+    expect(history()[0]).toMatchObject({
+      id: entry.id,
+      ts: entry.ts,
+      status: entry.status,
+      outcome: (snapshot as { kind: string }).kind,
+    })
     expect(history()[0].preview).toBe('')
     expect(apiMock).not.toHaveBeenCalled()
   })
@@ -313,7 +439,9 @@ describe('non-text and unreadable clipboards', () => {
   it('answers the same way whatever was behind the request', async () => {
     clipboardInspect.mockResolvedValue({ kind: 'image' })
     for (const phrase of ['what is in my clipboard', 'what did I just copy', 'explain this']) {
-      expect(clipboardReply(await clipboardForRequest(phrase))).toMatch(/can't read that from the clipboard yet/)
+      const request = clipboardForRequest(phrase)
+      if (phrase === 'explain this') settleClipboardPrompt(true)
+      expect(clipboardReply(await request)).toMatch(/can't read that from the clipboard yet/)
     }
     expect(clipboardInspect).toHaveBeenCalledTimes(3)
   })
@@ -352,7 +480,9 @@ describe('an empty clipboard', () => {
   })
 
   it('falls through to the model for a bare "this", rather than arguing about an empty clipboard', async () => {
-    const use = await clipboardForRequest('what does this mean')
+    const request = clipboardForRequest('what does this mean')
+    settleClipboardPrompt(true)
+    const use = await request
     expect(clipboardReply(use)).toBeNull()
     expect(clipboardContext(use)).toBeNull()
     // It was still read, and still shown to have been read.

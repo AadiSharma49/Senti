@@ -5,6 +5,7 @@ import { dbEnabled, prisma } from '@/lib/prisma'
 import { rateLimit } from '@/lib/ratelimit'
 import { isSameOriginRequest } from '@/lib/account'
 import { NO_STORE, isId } from '@/lib/http'
+import { liveManualScreenFrame } from '@/lib/screenFrames'
 
 /**
  * The phone/laptop side of the live screen view: read the newest frame for one
@@ -45,10 +46,6 @@ export async function GET(req: Request) {
   const frame = await prisma.screenFrame.findUnique({ where: { deviceId } })
   if (!frame) return NextResponse.json({ frame: null, sharing: false }, { headers: NO_STORE })
 
-  // Stale after ~10s of no new frame — the PC likely stopped or slept.
-  const fresh = Date.now() - new Date(frame.updatedAt).getTime() < 10_000
-  return NextResponse.json(
-    { frame: frame.data, sharing: frame.sharing && fresh, updatedAt: frame.updatedAt },
-    { headers: NO_STORE }
-  )
+  const live = liveManualScreenFrame(frame)
+  return NextResponse.json({ frame: live, sharing: live !== null, updatedAt: frame.updatedAt }, { headers: NO_STORE })
 }

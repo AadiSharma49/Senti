@@ -1,48 +1,40 @@
 import { EDITOR_COMMANDS, editorArgs, isEditorAction } from '../../../shared/codeBridgeActions'
-import { requestActionConfirmation } from '../state/actionConfirmStore'
-import { recordActionAttempt, type ActionAttemptStatus, type ActionRejectionReason } from '../state/actionLogStore'
 import { useSettingsStore } from '../state/settingsStore'
-import { ACTION_LABELS, ACTION_PERMISSIONS, DENIED_PHRASE, isActionAllowed, isKnownSafeAction } from './actionPermissions'
-import { startScreenShare, stopScreenShare } from './screenShare'
+import { actionDisplayLabel, authorizeAction, logAttempt, recheckActionAuthorization, type ActionSource } from './actionConsent'
+import { ACTION_PERMISSIONS, SERVICE_ACTION_PERMISSIONS } from './actionPermissions'
+import { COMMAND_ACTIONS, validateCommand } from '../../../shared/validation'
+import type { ActionAttemptStatus } from '../state/actionLogStore'
+import { startScreenShare, stopManualScreenShare } from './screenShare'
 import { scheduleFromModel } from './reminders'
 import { SCREENSHOTS_FOLDER_LABEL, screenshotSavedReply } from './screenshots'
 import { lookAtScreen } from './vision'
 
-const deniedMessage = (what: string) => `I'm not allowed to ${what}. You can turn that on in Settings.`
-const CANCELLED_MESSAGE = 'Cancelled — I did not run that action.'
-
-function surfaceDesktopHud(): void {
-  try {
-    void window.senti?.hudShow?.()
-  } catch {
-    // outside Electron
-  }
-}
-
-function actionDisplayLabel(actionName: string): string {
-  if (Object.prototype.hasOwnProperty.call(ACTION_LABELS, actionName)) {
-    return ACTION_LABELS[actionName]
-  }
-  return actionName ? `Blocked action (${actionName})` : 'Unknown action'
+function authorize(name: string, source: ActionSource, target: string, privateTarget = false, audit?: typeof logAttempt, signal?: AbortSignal) {
+  return authorizeAction({
+    action: name, source, target, signal,
+    summary: formatConfirmationSummary(name, actionDisplayLabel(name), target),
+    auditTarget: privateTarget ? '' : target,
+    ...(audit ? { audit } : {}),
+    // Starting a share from another device exposes this PC's screen. The
+    // remote click is not approval from the person at the target desktop.
+    requireConfirmation: source === 'remote' && name === 'screen_share' && target === 'start',
+  })
 }
 
 function summarizeActionTarget(actionName: string, args: Record<string, unknown>): string {
-  const root = typeof args.root === 'string' && args.root.trim() ? args.root.trim() : ''
-  const relPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : ''
-  const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim() : ''
-  const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : ''
-  const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : ''
-  const app = typeof args.app === 'string' && args.app.trim() ? args.app.trim() : ''
-
-  if (root && relPath) return `${root}/${relPath}`
-  if (root) return root
-  if (relPath) return relPath
-  if (name) return name
-  if (title) return title
-  if (app) return app
-  if (query) return query
-  if (actionName === 'power' && typeof args.mode === 'string') return args.mode
-  if (actionName === 'set_volume' && typeof args.direction === 'string') return args.direction
+  if (actionName === 'open_app' || actionName === 'close_app') return String(args.name ?? '')
+  if (actionName === 'focus_window') return String(args.name ?? args.title ?? args.app ?? '').trim()
+  if (actionName === 'open_folder' || actionName === 'open_file' || actionName === 'reveal_in_explorer') {
+    const folder = actionName === 'open_folder'
+    const target = buildFileBridgeTarget(args, folder)
+    if (typeof target === 'string') return target.trim()
+    // Match the native resolver's precedence for structured targets.
+    const explicit = folder ? target.path ?? target.name ?? target.query : [target.path, target.query, target.name].find(s => s?.trim())
+    return [target.root?.trim(), explicit?.trim()].filter(Boolean).join('/')
+  }
+  if (isEditorAction(actionName)) return typeof args.path === 'string' ? args.path : ''
+  if (actionName === 'power') return typeof args.mode === 'string' ? args.mode : ''
+  if (actionName === 'set_volume') return typeof args.direction === 'string' ? args.direction : ''
   if (actionName === 'screen_share') return args.on === false ? 'stop' : 'start'
   if (actionName === 'look_at_screen' && typeof args.question === 'string') return args.question.slice(0, 80)
   return ''
@@ -52,7 +44,7 @@ function formatConfirmationSummary(actionName: string, label: string, target: st
   if (actionName === 'open_app') return `Open application "${target || 'app'}"`
   if (actionName === 'focus_window') return `Bring window "${target || 'window'}" to the foreground`
   if (actionName === 'close_app') return `Close running application "${target || 'app'}"`
-  if (actionName === 'close_current') return 'Close the active foreground window'
+  if (actionName === 'close_current') return `Request to close "${target || 'the foreground window'}"`
   if (actionName === 'open_folder') return `Open folder "${target || 'folder'}" in File Explorer`
   if (actionName === 'open_file') return `Open "${target || 'file'}" in its default application`
   if (actionName === 'reveal_in_explorer') return `Reveal "${target || 'item'}" in File Explorer`
@@ -85,85 +77,39 @@ function buildFileBridgeTarget(
     : String(args.query ?? args.name ?? '')
 }
 
-function logAttempt(
-  actionName: string,
-  target: string,
-  source: 'voice' | 'remote',
-  status: ActionAttemptStatus,
-  outcome: string,
-  reason?: ActionRejectionReason
-): void {
-  recordActionAttempt({
-    action: actionName,
-    label: actionDisplayLabel(actionName),
-    target,
-    source,
-    status,
-    reason,
-    outcome,
-  })
-}
-
 async function performAppAction(
-  action: { name: 'open_app' | 'close_app'; args: Record<string, unknown> },
-  source: 'voice' | 'remote',
-  opts: { logUnknown: boolean; alreadyGated: boolean }
+  name: 'open_app' | 'close_app',
+  target: string,
+  source: ActionSource,
+  logUnknown: boolean,
+  audit = logAttempt,
 ): Promise<{ text: string; unknown: boolean }> {
-  const target = String(action.args?.name ?? '')
-
-  if (!opts.alreadyGated) {
-    const perms = useSettingsStore.getState().permissions
-    if (!isActionAllowed(action.name, perms as unknown as Record<string, boolean>)) {
-      const text = deniedMessage(DENIED_PHRASE[action.name] ?? 'do that')
-      logAttempt(action.name, target, source, 'rejected', text, 'permission-denied')
-      return { text, unknown: false }
-    }
-
-    surfaceDesktopHud()
-
-    if (useSettingsStore.getState().confirmActions) {
-      const label = actionDisplayLabel(action.name)
-      const approved = await requestActionConfirmation({
-        action: action.name,
-        label,
-        target,
-        summary: formatConfirmationSummary(action.name, label, target),
-        source,
-        permissionKey: ACTION_PERMISSIONS[action.name] ?? null,
-      })
-      if (!approved) {
-        logAttempt(action.name, target, source, 'rejected', CANCELLED_MESSAGE, 'user-cancelled')
-        return { text: CANCELLED_MESSAGE, unknown: false }
-      }
-    }
-  }
-
   const senti = window.senti
 
-  if (action.name === 'open_app') {
+  if (name === 'open_app') {
     const res = await senti?.openApp?.(target)
     if (res?.ok) {
       const resolvedLabel = res.label ?? target
       const text = res.focused
         ? `${resolvedLabel} was already open — switched to it.`
         : `Opening ${resolvedLabel}.`
-      logAttempt(action.name, resolvedLabel, source, 'executed', text)
+      audit(name, resolvedLabel, source, 'executed', text)
       return { text, unknown: false }
     }
     if (res?.error === 'denied') {
       const text = `I'm not allowed to open "${target || 'that'}" — only allowlisted safe applications can be launched.`
-      logAttempt(action.name, target, source, 'rejected', text, 'blocked-target')
+      audit(name, target, source, 'rejected', text, 'blocked-target')
       return { text, unknown: false }
     }
     if (res?.error === 'unknown') {
       const text = `I don't know how to open ${target} yet.`
-      if (opts.logUnknown) {
-        logAttempt(action.name, target, source, 'rejected', text, 'not-allowlisted')
+      if (logUnknown) {
+        audit(name, target, source, 'rejected', text, 'not-allowlisted')
       }
       return { text, unknown: true }
     }
     const text = `I couldn't open ${target}.`
-    logAttempt(action.name, target, source, 'failed', text)
+    audit(name, target, source, 'failed', text)
     return { text, unknown: false }
   }
 
@@ -171,23 +117,23 @@ async function performAppAction(
   if (res?.ok) {
     const resolvedLabel = res.label ?? target
     const text = `Closed ${resolvedLabel}.`
-    logAttempt(action.name, resolvedLabel, source, 'executed', text)
+    audit(name, resolvedLabel, source, 'executed', text)
     return { text, unknown: false }
   }
   if (res?.error === 'denied') {
     const text = `I'm not allowed to close "${target || 'that'}".`
-    logAttempt(action.name, target, source, 'rejected', text, 'blocked-target')
+    audit(name, target, source, 'rejected', text, 'blocked-target')
     return { text, unknown: false }
   }
   if (res?.error === 'unknown') {
     const text = `I can't close ${target} yet.`
-    if (opts.logUnknown) {
-      logAttempt(action.name, target, source, 'failed', text)
+    if (logUnknown) {
+      audit(name, target, source, 'failed', text)
     }
     return { text, unknown: true }
   }
   const text = `I couldn't close ${target}.`
-  logAttempt(action.name, target, source, 'failed', text)
+  audit(name, target, source, 'failed', text)
   return { text, unknown: false }
 }
 
@@ -203,9 +149,19 @@ async function performAppAction(
  */
 export async function runLocalAppAction(
   action: { name: 'open_app' | 'close_app'; args: Record<string, unknown> },
-  source: 'voice' | 'remote' = 'voice'
+  source: 'voice' | 'remote' = 'voice', signal?: AbortSignal,
 ): Promise<{ text: string; unknown: boolean } | null> {
-  return performAppAction(action, source, { logUnknown: false, alreadyGated: false })
+  const target = String(action.args?.name ?? '')
+  const blocked = await authorize(action.name, source, target, false, undefined, signal)
+    ?? recheckActionAuthorization({ action: action.name, source, auditTarget: target, signal })
+  if (blocked) return { text: blocked, unknown: false }
+  try {
+    return await performAppAction(action.name, target, source, false)
+  } catch {
+    const text = "I couldn't complete that desktop action."
+    logAttempt(action.name, target, source, 'failed', text)
+    return { text, unknown: false }
+  }
 }
 
 /**
@@ -216,70 +172,72 @@ export async function runLocalAppAction(
  *  2. Visible desktop surfacing + interactive confirmation when `confirmActions` is enabled.
  *  3. Scoped main-process allowlist and three-layer path containment (`desktopActions.ts`).
  *
- * Every attempt — including rejected ones — is recorded in `useActionLogStore`.
+ * Renderer dispatch records its execution or rejection in the recent desktop action log.
  */
-export async function runAction(
-  action: {
-    name: string
-    args: Record<string, unknown>
-  },
-  source: 'voice' | 'remote' = 'voice'
+type ActionRequest = { name: string; args: Record<string, unknown> }
+
+export async function runAction(action: ActionRequest, source: ActionSource = 'voice', signal?: AbortSignal): Promise<string | null> {
+  return (await runActionOutcome(action, source, signal)).text
+}
+
+export function runRemoteAction(action: ActionRequest, signal?: AbortSignal): Promise<{ status: ActionAttemptStatus; text: string | null }> {
+  return runActionOutcome(action, 'remote', signal)
+}
+
+async function runActionOutcome(action: ActionRequest, source: ActionSource, signal?: AbortSignal) {
+  let status: ActionAttemptStatus = 'failed'
+  const audit: typeof logAttempt = (name, target, origin, result, outcome, reason) => {
+    status = result
+    logAttempt(name, target, origin, result, outcome, reason)
+  }
+  const text = await dispatchAction(action, source, audit, signal)
+  return { text, status }
+}
+
+async function dispatchAction(
+  action: ActionRequest, source: ActionSource, logAttempt: typeof import('./actionConsent').logAttempt, signal?: AbortSignal,
 ): Promise<string | null> {
   const actionName = typeof action?.name === 'string' ? action.name : ''
-  const args =
-    action?.args && typeof action.args === 'object' && !Array.isArray(action.args)
-      ? action.args
-      : ({} as Record<string, unknown>)
-  const perms = useSettingsStore.getState().permissions
-  const senti = window.senti
-  const summaryTarget = summarizeActionTarget(actionName, args)
-
-  if (!isActionAllowed(actionName, perms as unknown as Record<string, boolean>)) {
-    const known = isKnownSafeAction(actionName)
-    const text = deniedMessage(known ? (DENIED_PHRASE[actionName] ?? 'do that') : 'do that')
-    logAttempt(
-      actionName || '(unknown)',
-      summaryTarget,
-      source,
-      'rejected',
-      text,
-      known ? 'permission-denied' : 'not-allowlisted'
-    )
+  // Capture the same primitive arguments for the prompt and the operation.
+  let args = action?.args && typeof action.args === 'object' && !Array.isArray(action.args) ? { ...action.args } : {}
+  const remoteCmd = (COMMAND_ACTIONS as readonly string[]).includes(actionName)
+  if (Object.prototype.hasOwnProperty.call(SERVICE_ACTION_PERMISSIONS, actionName) || (
+    source === 'remote' && !remoteCmd && Object.prototype.hasOwnProperty.call(ACTION_PERMISSIONS, actionName)
+  )) {
+    const text = isEditorAction(actionName)
+      ? "I'm not allowed to use the VS Code bridge from a remote command."
+      : "I'm not allowed to run that private action from this request."
+    logAttempt(actionName, '', source, 'rejected', text, 'remote-restricted')
     return text
   }
-
-  if (isEditorAction(actionName)) {
-    // Remote commands report their result to the dashboard. Never expose this
-    // local-only channel (including editor content and diagnostics) to that path.
-    if (source !== 'voice') {
-      const text = "I'm not allowed to use the VS Code bridge from a remote command."
-      logAttempt(actionName, summaryTarget, source, 'rejected', text, 'remote-restricted')
+  if (source === 'remote' && remoteCmd) {
+    const parsed = validateCommand(actionName, action?.args)
+    if (!parsed) {
+      const text = 'Invalid remote desktop request. Nothing was run.'
+      logAttempt(actionName, '', source, 'rejected', text, 'invalid-args')
       return text
     }
-    const validatedArgs = editorArgs(actionName, action?.args)
-    if (!validatedArgs) {
-      const text = 'Invalid VS Code request. Nothing was sent to the editor.'
-      logAttempt(actionName, summaryTarget, source, 'rejected', text, 'invalid-args')
-      return text
-    }
+    args = parsed.args
+  }
+  const summaryTarget = summarizeActionTarget(actionName, args)
+  const privateTarget = actionName === 'look_at_screen' || actionName === 'remember'
+  if (actionName === 'close_current') return closeForeground(source, logAttempt, signal)
+  // The local and model reminder paths both go through the same reminder gate.
+  if (actionName === 'set_reminder') return (await scheduleFromModel(args, undefined, source, signal)).text
 
-    surfaceDesktopHud()
-    if (useSettingsStore.getState().confirmActions) {
-      const label = actionDisplayLabel(actionName)
-      const approved = await requestActionConfirmation({
-        action: actionName,
-        label,
-        target: summaryTarget,
-        summary: formatConfirmationSummary(actionName, label, summaryTarget),
-        source,
-        permissionKey: ACTION_PERMISSIONS[actionName] ?? null,
-      })
-      if (!approved) {
-        logAttempt(actionName, summaryTarget, source, 'rejected', CANCELLED_MESSAGE, 'user-cancelled')
-        return CANCELLED_MESSAGE
-      }
-    }
+  const validatedArgs = isEditorAction(actionName) ? editorArgs(actionName, action?.args) : null
+  if (isEditorAction(actionName) && !validatedArgs) {
+    const text = 'Invalid VS Code request. Nothing was sent to the editor.'
+    logAttempt(actionName, summaryTarget, source, 'rejected', text, 'invalid-args')
+    return text
+  }
+  const target = actionName === 'remember' && typeof args.fact === 'string' ? args.fact.trim().slice(0, 300) : summaryTarget
+  const blocked = await authorize(actionName, source, target, privateTarget, logAttempt, signal)
+    ?? recheckActionAuthorization({ action: actionName, source, auditTarget: privateTarget ? '' : target, audit: logAttempt, signal })
+  if (blocked) return blocked
 
+  const senti = window.senti
+  if (isEditorAction(actionName) && validatedArgs) {
     try {
       const res = await senti?.codeBridgeRequest?.(EDITOR_COMMANDS[actionName], validatedArgs)
       if (!res || typeof res.ok !== 'boolean' || typeof res.text !== 'string') {
@@ -303,35 +261,67 @@ export async function runAction(
     }
   }
 
-  // `remember` only appends a note to Sentinel's own local memory file; every
-  // other action changes or inspects desktop state and is surfaced + gated.
-  if (ACTION_PERMISSIONS[actionName] !== null) {
-    surfaceDesktopHud()
-    if (useSettingsStore.getState().confirmActions) {
-      const label = actionDisplayLabel(actionName)
-      const approved = await requestActionConfirmation({
-        action: actionName,
-        label,
-        target: summaryTarget,
-        summary: formatConfirmationSummary(actionName, label, summaryTarget),
-        source,
-        permissionKey: ACTION_PERMISSIONS[actionName] ?? null,
-      })
-      if (!approved) {
-        logAttempt(actionName, summaryTarget, source, 'rejected', CANCELLED_MESSAGE, 'user-cancelled')
-        return CANCELLED_MESSAGE
-      }
-    }
+  try {
+    return await performAction(actionName, args, source, summaryTarget, logAttempt, signal)
+  } catch {
+    const text = "That didn't work just now."
+    logAttempt(actionName, privateTarget ? '' : summaryTarget, source, 'failed', text)
+    return text
   }
+}
 
+async function closeForeground(source: ActionSource, audit: typeof logAttempt, signal?: AbortSignal): Promise<string> {
+  const name = 'close_current'
+  const check = () => recheckActionAuthorization({ action: name, source, audit, signal })
+  const notAllowed = check()
+  if (notAllowed) return notAllowed
+  let revoked = false
+  const unsubscribe = useSettingsStore.subscribe(state => {
+    if (!state.permissions.closeApps) revoked = true
+  })
+  const rejectRevoked = () => {
+    const text = 'Permission to close windows changed. Please ask again.'
+    audit(name, '', source, 'rejected', text, 'permission-denied')
+    return text
+  }
+  try {
+    const senti = window.senti
+    const target = await senti?.prepareCloseCurrentApp?.()
+    const beforePrompt = check()
+    if (beforePrompt) return beforePrompt
+    if (revoked) return rejectRevoked()
+    if (!target) {
+      const text = 'No eligible foreground window to close.'
+      audit(name, '', source, 'failed', text)
+      return text
+    }
+    const blocked = await authorize(name, source, target.label, true, audit, signal) ?? check()
+    if (blocked) return blocked
+    if (revoked) return rejectRevoked()
+    const result = await senti?.closeCurrentApp?.(target.token)
+    const text = result?.ok ? 'Close requested for the selected window.'
+      : result?.error === 'stale' ? 'That window is no longer available. Please ask again.'
+      : "I couldn't request that window to close."
+    audit(name, '', source, result?.ok ? 'executed' : 'failed', text)
+    return text
+  } catch {
+    const text = "I couldn't request that window to close."
+    audit(name, '', source, 'failed', text)
+    return text
+  } finally {
+    unsubscribe()
+  }
+}
+
+async function performAction(
+  actionName: string, args: Record<string, unknown>, source: ActionSource, summaryTarget: string,
+  logAttempt: typeof import('./actionConsent').logAttempt, signal?: AbortSignal,
+): Promise<string | null> {
+  const senti = window.senti
   switch (actionName) {
     case 'open_app':
     case 'close_app': {
-      const local = await performAppAction(
-        { name: actionName, args },
-        source,
-        { logUnknown: true, alreadyGated: true }
-      )
+      const local = await performAppAction(actionName, String(args.name ?? ''), source, true, logAttempt)
       return local.text
     }
 
@@ -371,21 +361,6 @@ export async function runAction(
       }
       const text = `I couldn't bring ${focusTarget} to the foreground.`
       logAttempt(actionName, focusTarget, source, 'failed', text)
-      return text
-    }
-
-    case 'close_current': {
-      const res = await senti?.closeCurrentApp?.()
-      if (res?.ok) {
-        const text = `Closed ${res.label}.`
-        logAttempt(actionName, res.label, source, 'executed', text)
-        return text
-      }
-      const text =
-        res?.error === 'nothing'
-          ? 'Nothing was in focus to close.'
-          : "I couldn't close the active app just now."
-      logAttempt(actionName, '', source, 'failed', text)
       return text
     }
 
@@ -528,16 +503,22 @@ export async function runAction(
     case 'screen_share': {
       const on = args.on !== false // default to starting
       if (on) {
-        const ok = await startScreenShare()
+        const ok = await startScreenShare(signal)
+        if (!ok && signal?.aborted) {
+          const text = 'The request ended before screen sharing could start.'
+          logAttempt(actionName, 'Start', source, 'rejected', text, 'user-cancelled')
+          return text
+        }
         const text = ok
           ? 'Sharing your screen — you can watch it from your phone now.'
           : "I couldn't start screen sharing."
         logAttempt(actionName, 'Start', source, ok ? 'executed' : 'failed', text)
         return text
       }
-      await stopScreenShare()
-      const text = 'Stopped sharing your screen.'
-      logAttempt(actionName, 'Stop', source, 'executed', text)
+      const closed = await stopManualScreenShare()
+      const text = closed ? 'Stopped manual screen sharing.'
+        : 'Stopped capture for the manual share, but the server did not confirm feed closure.'
+      logAttempt(actionName, 'Stop', source, closed ? 'executed' : 'failed', text)
       return text
     }
 
@@ -556,29 +537,23 @@ export async function runAction(
 
     case 'look_at_screen': {
       const question = String(args.question ?? '').trim()
-      const text = await lookAtScreen(question)
-      logAttempt(actionName, question.slice(0, 80) || 'Screen', source, 'executed', 'Analysed current screen.')
-      return text
+      const result = await lookAtScreen(question, signal)
+      const reason = result.cancelled ? 'user-cancelled' : result.revoked ? 'permission-denied' : undefined
+      logAttempt(actionName, 'Screen', source, reason ? 'rejected' : result.ok ? 'executed' : 'failed',
+        result.ok ? 'Analysed current screen.' : result.text, reason)
+      return result.text
     }
 
     case 'remember': {
-      // Not a system action — just saving a fact. No permission gate; it only
-      // ever writes to Senti's local memory file, nothing on the machine.
-      const fact = String(args.fact ?? '').trim()
-      if (!fact) return null
-      await senti?.memoryAdd?.(fact)
-      return null
-    }
-
-    case 'set_reminder': {
-      // For phrasing the local fast path did not recognise. The model passes
-      // the time as it was said and it is parsed here, by the same parser — a
-      // time that does not parse is refused ("I didn't catch when"), never
-      // scheduled. Like `remember`, it only writes to Sentinel's own file.
-      const outcome = await scheduleFromModel(args)
-      const target = [args.task, args.when].filter((v) => typeof v === 'string' && v.trim()).join(' — ').slice(0, 80)
-      logAttempt(actionName, target || 'Reminder', source, outcome.ok ? 'executed' : 'failed', outcome.text)
-      return outcome.text
+      const fact = typeof args.fact === 'string' ? args.fact.trim().slice(0, 300) : ''
+      if (!fact) {
+        const text = 'There was no note to save.'
+        logAttempt(actionName, '', source, 'rejected', text, 'invalid-args')
+        return text
+      }
+      const saved = await senti?.memoryAdd?.(fact)
+      logAttempt(actionName, '', source, saved ? 'executed' : 'failed', saved ? 'Saved a memory locally.' : 'Could not save a memory.')
+      return saved ? null : "I couldn't save that memory."
     }
 
     case 'empty_recycle_bin': {

@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RemoteKeyboard, type InputEvent } from '../../../electron/remoteKeyboard'
-import { endControlSession, startRemoteHost, stopRemoteHost } from '../remoteHost'
+import { endControlSession, hasRemoteInput, startRemoteHost, stopRemoteHost } from '../remoteHost'
 
 const m = vi.hoisted(() => ({
   api: vi.fn(), startPeer: vi.fn(), capture: vi.fn(), release: vi.fn(),
-  pause: vi.fn(), fast: vi.fn(), observe: vi.fn(), close: vi.fn(),
+  pause: vi.fn(), observe: vi.fn(), close: vi.fn(),
   remoteInput: vi.fn(), resetRemoteKeyState: vi.fn(), remoteInputStop: vi.fn(), keepAwake: vi.fn(),
 }))
 vi.mock('../api', () => ({ api: m.api }))
 vi.mock('../webrtc', () => ({ startHostPeer: m.startPeer }))
 vi.mock('../screenShare', () => ({
-  getScreenStream: m.capture, releaseRemoteScreen: m.release, onScreenShareChange: m.observe,
-  setFastFrames: m.fast, pauseFrameUpload: m.pause, setQuality: vi.fn(), QUALITY: {},
+  getScreenStream: m.capture, releaseRemoteScreen: m.release, onRemoteScreenChange: m.observe,
+  pauseRemoteFrameUpload: m.pause, setQuality: vi.fn(), QUALITY: {},
 }))
 let id: string
 let index = 0
@@ -33,6 +33,7 @@ afterEach(() => { stopRemoteHost(); vi.useRealTimers(); vi.unstubAllGlobals() })
 describe('host session ownership', () => {
   it('stops HTTP input when ready, restores it on loss, and rechecks permission independently', async () => {
     startRemoteHost(); await vi.advanceTimersByTimeAsync(950)
+    expect(m.capture).toHaveBeenCalledWith(id)
     expect(calls('/input')).toHaveLength(4)
     expect(calls('/session')).toHaveLength(1)
     const [, , input, ready] = m.startPeer.mock.calls[0]
@@ -139,6 +140,18 @@ describe('host session ownership', () => {
     ready(false) // lose the connection with both keys physically down
     await vi.advanceTimersByTimeAsync(2000)
     expect(lines).toEqual(['D 0x11', 'D 0x57', 'U 0x57', 'U 0x11']) // no runaway repeat
+  })
+
+  it('keeps local permission grants blocked until the injector confirms drain', async () => {
+    let drained!: (ok: boolean) => void
+    m.remoteInputStop.mockReturnValueOnce(new Promise(resolve => { drained = resolve }))
+    startRemoteHost(); await vi.advanceTimersByTimeAsync(1)
+    expect(hasRemoteInput()).toBe(true)
+    await endControlSession()
+    expect(hasRemoteInput()).toBe(true)
+    drained(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(hasRemoteInput()).toBe(false)
   })
 
   it('ends the verified session on explicit capture stop rather than reacquiring', async () => {

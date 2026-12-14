@@ -172,7 +172,14 @@ function UpdateSection() {
                 : ''}
             </span>
           </div>
-          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full border border-line-subtle bg-bg-panel">
+          <div
+            role="progressbar"
+            aria-label="Update download progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={pct ?? undefined}
+            className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full border border-line-subtle bg-bg-panel"
+          >
             <div
               className="h-full rounded-full bg-accent transition-[width] duration-200"
               style={{ width: `${pct !== null ? pct : 25}%` }}

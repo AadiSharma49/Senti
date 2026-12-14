@@ -13,7 +13,7 @@ export default function SiteFooter() {
           <a href="/#features" className="transition hover:text-primary">
             Features
           </a>
-          <a href="/#download" className="transition hover:text-primary">
+          <a href="/download" className="transition hover:text-primary">
             Download
           </a>
           <a href="/login" className="transition hover:text-primary">

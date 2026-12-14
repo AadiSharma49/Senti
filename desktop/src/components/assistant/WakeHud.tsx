@@ -226,7 +226,10 @@ export default function WakeHud() {
           {/* What it's doing / what it heard */}
           <div className="-mt-2 flex max-w-[340px] flex-col items-center gap-1.5 text-center">
             <div className="flex items-center gap-1.5">
-              <div className="rounded-full border border-line-accent bg-bg-panel px-3 py-0.5 font-mono text-[0.65rem] font-semibold uppercase tracking-[0.28em] text-accent backdrop-blur-md">
+              <div
+                role="status"
+                className="rounded-full border border-line-accent bg-bg-panel px-3 py-0.5 font-mono text-[0.65rem] font-semibold uppercase tracking-[0.28em] text-accent backdrop-blur-md"
+              >
                 {STATUS[state] ?? 'Sentinel'}
               </div>
               <ConnectivityBadge testId="hud-connectivity" className="bg-bg-panel" />

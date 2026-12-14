@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { POST } from '../../dashboard/app/api/device/chat/route'
+import { POST as vision } from '../../dashboard/app/api/device/vision/route'
 
 /**
  * The server half of "the model is unreachable": the real chat route, with
@@ -7,20 +8,24 @@ import { POST } from '../../dashboard/app/api/device/chat/route'
  * only as a sentence the desktop would otherwise read out as if it were the
  * answer — and it must not spend more of the wait voicing the apology.
  */
-const { model, speech, web } = vi.hoisted(() => ({ model: vi.fn(), speech: vi.fn(), web: vi.fn() }))
+const { model, speech, web, describeImage } = vi.hoisted(() => ({
+  model: vi.fn(), speech: vi.fn(), web: vi.fn(), describeImage: vi.fn(),
+}))
 vi.mock('next/server', () => ({ NextResponse: Response }))
 vi.mock('@/lib/deviceAuth', () => ({ authenticateDevice: async () => ({ ok: true, device: { id: 'pc', userId: 'u' } }), NO_STORE: {} }))
 vi.mock('@/lib/prisma', () => ({ prisma: { user: { findUnique: async () => null }, device: { findMany: async () => [] } } }))
 vi.mock('@/lib/llm', () => ({ llmChatRich: model }))
 vi.mock('@/lib/tts', () => ({ generateSpeech: speech }))
-vi.mock('@/lib/websearch', () => ({ webSearchEnabled: false, answerFromWeb: web }))
+vi.mock('@/lib/websearch', () => ({ webSearchEnabled: true, answerFromWeb: web }))
+vi.mock('@/lib/vision', () => ({ describeImage, describeScreenContext: vi.fn() }))
+vi.mock('@/lib/ratelimit', () => ({ rateLimit: () => ({ ok: true }) }))
 vi.mock('@/lib/editorChatTools', () => import('../../dashboard/lib/editorChatTools'))
 vi.mock('@/lib/http', () => import('../../dashboard/lib/http'))
 vi.mock('@/lib/deadline', () => import('../../dashboard/lib/deadline'))
 
-async function chat(content = 'what should I have for dinner') {
+async function chat(content = 'what should I have for dinner', context?: Record<string, unknown>) {
   const res = await POST(new Request('http://localhost/api/device/chat', {
-    method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content }] }),
+    method: 'POST', body: JSON.stringify({ ...context, messages: [{ role: 'user', content }] }),
   }))
   return { status: res.status, body: await res.json() }
 }
@@ -76,4 +81,44 @@ it('gives every model call for one reply the same deadline, and the voice only w
   const [, voiceBudget] = speech.mock.calls[0]
   expect(voiceBudget).toBeGreaterThan(0)
   expect(voiceBudget).toBeLessThanOrEqual(22_000)
+})
+
+const privateText = 'private content in the model prompt'
+it.each([
+  ['clipboard', { clipboard: { text: privateText, chars: privateText.length, truncated: false } }],
+  ['screen context', { screenContext: { summary: privateText } }],
+  ['system vitals', { system: privateText }],
+])('does not synthesize a reply that can quote %s', async (_label, context) => {
+  model.mockResolvedValue({ text: privateText, toolCall: null })
+
+  const { status, body } = await chat('what did I ask about', context)
+
+  expect(status).toBe(200)
+  expect(model.mock.lastCall?.[0].system).toContain(privateText)
+  expect(body).toMatchObject({ reply: privateText, audio: null })
+  expect(speech).not.toHaveBeenCalled()
+})
+
+it('also leaves a web answer text-only when the input included private context', async () => {
+  model.mockResolvedValue({ text: '', toolCall: { name: 'ask_web', args: { question: 'what is the weather?' } } })
+  web.mockResolvedValue('Sunny.')
+
+  const { body } = await chat('how is the weather', { screenContext: { summary: privateText } })
+
+  expect(web).toHaveBeenCalledOnce()
+  expect(body).toMatchObject({ reply: 'Sunny.', audio: null })
+  expect(speech).not.toHaveBeenCalled()
+})
+
+it('keeps the vision answer text-only because it may quote the screen', async () => {
+  describeImage.mockResolvedValue(privateText)
+
+  const res = await vision(new Request('http://localhost/api/device/vision', {
+    method: 'POST', body: JSON.stringify({ image: 'data:image/jpeg;base64,AAAA' }),
+  }))
+
+  expect(res.status).toBe(200)
+  expect(describeImage).toHaveBeenCalledOnce()
+  expect(await res.json()).toMatchObject({ reply: privateText, audio: null })
+  expect(speech).not.toHaveBeenCalled()
 })

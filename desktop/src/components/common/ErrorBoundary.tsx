@@ -28,6 +28,7 @@ export default class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       return (
         <div
+          role="alert"
           style={{
             background: '#0C0C0E',
             color: '#F5F3EE',

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { askSenti } from '../src/services/assistantService'
+import { noteNetwork } from '../src/services/connectivity'
 
 const api = vi.fn()
 const autonomous = () => askSenti([], 'en-US', undefined, undefined, false, () => true)
@@ -37,4 +38,49 @@ it.each([undefined, '', '  \n'])('discards textless autonomous replies (%j), inc
 it('keeps a successful guarded reply', async () => {
   api.mockResolvedValue({ ok: true, data: { reply: '  Take a break.  ', ...media } })
   expect(await autonomous()).toEqual({ text: 'Take a break.', ...media })
+})
+
+it('stops waiting for a canceled voice request and discards its late action', async () => {
+  const controller = new AbortController()
+  let answer!: (value: unknown) => void
+  let started!: () => void
+  const posted = new Promise<void>(resolve => { started = resolve })
+  api.mockImplementationOnce(() => {
+    started()
+    return new Promise(resolve => { answer = resolve })
+  })
+  const reply = askSenti([], 'en-US', null, undefined, true, undefined, null, controller.signal)
+  await posted
+  expect(api.mock.lastCall?.[0]).not.toHaveProperty('proactive')
+
+  controller.abort()
+  expect(await reply).toEqual(empty)
+  answer({ ok: true, status: 200, data: { ...media, reply: 'Late answer' } })
+})
+
+it('does not accept external audio for a private reply, even from an older server', async () => {
+  api.mockResolvedValue({ ok: true, data: { reply: 'Private result.', audio: media.audio } })
+
+  expect(await askSenti([], 'en-US', 'Private PC vitals')).toEqual({
+    text: 'Private result.', audio: null, action: null, localOnly: true,
+  })
+})
+
+it('does not post after its async offline recheck succeeds for a stopped turn', async () => {
+  const controller = new AbortController()
+  let answer!: (value: unknown) => void
+  let started!: () => void
+  const probing = new Promise<void>(resolve => { started = resolve })
+  noteNetwork('unreachable')
+  api.mockImplementationOnce(() => {
+    started()
+    return new Promise(resolve => { answer = resolve })
+  })
+  const reply = askSenti([], 'en-US', 'Private PC vitals', undefined, true, undefined, null, controller.signal)
+  await probing
+  controller.abort()
+  answer({ status: 200 })
+
+  expect(await reply).toEqual(empty)
+  expect(api.mock.calls.map(([request]) => request.path)).toEqual(['/api/device/ping'])
 })

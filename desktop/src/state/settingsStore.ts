@@ -110,6 +110,7 @@ export interface SettingsState {
     closeApps: boolean
     cleanup: boolean
     files: boolean
+    remoteFiles: boolean
     codeBridge: boolean
     seeScreen: boolean
     watchScreen: boolean
@@ -122,8 +123,13 @@ export interface SettingsState {
   }
 
   showWork: boolean
-  /** Require interactive confirmation on the desktop before executing state-changing actions. */
+  /** Require interactive confirmation on the desktop before executing actions. */
   confirmActions: boolean
+  /**
+   * Keep a local, searchable history of conversations on this PC. Private
+   * turns are never logged either way; this decides whether the rest is.
+   */
+  conversationHistory: boolean
 
   quietHours: QuietHours
   proactivePolicySaveFailed: boolean
@@ -143,6 +149,7 @@ export interface SettingsState {
   setPermissions: (p: Partial<SettingsState['permissions']>) => void
   setShowWork: (on: boolean) => void
   setConfirmActions: (on: boolean) => void
+  setConversationHistory: (on: boolean) => void
   setSetupCompleted: (completed: boolean) => void
   markPermissionsReviewed: () => void
   resetConfiguration: () => void
@@ -220,6 +227,7 @@ export const DEFAULT_PERMISSIONS: SettingsState['permissions'] = {
   closeApps: false,
   cleanup: false,
   files: true,
+  remoteFiles: false,
   codeBridge: false,
   seeScreen: true,
   watchScreen: false,
@@ -289,6 +297,8 @@ export const loadPermissions = (policy = loadPolicy().policy): SettingsState['pe
   const merged: SettingsState['permissions'] = {
     ...DEFAULT_PERMISSIONS,
     ...stored,
+    // A legacy local-files grant (or a malformed saved value) is not remote consent.
+    remoteFiles: stored?.remoteFiles === true,
     proactive: policy.enabled,
   }
 
@@ -319,6 +329,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   permissionsReviewed: safe<boolean>('senti:permissionsReviewed', false),
   showWork: safe<boolean>('senti:showWork', true),
   confirmActions: safe<boolean>('senti:confirmActions', false),
+  conversationHistory: safe<boolean>('senti:conversationHistory', true),
 
   quietHours: initialPolicy.policy.quietHours,
   proactivePolicySaveFailed: initialPolicy.saveFailed,
@@ -396,6 +407,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setConfirmActions: (on) => {
     persist('senti:confirmActions', on)
     set({ confirmActions: on })
+  },
+
+  setConversationHistory: (on) => {
+    persist('senti:conversationHistory', on)
+    set({ conversationHistory: on })
   },
 
   setPermissions: (p) => {

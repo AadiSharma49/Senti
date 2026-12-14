@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InputOrder, RemoteKeyboard } from '../remoteKeyboard'
-import { drainInjector } from '../drainInjector'
+import { drainInjector, INJECTOR_DRAINED } from '../drainInjector'
 
 // No Electron, PowerShell or real OS input in these tests.
 describe('remote key writer', () => {
@@ -66,12 +66,13 @@ describe('remote key writer', () => {
     const child = Object.assign(new EventEmitter(), { stdin: { end: () => lines.push('EOF') }, kill: vi.fn() })
     keys.handle({ t: 'keydown', k: 'x', mods: ['ctrl'] })
     let stopped = false
-    const drain = drainInjector(child as unknown as ChildProcess, () => keys.reset()).then(() => { stopped = true })
+    const drain = drainInjector(child as unknown as ChildProcess, () => keys.reset()).then(safe => { stopped = safe })
     vi.advanceTimersByTime(3000)
     expect(lines).toEqual(['D 0x11', 'D 0x58', 'U 0x58', 'U 0x11', 'EOF'])
     expect(stopped).toBe(false)
-    child.emit('close')
+    child.emit('close', INJECTOR_DRAINED, null)
     await drain
+    expect(stopped).toBe(true)
     expect(child.kill).not.toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
   })
@@ -79,7 +80,14 @@ describe('remote key writer', () => {
     const child = Object.assign(new EventEmitter(), { stdin: { end: vi.fn() }, kill: vi.fn() })
     const drain = drainInjector(child as unknown as ChildProcess, () => {})
     vi.runAllTimers()
-    await drain
+    await expect(drain).resolves.toBe(false)
     expect(child.kill).toHaveBeenCalledTimes(1)
+  })
+  it('does not treat an unexpected exit as a confirmed drain', async () => {
+    const child = Object.assign(new EventEmitter(), { stdin: { end: vi.fn() }, kill: vi.fn() })
+    const drain = drainInjector(child as unknown as ChildProcess, () => {})
+    child.emit('close', 0, null)
+    await expect(drain).resolves.toBe(false)
+    expect(child.kill).not.toHaveBeenCalled()
   })
 })

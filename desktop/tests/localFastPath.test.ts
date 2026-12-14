@@ -82,7 +82,7 @@ it('answers the time from local data with no model round-trip and no system snap
   expect(said()).toEqual(["It's 3:42 PM."])
   expect(ask).not.toHaveBeenCalled()
   expect(systemInfo).not.toHaveBeenCalled()
-  expect(activity).toHaveBeenCalledWith("It's 3:42 PM.", false)
+  expect(activity).toHaveBeenCalledWith('Voice request finished', false)
 })
 
 it('answers battery and volume locally', async () => {

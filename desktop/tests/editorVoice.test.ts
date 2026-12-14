@@ -108,5 +108,5 @@ it('does not give private text to the default voice when no offline voice exists
   vi.stubGlobal('SpeechSynthesisUtterance', Utter)
   vi.stubGlobal('window', { speechSynthesis: { getVoices: () => [{ name: 'Cloud', lang: 'en-US', localService: false }], speak: tts, cancel() {} } })
   await say({ text: 'PRIVATE_FIXTURE', audio: null, localOnly: true }, 'en-US')
-  expect(tts.mock.calls.map(([u]) => u.text)).toEqual(['The editor result is on screen. No offline voice is available.'])
+  expect(tts.mock.calls.map(([u]) => u.text)).toEqual(['The result is on screen. No offline voice is available.'])
 })

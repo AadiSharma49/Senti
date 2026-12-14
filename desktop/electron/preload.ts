@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveTypes'
+import type { ConversationTurn } from '../../shared/conversationTypes'
 
 /**
  * The renderer's entire view of the outside world.
@@ -41,6 +42,10 @@ contextBridge.exposeInMainWorld('senti', {
   hudHide: () => ipcRenderer.invoke('senti:hud-hide'),
   /** Temporarily accept pointer/keyboard events on the HUD for an interactive confirmation prompt. */
   setHudInteractive: (interactive: boolean) => ipcRenderer.invoke('senti:set-hud-interactive', interactive),
+  /** Suspend Sentinel's own injector for one desktop confirmation, then verify/release that lease. */
+  beginActionConfirmationInput: (id: string) => ipcRenderer.invoke('senti:action-confirmation-input-begin', id),
+  isActionConfirmationInputHeld: (id: string) => ipcRenderer.sendSync('senti:action-confirmation-input-held', id) === true,
+  endActionConfirmationInput: (id: string) => ipcRenderer.invoke('senti:action-confirmation-input-end', id),
   /** Fully hide the Sentinel window — it keeps listening in the background. */
   hideWindow: () => ipcRenderer.invoke('senti:hide-window'),
   /** Restore the Sentinel window to HUD mode after it was hidden. */
@@ -135,6 +140,11 @@ contextBridge.exposeInMainWorld('senti', {
   memoryUpdate: (id: string, text: string) => ipcRenderer.invoke('senti:memory-update', id, text),
   memoryClear: () => ipcRenderer.invoke('senti:memory-clear'),
 
+  /** The searchable conversation log — a local history, never sent anywhere by these calls. */
+  conversationList: () => ipcRenderer.invoke('senti:conversation-list'),
+  conversationAppend: (turns: ConversationTurn[]) => ipcRenderer.invoke('senti:conversation-append', turns),
+  conversationClear: () => ipcRenderer.invoke('senti:conversation-clear'),
+
   /** The local, aggregated activity journal Senti learns your habits from. */
   // Like a learned insert, commit this sample in order with consent changes.
   activityRecord: async (process: string, title: string, minutes: number) =>
@@ -149,8 +159,9 @@ contextBridge.exposeInMainWorld('senti', {
   focusWindow: (target: string | { name?: string; title?: string; app?: string }) =>
     ipcRenderer.invoke('senti:focus-window', target),
   closeApp: (name: string) => ipcRenderer.invoke('senti:close-app', name),
-  /** Close whatever window is in the foreground right now. */
-  closeCurrentApp: () => ipcRenderer.invoke('senti:close-current-app'),
+  /** Snapshot the foreground window before showing or focusing the approval HUD. */
+  prepareCloseCurrentApp: () => ipcRenderer.invoke('senti:prepare-close-current-app'),
+  closeCurrentApp: (token: string) => ipcRenderer.invoke('senti:close-current-app', token),
   /** Minimise every window — back to the desktop. */
   showDesktop: () => ipcRenderer.invoke('senti:show-desktop'),
   cleanTemp: () => ipcRenderer.invoke('senti:clean-temp'),
@@ -210,6 +221,16 @@ contextBridge.exposeInMainWorld('senti', {
     const handler = (_e: unknown, pending: unknown) => cb(pending)
     ipcRenderer.on('senti:reminders-changed', handler)
     return () => ipcRenderer.removeListener('senti:reminders-changed', handler)
+  },
+  onTrayStopCapture: (cb: () => void) => {
+    const handler = () => cb()
+    ipcRenderer.on('senti:tray-stop-capture', handler)
+    return () => ipcRenderer.removeListener('senti:tray-stop-capture', handler)
+  },
+  onTrayReminderCancelled: (cb: (ok: boolean) => void) => {
+    const handler = (_e: unknown, ok: unknown) => cb(ok === true)
+    ipcRenderer.on('senti:tray-reminder-cancelled', handler)
+    return () => ipcRenderer.removeListener('senti:tray-reminder-cancelled', handler)
   },
   onReminderDue: (cb: () => void) => {
     const handler = () => cb()

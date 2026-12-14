@@ -4,9 +4,9 @@ import {
   onScreenCaptureChange,
   onScreenShareChange,
   onScreenUploadIssue,
-  stopScreenShare,
   type ScreenUploadIssue,
 } from '../../services/screenShare'
+import { stopShareFromControls } from '../../services/screenShareControls'
 import { useSettingsStore } from '../../state/settingsStore'
 
 /**
@@ -47,7 +47,7 @@ export default function ScreenShareIndicator() {
     if (!sharing && useSettingsStore.getState().permissions.watchScreen) {
       useSettingsStore.getState().setPermissions({ watchScreen: false })
     }
-    void stopScreenShare()
+    void stopShareFromControls()
   }
 
   const trouble = sharing && issue ? issue : null

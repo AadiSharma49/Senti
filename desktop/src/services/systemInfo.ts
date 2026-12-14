@@ -1,5 +1,34 @@
 import type { SystemSnapshot } from '../vite-env'
 import { habitsContext } from './reflection'
+import { authorizeAction, logAttempt, recheckActionAuthorization } from './actionConsent'
+import { normalizeCommand } from './localCommands'
+
+/** Cloud diagnostics are purpose-bound; a general chat must not collect activity history or foreground titles. */
+export async function systemContextForRequest(text: string, signal?: AbortSignal): Promise<{ system?: string; denied?: string }> {
+  if (!/^(?:why is (?:my |this )(?:computer|pc|laptop) (?:so )?slow|(?:check|show me|tell me) (?:my |the |this )?(?:pc vitals|system vitals|system performance|memory usage|disk usage))$/.test(normalizeCommand(text))) return {}
+  const action = 'read_system_context'
+  const check = () => recheckActionAuthorization({ action, source: 'voice', auditTarget: 'PC vitals', signal })
+  const denied = await authorizeAction({
+    action, source: 'voice', target: 'PC vitals', signal,
+    summary: 'Read PC vitals, including process names, and use them to answer this question on the server.',
+  }) ?? check()
+  if (denied) return { denied }
+  try {
+    const snap = await window.senti?.systemInfo?.(false)
+    const interrupted = check()
+    if (interrupted) return { denied: interrupted }
+    if (snap) {
+      // Only vitals, not active-window details or the local activity journal.
+      const system = describeSystem({ ...snap, activeWindow: undefined, habits: undefined })
+      logAttempt(action, 'PC vitals', 'voice', 'executed', 'Read PC vitals for this answer.')
+      return { system }
+    }
+  } catch {
+    // Not all platform bridges can supply vitals.
+  }
+  logAttempt(action, 'PC vitals', 'voice', 'failed', 'Could not read PC vitals.')
+  return {}
+}
 
 /**
  * systemInfo — a factual snapshot of THIS machine, gathered in the Electron

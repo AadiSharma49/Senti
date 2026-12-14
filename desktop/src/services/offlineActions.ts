@@ -177,16 +177,17 @@ export function matchOfflineAction(raw: string): OfflineAction | null {
  * happened — or null when it is not one of these, so the caller can say that
  * the model is unavailable instead.
  */
-export async function answerOfflineAction(raw: string): Promise<Reply | null> {
+export async function answerOfflineAction(raw: string, signal?: AbortSignal): Promise<Reply | null> {
+  if (signal?.aborted) return null
   const action = matchOfflineAction(raw)
   if (!action) return null
   let outcome: string | null
   try {
-    outcome = await runAction(action, 'voice')
+    outcome = await runAction(action, 'voice', signal)
   } catch {
     outcome = "That didn't work just now."
   }
   // `remember` writes to Sentinel's own memory file and has nothing to report.
   const text = outcome ?? (action.name === 'remember' ? "Got it — I'll remember that." : 'Done.')
-  return { text, audio: null, action: null }
+  return { text, audio: null, action: null, ...(action.name === 'remember' ? { private: true } : {}) }
 }

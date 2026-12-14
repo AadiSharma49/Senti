@@ -99,16 +99,24 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
   // rate the PC uploads. Cheap because it's one small JPEG per tick.
   useEffect(() => {
     let alive = true
+    let nextRead = 0
+    const appliedReads = new Map<string, number>()
     const pull = async () => {
       for (const d of devices) {
+        if (!alive) return
+        const read = ++nextRead
+        let frame: string | null = null
         try {
           const res = await fetch(`/api/screen?deviceId=${d.id}`, { cache: 'no-store' })
-          if (!res.ok || !alive) continue
-          const data = await res.json()
-          setScreens((s) => ({ ...s, [d.id]: { frame: data.frame ?? null, sharing: !!data.sharing } }))
+          const data = res.ok ? await res.json() : null
+          if (data?.sharing === true && typeof data.frame === 'string') frame = data.frame
         } catch {
-          // keep the last frame
+          // A failed poll cannot confirm the feed is still live.
         }
+        // A late poll must not restore pixels after a newer poll cleared them.
+        if (!alive || read < (appliedReads.get(d.id) ?? 0)) continue
+        appliedReads.set(d.id, read)
+        setScreens((s) => ({ ...s, [d.id]: { frame, sharing: frame !== null } }))
       }
     }
     const t = setInterval(pull, 1200)
@@ -201,7 +209,7 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
               {screens[d.id]?.frame ? (
                 <img
                   src={screens[d.id].frame as string}
-                  alt="Live screen"
+                  alt={`Live screen of ${d.name}`}
                   className="w-full rounded-ds-md border border-line"
                 />
               ) : (
@@ -209,7 +217,14 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
                   {live ? 'Tap “Share screen” to see this PC live.' : 'PC offline.'}
                 </div>
               )}
-              {sent[d.id] && <div className="mt-2.5 font-mono text-xs text-accent">{sent[d.id]}</div>}
+              <div
+                role="status"
+                className={
+                  sent[d.id] ? 'mt-2.5 font-mono text-xs text-accent' : 'sr-only font-mono text-xs'
+                }
+              >
+                {sent[d.id]}
+              </div>
             </div>
           </Card>
         )

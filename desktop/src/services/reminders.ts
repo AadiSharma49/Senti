@@ -9,6 +9,7 @@ import {
   type ReminderAddFailure,
   type ReminderKind,
 } from '../../../shared/reminderTypes'
+import { authorizeAction, logAttempt, recheckActionAuthorization, type ActionSource } from './actionConsent'
 import { deviceLang } from './greetingService'
 import { parseWhenPhrase, resolveWhen, type ReminderCommand, type Unclear, type WhenFailure, type WhenSpec } from './reminderParse'
 
@@ -180,15 +181,48 @@ export interface ScheduleOutcome {
   text: string
 }
 
+const REMINDER_ACTION = {
+  set: 'set_reminder',
+  list: 'list_reminders',
+  cancel: 'cancel_reminder',
+} as const
+// Spoken replies and live prompts may contain private content; persisted audit entries must not.
+const AUDIT_TARGET = 'Reminders'
+
+function scheduleFailure(text: string, source: ActionSource): ScheduleOutcome {
+  logAttempt(REMINDER_ACTION.set, AUDIT_TARGET, source, 'failed', 'Reminder was not set.')
+  return { ok: false, text }
+}
+
 async function schedule(
-  kind: ReminderKind, text: string, link: string, when: WhenSpec, now: number
+  kind: ReminderKind, text: string, link: string, when: WhenSpec, now: number | undefined, source: ActionSource, signal?: AbortSignal,
 ): Promise<ScheduleOutcome> {
-  const resolved = resolveWhen(when, now)
-  if (!resolved.ok) return { ok: false, text: whenFailureReply(resolved) }
+  const heardAt = now ?? Date.now()
+  const resolved = resolveWhen(when, heardAt)
+  if (!resolved.ok) return scheduleFailure(whenFailureReply(resolved), source)
   const durationMs = when.type === 'in' ? when.ms : undefined
-  const result = await window.senti.reminderAdd({ kind, text, dueAt: resolved.dueAt, durationMs })
-  if (!result?.ok) return { ok: false, text: addFailureReply(result?.reason ?? 'storage') }
-  return { ok: true, text: confirmation(result.reminder, link, when.type === 'in', now) }
+  const timing = durationMs === undefined
+    ? describeMoment(resolved.dueAt, heardAt, deviceLang())
+    : `${kind === 'timer' ? 'for' : 'in'} ${describeDuration(durationMs)}`
+  const denied = await authorizeAction({
+    action: REMINDER_ACTION.set,
+    source,
+    target: text,
+    summary: `Set ${kind === 'alarm' ? 'an' : 'a'} ${kind} ${timing}.`,
+    auditTarget: AUDIT_TARGET,
+    signal,
+  }) ?? recheckActionAuthorization({ action: REMINDER_ACTION.set, source, auditTarget: AUDIT_TARGET, signal })
+  if (denied !== null) return { ok: false, text: denied }
+
+  // A relative delay starts when approved. Absolute times must not silently
+  // move to a different day if their original due time passes during approval.
+  const startsAt = durationMs === undefined ? heardAt : (now ?? Date.now())
+  const dueAt = durationMs === undefined ? resolved.dueAt : startsAt + durationMs
+  const result = await window.senti.reminderAdd({ kind, text, dueAt, durationMs })
+  if (!result?.ok) return scheduleFailure(addFailureReply(result?.reason ?? 'storage'), source)
+  const reply = confirmation(result.reminder, link, when.type === 'in', startsAt)
+  logAttempt(REMINDER_ACTION.set, AUDIT_TARGET, source, 'executed', 'Reminder set.')
+  return { ok: true, text: reply }
 }
 
 /**
@@ -196,50 +230,109 @@ async function schedule(
  * build has no reminder bridge at all (a browser preview, an older main
  * process) — then the turn goes on to the model as it always did.
  */
-export async function answerReminderCommand(command: ReminderCommand, now = Date.now()): Promise<string | null> {
+export async function answerReminderCommand(command: ReminderCommand, now?: number, signal?: AbortSignal): Promise<string | null> {
   const bridge = window.senti
   if (typeof bridge?.reminderAdd !== 'function' || typeof bridge.reminderList !== 'function') return null
+  if (command.type === 'unclear') return unclearReply(command.why, command.kind)
 
+  const action = REMINDER_ACTION[command.type]
+  const source = 'voice'
+  const check = () => recheckActionAuthorization({ action, source, auditTarget: AUDIT_TARGET, signal })
+  const heardAt = now ?? Date.now()
+  const scope = command.kind === 'any' ? 'reminders, timers, and alarms' : NOUN[command.kind][1]
   try {
     switch (command.type) {
-      case 'unclear':
-        return unclearReply(command.why, command.kind)
-
       case 'set':
-        return (await schedule(command.kind, command.text, command.link, command.when, now)).text
+        return (await schedule(command.kind, command.text, command.link, command.when, now, source, signal)).text
 
       case 'list': {
+        const denied = await authorizeAction({
+          action, source, signal, summary: `List pending ${scope}.`, auditTarget: AUDIT_TARGET,
+        }) ?? check()
+        if (denied !== null) return denied
+
         const pending = (await bridge.reminderList()).filter((r) => command.kind === 'any' || r.kind === command.kind)
-        if (pending.length === 0) {
-          return command.kind === 'timer' ? 'You have no timers running.' : `You have no ${NOUN[command.kind][1]} set.`
-        }
-        return `You have ${counted(pending.length, command.kind)}: ${listed(pending, now)}.`
+        const reply = pending.length === 0
+          ? command.kind === 'timer' ? 'You have no timers running.' : `You have no ${NOUN[command.kind][1]} set.`
+          : `You have ${counted(pending.length, command.kind)}: ${listed(pending, heardAt)}.`
+        logAttempt(action, AUDIT_TARGET, source, 'executed', 'Listed pending reminders.')
+        return reply
       }
 
       case 'cancel': {
+        const denied = await authorizeAction({
+          action,
+          source,
+          signal,
+          summary: command.all
+            ? `Cancel all pending ${scope}.`
+            : `Look up pending ${scope} to find a match for cancellation.`,
+          auditTarget: AUDIT_TARGET,
+        }) ?? check()
+        if (denied !== null) return denied
+
+        const noCancellation = (reply: string): string => {
+          logAttempt(action, AUDIT_TARGET, source, 'failed', 'No reminders were cancelled.')
+          return reply
+        }
         const pending = await bridge.reminderList()
+        const interrupted = check()
+        if (interrupted) return interrupted
         const ofKind = pending.filter((r) => command.kind === 'any' || r.kind === command.kind)
-        if (ofKind.length === 0) return `You don't have any ${NOUN[command.kind][1]} to cancel.`
+        if (ofKind.length === 0) return noCancellation(`You don't have any ${NOUN[command.kind][1]} to cancel.`)
 
         const matches = command.all ? ofKind : matchForCancel(command, pending)
         if (matches.length === 0) {
-          return `I couldn't find that one. You have ${counted(ofKind.length, command.kind)}: ${listed(ofKind, now)}.`
+          return noCancellation(`I couldn't find that one. You have ${counted(ofKind.length, command.kind)}: ${listed(ofKind, heardAt)}.`)
         }
         // More than one fits and none was singled out: ask, and cancel nothing.
         if (matches.length > 1 && !command.all) {
-          return `You have ${counted(matches.length, command.kind)}: ${listed(matches, now)}. Which one should I cancel?`
+          return noCancellation(`You have ${counted(matches.length, command.kind)}: ${listed(matches, heardAt)}. Which one should I cancel?`)
         }
+        if (!command.all) {
+          // The lookup consent does not authorize a mutation. Show which exact
+          // item matched before cancelling it. A batch was already approved by scope.
+          const [match] = matches
+          const denied = await authorizeAction({
+            action,
+            source,
+            signal,
+            target: `${reminderLabel(match)} ${describeMoment(match.dueAt, heardAt, deviceLang())}`,
+            summary: `Cancel this pending ${match.kind}.`,
+            auditTarget: AUDIT_TARGET,
+          }) ?? check()
+          if (denied !== null) return denied
+        }
+
         const cancelled: Reminder[] = []
+        let errors = 0
         for (const reminder of matches) {
-          if (await bridge.reminderCancel(reminder.id)) cancelled.push(reminder)
+          if (signal?.aborted) break
+          try {
+            if (await bridge.reminderCancel(reminder.id)) cancelled.push(reminder)
+          } catch {
+            errors++
+          }
         }
-        if (cancelled.length === 0) return 'That one has already gone off.'
-        if (cancelled.length === 1) return `Okay — cancelled ${named(cancelled[0], now)}.`
-        return `Okay — cancelled all ${cancelled.length} ${NOUN[command.kind][1].replace(' or ', ' and ')}.`
+        if (cancelled.length !== matches.length) {
+          const notCancelled = matches.length - cancelled.length
+          if (cancelled.length === 0 && errors === 0 && matches.length === 1 && !signal?.aborted) {
+            return noCancellation('That one has already gone off.')
+          }
+          const summary = `Cancelled ${cancelled.length} of ${matches.length} pending items; ${notCancelled} not confirmed.`
+          logAttempt(action, AUDIT_TARGET, source, 'failed', summary)
+          return `I cancelled ${cancelled.length} of ${matches.length}. I couldn't confirm the rest.`
+        }
+        const reply = cancelled.length === 1
+          ? `Okay — cancelled ${named(cancelled[0], heardAt)}.`
+          : `Okay — cancelled all ${cancelled.length} ${NOUN[command.kind][1].replace(' or ', ' and ')}.`
+        logAttempt(action, AUDIT_TARGET, source, 'executed', 'Cancelled pending reminders.')
+        return reply
       }
     }
   } catch {
-    return "Something went wrong with that reminder, so I haven't changed anything."
+    logAttempt(action, AUDIT_TARGET, source, 'failed', 'The reminder action could not be completed.')
+    return "I couldn't confirm what happened to that reminder."
   }
 }
 
@@ -249,17 +342,19 @@ export async function answerReminderCommand(command: ReminderCommand, now = Date
  * time goes through the same parser — so a time the model made up or mangled
  * is refused here, not scheduled.
  */
-export async function scheduleFromModel(args: Record<string, unknown>, now = Date.now()): Promise<ScheduleOutcome> {
+export async function scheduleFromModel(
+  args: Record<string, unknown>, now?: number, source: ActionSource = 'voice', signal?: AbortSignal,
+): Promise<ScheduleOutcome> {
   if (typeof window.senti?.reminderAdd !== 'function') {
-    return { ok: false, text: "I can't set reminders in this version of Sentinel." }
+    return scheduleFailure("I can't set reminders in this version of Sentinel.", source)
   }
-  const kind: ReminderKind = args.kind === 'timer' || args.kind === 'alarm' ? args.kind : 'reminder'
-  const text = String(args.task ?? '').replace(/\s+/g, ' ').trim().replace(/^to\s+/i, '').replace(/[.!]+$/, '')
-  const when = parseWhenPhrase(String(args.when ?? ''))
-  if (!when) return { ok: false, text: unclearReply('no-time', kind) }
   try {
-    return await schedule(kind, text, '', when, now)
+    const kind: ReminderKind = args.kind === 'timer' || args.kind === 'alarm' ? args.kind : 'reminder'
+    const text = String(args.task ?? '').replace(/\s+/g, ' ').trim().replace(/^to\s+/i, '').replace(/[.!]+$/, '')
+    const when = parseWhenPhrase(String(args.when ?? ''))
+    if (!when) return scheduleFailure(unclearReply('no-time', kind), source)
+    return await schedule(kind, text, '', when, now, source, signal)
   } catch {
-    return { ok: false, text: "Something went wrong with that reminder, so I haven't set it." }
+    return scheduleFailure("Something went wrong with that reminder, so I haven't set it.", source)
   }
 }

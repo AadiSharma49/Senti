@@ -334,7 +334,7 @@ describe('answerLocalCommand — reminders and timers', () => {
 
     reminderAdd.mockRejectedValue(new Error('ipc closed'))
     expect((await answerLocalCommand('set a timer for 10 minutes'))?.text).toBe(
-      "Something went wrong with that reminder, so I haven't changed anything."
+      "I couldn't confirm what happened to that reminder."
     )
   })
 

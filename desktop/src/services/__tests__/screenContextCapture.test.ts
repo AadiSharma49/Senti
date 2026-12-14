@@ -84,7 +84,7 @@ it.each(['manual', 'remote'])('keeps a pending %s share alive at the quiet bound
   display.mockReturnValueOnce(new Promise(resolve => { grant = () => resolve(stream) }))
   startScreenContext()
   await tick(WATCH_INTERVAL_MS)
-  const pending = owner === 'manual' ? startScreenShare() : getScreenStream()
+  const pending = owner === 'manual' ? startScreenShare() : getScreenStream('verified-session')
   await tick(1000)
   grant()
   expect(await pending).toBe(owner === 'manual' ? true : stream)
@@ -92,7 +92,10 @@ it.each(['manual', 'remote'])('keeps a pending %s share alive at the quiet bound
   expect(display).toHaveBeenCalledOnce()
   expect(stop).not.toHaveBeenCalled()
   expect(vision()).toHaveLength(0)
-  expect(api.mock.calls.filter(([path, opts]) => path.endsWith('/screen') && opts.method === 'POST')).toHaveLength(3)
+  const path = owner === 'manual' ? '/api/device/screen' : '/api/device/remote/screen?id=verified-session'
+  const posts = api.mock.calls.filter(([, opts]) => opts.method === 'POST')
+  expect(posts).toHaveLength(owner === 'manual' ? 3 : 15)
+  expect(posts.every(([url]) => url === path)).toBe(true)
 })
 
 it('does not encode a revoked still after off→on, even when a manual share kept the acquisition alive', async () => {
@@ -124,7 +127,7 @@ it('still allows a user-requested vision call with the master off during quiet h
   await tick(WATCH_INTERVAL_MS)
   expect(display).not.toHaveBeenCalled()
   api.mockResolvedValueOnce({ ok: true, data: { reply: 'A document' } })
-  expect(await lookAtScreen('What is this?')).toBe('A document')
+  expect(await lookAtScreen('What is this?')).toEqual({ ok: true, text: 'A document' })
   expect(vision()).toEqual([['/api/device/vision', {
     method: 'POST', body: { image: 'on-demand', question: 'What is this?', language: 'en-US' },
   }]])
