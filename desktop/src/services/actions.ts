@@ -6,6 +6,7 @@ import { COMMAND_ACTIONS, validateCommand } from '../../../shared/validation'
 import type { ActionAttemptStatus } from '../state/actionLogStore'
 import { startScreenShare, stopManualScreenShare } from './screenShare'
 import { scheduleFromModel } from './reminders'
+import { collectRecentChangesSummary, hasRecentChangesBridge, normalizeRecentWindow } from './recentChanges'
 import { SCREENSHOTS_FOLDER_LABEL, screenshotSavedReply } from './screenshots'
 import { lookAtScreen } from './vision'
 
@@ -37,6 +38,7 @@ function summarizeActionTarget(actionName: string, args: Record<string, unknown>
   if (actionName === 'set_volume') return typeof args.direction === 'string' ? args.direction : ''
   if (actionName === 'screen_share') return args.on === false ? 'stop' : 'start'
   if (actionName === 'look_at_screen' && typeof args.question === 'string') return args.question.slice(0, 80)
+  if (actionName === 'recent_changes') return normalizeRecentWindow(args.window) === 'today' ? 'Today' : 'This week'
   return ''
 }
 
@@ -52,6 +54,7 @@ function formatConfirmationSummary(actionName: string, label: string, target: st
   if (actionName === 'lock_workstation') return 'Lock this PC'
   if (actionName === 'clean_temp') return 'Delete temporary files on this PC'
   if (actionName === 'empty_recycle_bin') return 'Permanently empty the Recycle Bin'
+  if (actionName === 'recent_changes') return `Summarize recent memories and reminders (${(target || 'this week').toLowerCase()})`
   return target ? `${label}: ${target}` : label
 }
 
@@ -554,6 +557,32 @@ async function performAction(
       const saved = await senti?.memoryAdd?.(fact)
       logAttempt(actionName, '', source, saved ? 'executed' : 'failed', saved ? 'Saved a memory locally.' : 'Could not save a memory.')
       return saved ? null : "I couldn't save that memory."
+    }
+
+    case 'recent_changes': {
+      if (!hasRecentChangesBridge()) {
+        const text = "I can't read recent changes in this version of Sentinel."
+        logAttempt(actionName, summaryTarget, source, 'failed', text)
+        return text
+      }
+      try {
+        const summary = await collectRecentChangesSummary({
+          window: normalizeRecentWindow(args.window),
+          fullList: args.full_list === true || args.fullList === true,
+        })
+        if (signal?.aborted) {
+          const text = 'The request ended before recent changes were read.'
+          logAttempt(actionName, summaryTarget, source, 'rejected', text, 'user-cancelled')
+          return text
+        }
+        // Keep personal memory facts and reminder labels out of persisted audit logs.
+        logAttempt(actionName, summaryTarget, source, 'executed', 'Summarized recent changes.')
+        return summary.text
+      } catch {
+        const text = "I couldn't read your recent changes just now."
+        logAttempt(actionName, summaryTarget, source, 'failed', text)
+        return text
+      }
     }
 
     case 'empty_recycle_bin': {

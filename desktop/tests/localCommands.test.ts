@@ -127,6 +127,14 @@ const ACCEPTS: [string, LocalCommand][] = [
   ['hahahaha', { kind: 'casual', mood: 'laugh' }],
   ['rofl', { kind: 'casual', mood: 'laugh' }],
   ['lol thanks', { kind: 'casual', mood: 'laugh' }],
+  // --- recent changes (memories / macros / reminders) ---
+  ['what have you learned about me lately', { kind: 'recent_changes', window: 'week', fullList: false }],
+  ['what did we set up this week', { kind: 'recent_changes', window: 'week', fullList: false }],
+  ['what changed recently', { kind: 'recent_changes', window: 'week', fullList: false }],
+  ['what changed today', { kind: 'recent_changes', window: 'today', fullList: false }],
+  ['what did you learn about me today', { kind: 'recent_changes', window: 'today', fullList: false }],
+  ['what did we set up this week, show me the full list', { kind: 'recent_changes', window: 'week', fullList: true }],
+  ['show me the full list of what changed today', { kind: 'recent_changes', window: 'today', fullList: true }],
 ]
 
 /**
@@ -216,6 +224,10 @@ const REJECTS = [
   'tell me a story',
   'read my active file',
   'run my tests',
+  'what changed in git',
+  'what changed in this file',
+  'what have you learned about quantum physics',
+  "what's new in windows 11",
   '',
   '   ',
 ]

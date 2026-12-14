@@ -42,11 +42,11 @@ Sentinel: its name, a greeting, or a bare imperative ("open Chrome") all count;
 background chatter doesn't. Once engaged, a multi-turn conversation stays open
 until idle timeout or an explicit stop phrase ("stop", "never mind").
 
-**Doing things.** The base `/api/device/chat` toolset includes **15 client-side
-actions** (`open_app`, `close_app`, `close_current`, `show_desktop`,
-`open_folder`, `open_file`, `clean_temp`, `empty_recycle_bin`, `screen_share`,
+**Doing things.** The base `/api/device/chat` toolset includes client-side
+actions (`open_app`, `focus_window`, `close_app`, `close_current`, `show_desktop`,
+`open_folder`, `open_file`, `reveal_in_explorer`, `clean_temp`, `empty_recycle_bin`, `screen_share`,
 `take_screenshot`, `look_at_screen`, `lock_workstation`, `power`, `set_volume`,
-and `remember`) plus **1 server-answered tool** (`ask_web`). Every client action
+`remember`, `set_reminder`, and `recent_changes`) plus **1 server-answered tool** (`ask_web`). Every client action
 maps through `actionPermissions.ts`, and `actionPermissions.test.ts` parses both
 `actions.ts` and `dashboard/app/api/device/chat/route.ts` so no tool can ever
 drift out of sync or bypass its permission switch. Unknown actions fail shut,
@@ -182,6 +182,13 @@ together; legacy file hosts fail closed.
 **Knowing you.** Durable facts live in `userData/memories.json`. An aggregated
 activity journal (`activity.json` — app, day, rough time-of-day, minutes) lets
 Sentinel reflect every few hours without recording timestamped window titles.
+`services/recentChanges.ts` answers *"what have you learned about me lately"*
+and *"what did we set up this week"* (on the local fast path or through the
+`recent_changes` tool) as a read-only query over `memoryList` and
+`reminderList` scoped to `today` or a rolling 7-day `week` (passing `[]` for
+`macros`, since Sentinel has no macro store). Empty categories are omitted
+without fabrication, replies stay short unless `fullList` is requested, and
+results are treated as `localOnly` and redacted in `useActionLogStore`.
 
 ### Search, conversation history, and the privacy log
 

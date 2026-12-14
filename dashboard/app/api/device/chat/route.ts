@@ -329,6 +329,28 @@ const TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'recent_changes',
+      description:
+        'Summarize recent additions to memories, macros, and reminders on the owner\'s PC in plain language, scoped to today or this week. Use whenever they ask what changed recently, what you have learned about them lately/today/this week, or what you set up together today/this week. Keep full_list false unless they explicitly ask to see or hear the full list.',
+      parameters: {
+        type: 'object',
+        properties: {
+          window: {
+            type: 'string',
+            enum: ['today', 'week'],
+            description: '"today" when they ask about today; "week" when they ask about this week, lately, or recently.',
+          },
+          full_list: {
+            type: 'boolean',
+            description: 'true only when the user explicitly asks for the full or complete list; false for a short conversational summary.',
+          },
+        },
+      },
+    },
+  },
 ]
 
 // Editor tools have a separately negotiated, stricter argument contract below.
@@ -492,7 +514,7 @@ function persona(name: string | null, language: string): string {
     'frontmost window (including a game), show desktop (minimise everything at once), open files and folders, ' +
     'TAKE A SCREENSHOT, LOOK AT THE SCREEN and help with what is on it, empty the ' +
     'recycle bin, clean temp files, control volume, lock/sleep/restart/shut down the PC, share the screen to ' +
-    "their phone, search the web, read live tech news, set reminders, timers and alarms, and remember things about them — do those through " +
+    "their phone, search the web, read live tech news, set reminders, timers and alarms, remember things about them, and summarize what you've learned or set up recently (today or this week) — do those through " +
     "your tools rather than saying you can't. Never claim you can't open an app or game before trying. " +
     `Default spoken language for this session: BCP-47 "${language}". Always reply in the language the user speaks to you in.`
   )
@@ -668,6 +690,8 @@ export async function POST(req: Request) {
     if (typeof call.args?.kind === 'string') args.kind = call.args.kind.slice(0, 20)
     if (typeof call.args?.task === 'string') args.task = call.args.task.slice(0, 200)
     if (typeof call.args?.when === 'string') args.when = call.args.when.slice(0, 80)
+    if (typeof call.args?.window === 'string') args.window = call.args.window.slice(0, 20)
+    if (typeof call.args?.full_list === 'boolean') args.full_list = call.args.full_list
     action = { name: call.name, args }
 
     // The desktop replaces this with the real outcome, but we always have
@@ -702,6 +726,8 @@ export async function POST(req: Request) {
           ? "Got it, I'll remember that."
           : call.name === 'set_reminder'
           ? 'Setting that up.'
+          : call.name === 'recent_changes'
+          ? 'Checking what changed recently.'
           : 'Done.'
     }
   }

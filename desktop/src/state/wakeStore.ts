@@ -775,7 +775,11 @@ async function handleTurn(text: string, active: ActiveUtterance): Promise<void> 
   const actionName = reply.action?.name
   // These results may contain personal data. A screen/clipboard context is for
   // the current answer, not a permanent attachment to later chats.
-  const privateResult = actionName === 'look_at_screen' || actionName === 'set_reminder' || actionName === 'remember'
+  const privateResult =
+    actionName === 'look_at_screen' ||
+    actionName === 'set_reminder' ||
+    actionName === 'remember' ||
+    actionName === 'recent_changes'
   const editorResult = !!actionName && isEditorAction(actionName)
   const localOnly = editorResult || privateResult || !!(reply.localOnly || reply.private)
   if (reply.action) {

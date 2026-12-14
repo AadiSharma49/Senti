@@ -101,6 +101,14 @@ describe('action permissions', () => {
       .filter(([, k]) => k === null)
       .map(([a]) => a)
       .sort()
-    expect(exempt).toEqual(['cancel_reminder', 'list_reminders', 'read_system_context', 'remember', 'set_reminder', 'use_clipboard'])
+    expect(exempt).toEqual([
+      'cancel_reminder',
+      'list_reminders',
+      'read_system_context',
+      'recent_changes',
+      'remember',
+      'set_reminder',
+      'use_clipboard',
+    ])
   })
 })

@@ -1,6 +1,13 @@
 import { runAction, runLocalAppAction } from './actions'
 import type { Reply } from './assistantService'
 import { deviceLang } from './greetingService'
+import {
+  getRecentChangesFollowUpWindow,
+  hasRecentChangesBridge,
+  isRecentChangesFollowUpList,
+  parseRecentChangesQuery,
+  type RecentTimeWindow,
+} from './recentChanges'
 import { parseReminderCommand, type ReminderCommand } from './reminderParse'
 import { answerReminderCommand } from './reminders'
 
@@ -31,6 +38,8 @@ export type LocalCommand =
   | { kind: 'screenshot' }
   /** Set, list or cancel a reminder, timer or alarm — or one whose time was not understood. */
   | { kind: 'reminder'; command: ReminderCommand }
+  /** Read-only plain-language summary of recent additions to memories, macros, and reminders. */
+  | { kind: 'recent_changes'; window: RecentTimeWindow; fullList: boolean }
   /** A one-line remark that needs a one-line answer, not a task. */
   | { kind: 'casual'; mood: CasualMood }
   | { kind: 'open_app'; app: string }
@@ -159,6 +168,9 @@ export function matchLocalCommand(raw: string): LocalCommand | null {
   const reminder = parseReminderCommand(raw)
   if (reminder) return { kind: 'reminder', command: reminder }
 
+  const recent = parseRecentChangesQuery(raw)
+  if (recent) return { kind: 'recent_changes', window: recent.window, fullList: recent.fullList }
+
   const casual = matchCasual(text)
   if (casual) return casual
 
@@ -248,9 +260,15 @@ async function appReply(command: Extract<LocalCommand, { kind: 'open_app' | 'clo
  * bridge, unreadable value, unrecognised app, permission denial handled by the
  * real action layer — anything that isn't a clean local answer.
  */
+function followUpRecentChanges(raw: string): LocalCommand | null {
+  if (!isRecentChangesFollowUpList(raw)) return null
+  const window = getRecentChangesFollowUpWindow()
+  return window ? { kind: 'recent_changes', window, fullList: true } : null
+}
+
 export async function answerLocalCommand(raw: string, signal?: AbortSignal): Promise<Reply | null> {
   if (signal?.aborted) return null
-  const command = matchLocalCommand(raw)
+  const command = matchLocalCommand(raw) ?? followUpRecentChanges(raw)
   if (!command) return null
 
   switch (command.kind) {
@@ -296,6 +314,19 @@ export async function answerLocalCommand(raw: string, signal?: AbortSignal): Pro
       // when" — and nothing is scheduled.
       const text = await answerReminderCommand(command.command, undefined, signal)
       return text === null ? null : { ...localReply(text), private: true }
+    }
+    case 'recent_changes': {
+      if (!hasRecentChangesBridge()) return null
+      try {
+        const outcome = await runAction(
+          { name: 'recent_changes', args: { window: command.window, full_list: command.fullList } },
+          'voice',
+          signal,
+        )
+        return outcome ? { ...localReply(outcome), private: true } : null
+      } catch {
+        return null
+      }
     }
     case 'open_app':
     case 'close_app':

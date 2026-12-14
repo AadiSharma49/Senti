@@ -53,6 +53,7 @@ export const ACTION_PERMISSIONS: Record<string, PermissionKey | null> = {
   set_volume: 'systemControl',
   remember: null,
   set_reminder: null,
+  recent_changes: null,
   ...SERVICE_ACTION_PERMISSIONS,
 }
 
@@ -100,6 +101,7 @@ export const ACTION_LABELS: Record<string, string> = {
   set_volume: 'Change volume',
   remember: 'Save memory',
   set_reminder: 'Set reminder',
+  recent_changes: 'Summarize recent changes',
   list_reminders: 'List reminders',
   cancel_reminder: 'Cancel reminder',
   use_clipboard: 'Use clipboard',

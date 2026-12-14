@@ -122,3 +122,21 @@ it('keeps the vision answer text-only because it may quote the screen', async ()
   expect(await res.json()).toMatchObject({ reply: privateText, audio: null })
   expect(speech).not.toHaveBeenCalled()
 })
+
+it('forwards bounded recent_changes tool arguments from the model to the desktop client', async () => {
+  model.mockResolvedValue({
+    text: '',
+    toolCall: {
+      name: 'recent_changes',
+      args: { window: 'today', full_list: true, unexpected: 'dropped' },
+    },
+  })
+
+  const { status, body } = await chat('what did we set up today, give me the full list')
+  expect(status).toBe(200)
+  expect(body.reply).toBe('Checking what changed recently.')
+  expect(body.action).toEqual({
+    name: 'recent_changes',
+    args: { window: 'today', full_list: true },
+  })
+})
