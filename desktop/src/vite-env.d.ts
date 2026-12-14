@@ -6,6 +6,7 @@ import type { ClipboardSnapshot } from '../../shared/clipboardTypes'
 import type { FocusState } from '../../shared/focusTypes'
 import type { NetOutcome } from '../../shared/connectivityTypes'
 import type { ConversationTurn } from '../../shared/conversationTypes'
+import type { BackupApplyResult, BackupExportResult, BackupInspectResult, BackupSettings } from '../../shared/backupTypes'
 
 export interface ApiRequest {
   baseUrl?: string
@@ -183,6 +184,18 @@ interface SentinelAPI {
   /** Store turns that are not already stored; resolves to the whole log. */
   conversationAppend: (turns: ConversationTurn[]) => Promise<ConversationTurn[]>
   conversationClear: () => Promise<ConversationTurn[]>
+
+  /**
+   * Backup and restore. Main owns the file dialogs, every file a backup
+   * touches, and all validation; the renderer supplies its own preferences,
+   * shows the plan main returns, and confirms it.
+   */
+  backupExport: (settings: BackupSettings) => Promise<BackupExportResult>
+  /** Choose a file, validate it, and get back exactly what restoring it would change. */
+  backupInspect: (currentSettings: BackupSettings) => Promise<BackupInspectResult>
+  /** Apply a previewed import by the token that preview returned. */
+  backupApply: (token: string) => Promise<BackupApplyResult>
+  backupCancel: (token: string) => Promise<boolean>
 
   /** The local, aggregated activity journal Sentinel learns your habits from. */
   activityRecord: (process: string, title: string, minutes: number) => Promise<ActivityBucket[]>

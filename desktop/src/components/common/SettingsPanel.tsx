@@ -32,6 +32,7 @@ import StatusMessage from './StatusMessage'
 import UnifiedSearch from './UnifiedSearch'
 import ConversationHistory from './ConversationHistory'
 import PrivacyLog from './PrivacyLog'
+import BackupSection from './BackupSection'
 import MemorySection from './MemorySection'
 import RemindersSection from './RemindersSection'
 import ProactiveControls from './ProactiveControls'
@@ -48,6 +49,8 @@ import type { SentinelMemory } from '../../vite-env'
 export default function SettingsPanel() {
   const open = useUiStore((s) => s.settingsOpen)
   const close = useUiStore((s) => s.closeSettings)
+  // Changes whenever preferences are replaced from outside this panel (a restore).
+  const settingsEpoch = useUiStore((s) => s.settingsEpoch)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const openerRef = useRef<HTMLElement | null>(null)
 
@@ -144,7 +147,8 @@ export default function SettingsPanel() {
   const [serverInput, setServerInput] = useState(apiOverride())
   const [serverMsg, setServerMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
-  // What Sentinel remembers about you — loaded fresh whenever the panel opens.
+  // What Sentinel remembers about you — loaded fresh whenever the panel opens,
+  // and again after a restore replaced the file.
   const [memories, setMemories] = useState<SentinelMemory[]>([])
   useEffect(() => {
     if (!open) return
@@ -158,11 +162,15 @@ export default function SettingsPanel() {
     return () => {
       alive = false
     }
-  }, [open])
+  }, [open, settingsEpoch])
 
   // Microphone choice. Windows' default input is frequently the wrong device,
   // and that — not the wake word — is usually why Sentinel "can't hear you".
   const [lang, setLangState] = useState(savedLang())
+  // A restore can change the reply language behind this panel's back.
+  useEffect(() => {
+    setLangState(savedLang())
+  }, [settingsEpoch])
   const [micInventory, setMicInventory] = useState<MicInventory>({ inputs: [], windowsDefault: null })
   const [savedMic, setSavedMic] = useState(AudioCapture.savedMic())
   useEffect(() => {
@@ -1196,6 +1204,10 @@ export default function SettingsPanel() {
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <UpdateSection />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <BackupSection />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible" className="ds-card border-status-danger/30 p-5">

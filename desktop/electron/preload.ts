@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveTypes'
 import type { ConversationTurn } from '../../shared/conversationTypes'
+import type { BackupApplyResult, BackupExportResult, BackupInspectResult, BackupSettings } from '../../shared/backupTypes'
 
 /**
  * The renderer's entire view of the outside world.
@@ -144,6 +145,18 @@ contextBridge.exposeInMainWorld('senti', {
   conversationList: () => ipcRenderer.invoke('senti:conversation-list'),
   conversationAppend: (turns: ConversationTurn[]) => ipcRenderer.invoke('senti:conversation-append', turns),
   conversationClear: () => ipcRenderer.invoke('senti:conversation-clear'),
+
+  /**
+   * Backup and restore. The file dialogs, every file a backup touches, and all
+   * validation live in main; the renderer only supplies its own preferences,
+   * shows the plan main returns, and confirms it.
+   */
+  backupExport: (settings: BackupSettings) => ipcRenderer.invoke('senti:backup-export', settings) as Promise<BackupExportResult>,
+  /** Choose a file, validate it, and get back exactly what restoring it would change. */
+  backupInspect: (currentSettings: BackupSettings) => ipcRenderer.invoke('senti:backup-inspect', currentSettings) as Promise<BackupInspectResult>,
+  /** Apply a previewed import by the token that preview returned. */
+  backupApply: (token: string) => ipcRenderer.invoke('senti:backup-apply', token) as Promise<BackupApplyResult>,
+  backupCancel: (token: string) => ipcRenderer.invoke('senti:backup-cancel', token) as Promise<boolean>,
 
   /** The local, aggregated activity journal Senti learns your habits from. */
   // Like a learned insert, commit this sample in order with consent changes.

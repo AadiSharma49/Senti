@@ -33,6 +33,23 @@ export interface DueReminder {
   speak: boolean
 }
 
+/**
+ * The one shape check for a stored reminder, shared by the scheduler (which
+ * reads the file back) and by backup validation.
+ */
+export function isReminder(value: unknown): value is Reminder {
+  if (!value || typeof value !== 'object') return false
+  const r = value as Record<string, unknown>
+  return (
+    typeof r.id === 'string' && r.id.length > 0 &&
+    REMINDER_KINDS.includes(r.kind as ReminderKind) &&
+    typeof r.text === 'string' &&
+    typeof r.dueAt === 'number' && Number.isFinite(r.dueAt) &&
+    typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) &&
+    (r.durationMs === undefined || (typeof r.durationMs === 'number' && Number.isFinite(r.durationMs) && r.durationMs > 0))
+  )
+}
+
 export const REMINDER_KINDS: readonly ReminderKind[] = ['reminder', 'timer', 'alarm']
 /** How many can be pending at once. */
 export const REMINDER_LIMIT = 50

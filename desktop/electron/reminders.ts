@@ -6,6 +6,7 @@ import {
   REMINDER_LIMIT,
   REMINDER_MAX_AHEAD_MS,
   REMINDER_TEXT_MAX,
+  isReminder,
   type Reminder,
   type ReminderAddResult,
   type ReminderKind,
@@ -41,19 +42,6 @@ export interface ReminderSchedulerOptions {
   /** The pending list changed (added, cancelled or fired). */
   onChange?: (pending: Reminder[]) => void
   now?: () => number
-}
-
-function isReminder(value: unknown): value is Reminder {
-  if (!value || typeof value !== 'object') return false
-  const r = value as Record<string, unknown>
-  return (
-    typeof r.id === 'string' && r.id.length > 0 &&
-    REMINDER_KINDS.includes(r.kind as ReminderKind) &&
-    typeof r.text === 'string' &&
-    typeof r.dueAt === 'number' && Number.isFinite(r.dueAt) &&
-    typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) &&
-    (r.durationMs === undefined || (typeof r.durationMs === 'number' && Number.isFinite(r.durationMs) && r.durationMs > 0))
-  )
 }
 
 const byDueTime = (a: Reminder, b: Reminder) => a.dueAt - b.dueAt || a.createdAt - b.createdAt
@@ -135,6 +123,26 @@ export class ReminderScheduler {
     this.changed()
     this.arm()
     return { ...found }
+  }
+
+  /**
+   * Replace the whole pending list — used by a backup restore, and to put the
+   * previous list back if one fails. Saved first, so a list that cannot be
+   * written leaves both memory and the clock untouched; the caller rolls back
+   * on the thrown error.
+   */
+  replaceAll(list: unknown): void {
+    this.restore()
+    if (!Array.isArray(list)) throw new Error('Invalid reminder list')
+    const seen = new Set<string>()
+    const next = list
+      .filter((r): r is Reminder => isReminder(r) && !seen.has(r.id) && !!seen.add(r.id))
+      .slice(0, REMINDER_LIMIT)
+      .sort(byDueTime)
+    this.save(next)
+    this.pending = next
+    this.changed()
+    this.arm()
   }
 
   /** Fire everything that is due by the real clock, then sleep until the next one. */

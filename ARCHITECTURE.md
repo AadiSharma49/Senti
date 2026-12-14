@@ -233,6 +233,83 @@ durable history entry linked to its exact memory ID before it is saved. During
 quiet hours the optional screen watcher pauses too; the status heartbeat only
 reads RAM and disk space. User-requested actions keep their own permissions.
 
+### Backup and restore
+
+`shared/backupTypes.ts` is the contract for the one file a user can save;
+`desktop/electron/backup.ts` (`createBackupStore`) is the main process's
+implementation of it, and `desktop/src/services/backupSettings.ts` is the
+renderer's half — the preferences that live in this window's `localStorage`
+rather than in a file main owns.
+
+**The file.** `{ format: 'sentinel-backup', version: 1, exportedAt, data,
+checksum }`, where `data` holds exactly `memories`, `reminders`,
+`conversations`, `policy` and `settings`. `checksum` is `sha256:<hex>` over
+`canonicalJson(data)` — JSON with every object's keys sorted — so the same data
+always hashes the same regardless of formatting or key order. Anything larger
+than 8 MB is refused as something Sentinel could not have written.
+
+**Export** reads main's own files strictly. A local file that cannot be fully
+understood stops the export instead of producing a backup that is quietly
+missing rows, and no file is written in that case. Records are rebuilt from
+their known fields only (`cleanBackupData`), so a field a store might one day
+carry alongside them cannot travel into a backup.
+
+**Validation is all-or-nothing, in this order:** size, JSON, `format`, `version`
+(which refuses a different format version by name), an exact top-level key set,
+`exportedAt`, the checksum, then every record — including unknown sections,
+repeated ids, per-kind limits, an impossible permission combination (background
+watching without on-demand looking), briefing times, language tags and the
+policy. One bad record rejects the whole file; there is no partial import.
+
+**Restore merges.** Memories are added unless the same id or the same
+normalised words are already here; reminders unless the same id or the same
+kind/text/due time is, and never when the time has already passed; conversation
+turns unless the same id is. Preferences and the proactive policy are
+overwritten only where they differ. Nothing is ever deleted or evicted: at
+`BACKUP_LIMITS` (200 memories, 50 reminders, 300 turns) the plan reports what
+could not be added.
+
+**Only what was previewed can be applied.** `inspectFile` returns a plan, a
+plain-language summary and a token; main keeps a single pending slot for ten
+minutes holding the validated data and a fingerprint of exactly what the plan
+said. `apply(token)` recomputes the plan against the PC as it is now and
+refuses if the fingerprint differs — so a PC that changed after the preview is
+never silently restored over. The token is single-use and is required; a
+rejected or cancelled preview leaves nothing behind that a later confirm could
+apply.
+
+**Applying is all-or-nothing too.** The renderer writes its preferences first,
+having snapshotted them in memory, and rolls them back if main refuses.
+Main then writes memories, conversations, reminders (through
+`ReminderScheduler.replaceAll`, so the clock follows) and finally the policy,
+each file snapshotted as bytes first and put back byte-for-byte if any later
+step fails. The user is told which of the two outcomes happened, including the
+case where the previous state could not be fully put back.
+
+**What is deliberately absent:** the device token, the VS Code pairing key, TURN
+credentials, the server URL, the microphone choice, first-run setup flags, the
+action log, proactive log entries and the activity journal. The server URL is
+excluded on purpose: a plain file must not be able to repoint where the app
+sends data.
+
+**The checksum is an integrity check, not a signature.** It catches a damaged
+download, a truncated copy and an edit made by hand or by a tool that did not
+know about it. Someone who rewrites a file and recomputes the checksum gets
+past it — which is why validation continues past the checksum into every
+record, why every change is shown before it is applied, and why no credential
+is carried at all.
+
+The four IPC channels (`senti:backup-export`, `-inspect`, `-apply`, `-cancel`)
+are guarded by `trustedBridgeCaller(e)`; export and inspect additionally
+require a real window, because main owns the file dialogs.
+`electron/__tests__/backup.test.ts` covers export contents and exclusions,
+every way a file can be rejected with the PC's files left byte-identical,
+merging without duplication, past reminders, limits, the stale-preview refusal,
+rollback and the token rules; `electron/__tests__/backupIpc.test.ts` the
+channel registration and guard; `tests/backupSettings.test.tsx` the preferences
+apply/rollback and the preview → confirm, cancel and rejection flows in the
+card.
+
 ### Accessibility
 
 Both apps follow the same rules, and the rules are test-enforced rather than

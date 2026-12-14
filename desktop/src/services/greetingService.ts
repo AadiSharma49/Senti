@@ -12,7 +12,7 @@ const GREETING_PATH = '/api/device/greeting'
 /** A greeting that arrives late is worse than the local one that is ready now. */
 const GREETING_TIMEOUT_MS = 8_000
 
-const LANG_KEY = 'senti:language'
+export const LANG_KEY = 'senti:language'
 
 /**
  * The language Senti speaks and listens in.

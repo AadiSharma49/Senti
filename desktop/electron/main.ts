@@ -45,6 +45,8 @@ import { BATTERY_PS, VOLUME_LEVEL_PS, parseBatteryOutput, parseVolumeOutput } fr
 import { AutoUpdater, launchUnattendedInstaller, type AuthenticodeResult } from './autoUpdater'
 import { proactivePreferences } from './proactivePreferences'
 import { conversationLogStore } from './conversationLog'
+import { createBackupStore } from './backup'
+import { BACKUP_LIMITS } from '../../shared/backupTypes'
 import { fetchWithDeadline, type TransportResult } from './apiTransport'
 import { apiTimeoutFor } from '../../shared/connectivityTypes'
 import { focusMonitor, probeForegroundWindow } from './focusMonitor'
@@ -478,7 +480,7 @@ function proactiveAllowed(): boolean {
   return proactivePrefs.allowsProactiveAction() && focus.current().reason === null
 }
 
-const MEMORY_CAP = 200
+const MEMORY_CAP = BACKUP_LIMITS.memories
 const memoryFile = () => path.join(app.getPath('userData'), 'memories.json')
 
 function loadMemories(mode: 'best-effort' | 'strict' = 'best-effort'): Memory[] {
@@ -3116,3 +3118,63 @@ ipcMain.handle('senti:reminder-take-due', (): DueReminder[] => {
 // due while Sentinel was closed, fires straight away. A second copy of the app
 // is about to quit and must not announce anything.
 if (isPrimaryInstance) reminders.start()
+
+// --- Backup and restore ------------------------------------------------
+//
+// Main owns the file dialogs and every file a backup touches. The renderer
+// supplies its own preferences (they live in its localStorage) and shows the
+// plan main returns. Nothing is applied until the user confirms, and only the
+// plan that was previewed can be applied: the token names a validated file
+// held in memory here, so there is no path that writes unvalidated data.
+const backup = createBackupStore({
+  files: {
+    memories: memoryFile,
+    conversations: () => path.join(app.getPath('userData'), 'conversations.json'),
+    reminders: () => path.join(app.getPath('userData'), 'reminders.json'),
+    proactive: () => path.join(app.getPath('userData'), 'proactive.json'),
+  },
+  reminders: {
+    list: () => reminders.list(),
+    replaceAll: (list) => reminders.replaceAll(list),
+  },
+  policy: { save: (value) => proactivePrefs.savePolicy(value) },
+})
+
+const backupOnlyFromSentinel = { ok: false, error: 'Backups can only be saved or restored from Sentinel.' }
+const backupFilters = [{ name: 'Sentinel backup', extensions: ['json'] }]
+
+ipcMain.handle('senti:backup-export', async (e, settings: unknown) => {
+  if (!trustedBridgeCaller(e) || !mainWindow) return backupOnlyFromSentinel
+  try {
+    const chosen = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save Sentinel backup',
+      defaultPath: path.join(app.getPath('documents'), `sentinel-backup-${new Date().toISOString().slice(0, 10)}.json`),
+      filters: backupFilters,
+    })
+    if (chosen.canceled || !chosen.filePath) return { ok: false, canceled: true, error: 'No backup was saved.' }
+    return backup.exportToFile(chosen.filePath, settings)
+  } catch (err) {
+    return { ok: false, error: `No backup was saved: ${err instanceof Error ? err.message : String(err)}.` }
+  }
+})
+
+ipcMain.handle('senti:backup-inspect', async (e, currentSettings: unknown) => {
+  if (!trustedBridgeCaller(e) || !mainWindow) return backupOnlyFromSentinel
+  try {
+    const chosen = await dialog.showOpenDialog(mainWindow, {
+      title: 'Open a Sentinel backup',
+      properties: ['openFile'],
+      filters: backupFilters,
+    })
+    const file = chosen.canceled ? null : chosen.filePaths?.[0]
+    if (!file) return { ok: false, canceled: true, error: 'No file was chosen.' }
+    return backup.inspectFile(file, currentSettings)
+  } catch (err) {
+    return { ok: false, error: `That file could not be opened: ${err instanceof Error ? err.message : String(err)}.` }
+  }
+})
+
+ipcMain.handle('senti:backup-apply', (e, token: unknown) =>
+  trustedBridgeCaller(e) ? backup.apply(token) : backupOnlyFromSentinel)
+ipcMain.handle('senti:backup-cancel', (e, token: unknown) =>
+  trustedBridgeCaller(e) && backup.cancel(token))

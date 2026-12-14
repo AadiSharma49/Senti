@@ -150,6 +150,8 @@ export interface SettingsState {
   setShowWork: (on: boolean) => void
   setConfirmActions: (on: boolean) => void
   setConversationHistory: (on: boolean) => void
+  /** Re-read the policy main owns, after main changed it (a restore). */
+  refreshFromMain: () => void
   setSetupCompleted: (completed: boolean) => void
   markPermissionsReviewed: () => void
   resetConfiguration: () => void
@@ -181,9 +183,12 @@ const loadSetupCompleted = (): boolean => {
   return safe('senti:setupCompleted', false)
 }
 
-const QUIET_HOURS_KEY = 'senti:quietHours'
-const POLICY_KEY = 'senti:proactivePolicy'
-const DAILY_BRIEFING_KEY = 'senti:dailyBriefing'
+export const QUIET_HOURS_KEY = 'senti:quietHours'
+export const POLICY_KEY = 'senti:proactivePolicy'
+export const DAILY_BRIEFING_KEY = 'senti:dailyBriefing'
+export const SHOW_WORK_KEY = 'senti:showWork'
+export const CONFIRM_ACTIONS_KEY = 'senti:confirmActions'
+export const CONVERSATION_HISTORY_KEY = 'senti:conversationHistory'
 const CLOSED_POLICY: ProactivePolicy = { enabled: false, quietHours: DEFAULT_QUIET_HOURS }
 
 const isDateKey = (value: unknown): value is string =>
@@ -213,14 +218,14 @@ const mergeQuietHours = (base: QuietHours, patch: Partial<QuietHours> | null): Q
   end: isWallTime(patch?.end) ? patch.end : base.end,
 })
 
-const PERMISSIONS_KEY = 'senti:permissions'
+export const PERMISSIONS_KEY = 'senti:permissions'
 /**
  * Tracks an explicit opt-in to clipboard sync after it was changed to
  * default-off. Older builds persisted the entire `permissions` object whenever
  * ANY toggle changed, so a stored `clipboardSync: true` without this marker
  * reflects the old default rather than a deliberate choice.
  */
-const CLIPBOARD_OPT_IN_KEY = 'senti:clipboardSyncOptIn'
+export const CLIPBOARD_OPT_IN_KEY = 'senti:clipboardSyncOptIn'
 
 export const DEFAULT_PERMISSIONS: SettingsState['permissions'] = {
   openApps: true,
@@ -327,9 +332,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   setupCompleted: loadSetupCompleted(),
   permissionsReviewed: safe<boolean>('senti:permissionsReviewed', false),
-  showWork: safe<boolean>('senti:showWork', true),
-  confirmActions: safe<boolean>('senti:confirmActions', false),
-  conversationHistory: safe<boolean>('senti:conversationHistory', true),
+  showWork: safe<boolean>(SHOW_WORK_KEY, true),
+  confirmActions: safe<boolean>(CONFIRM_ACTIONS_KEY, false),
+  conversationHistory: safe<boolean>(CONVERSATION_HISTORY_KEY, true),
 
   quietHours: initialPolicy.policy.quietHours,
   proactivePolicySaveFailed: initialPolicy.saveFailed,
@@ -393,7 +398,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setShowWork: (on) => {
-    persist('senti:showWork', on)
+    persist(SHOW_WORK_KEY, on)
     set({ showWork: on })
   },
 
@@ -405,13 +410,25 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setConfirmActions: (on) => {
-    persist('senti:confirmActions', on)
+    persist(CONFIRM_ACTIONS_KEY, on)
     set({ confirmActions: on })
   },
 
   setConversationHistory: (on) => {
-    persist('senti:conversationHistory', on)
+    persist(CONVERSATION_HISTORY_KEY, on)
     set({ conversationHistory: on })
+  },
+
+  // The proactive switch and quiet hours live in main, so a restore (which
+  // main applies) is followed by this — the store must not keep showing the
+  // policy it had before.
+  refreshFromMain: () => {
+    const { policy, saveFailed } = loadPolicy()
+    set({
+      quietHours: policy.quietHours,
+      proactivePolicySaveFailed: saveFailed,
+      permissions: { ...get().permissions, proactive: policy.enabled },
+    })
   },
 
   setPermissions: (p) => {
