@@ -11,8 +11,14 @@ let api: Window['senti']
 let dir: string
 let file: string
 let origin: string
+vi.mock('../focusMonitor', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../focusMonitor')>(),
+  probeForegroundWindow: async () => null,
+}))
 vi.mock('electron', () => ({
   default: {
+    screen: { getAllDisplays: () => [] },
+    powerMonitor: { getSystemIdleTime: () => 0 },
     app: { getPath: () => dir, requestSingleInstanceLock: () => true, on: vi.fn(), whenReady: () => new Promise(() => {}) },
     ipcMain: {
       handle: (channel: string, fn: Handler) => handlers.set(channel, fn),
@@ -46,10 +52,19 @@ beforeEach(async () => {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); rmSync(dir, { recursive: true, force: true }) })
 const allowed = { enabled: true, quietHours: { enabled: false, start: '22:00', end: '07:00' } }
 
+async function enablePolicy(policy: ProactivePolicy = allowed) {
+  expect(api.saveProactivePolicy(policy)).toBe(true)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(api.focusState()?.pending).not.toBe(true)
+}
+
 it('rechecks the clock in main before an automatic observation or network submission', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date(2026, 5, 1, 21, 59, 59))
-  expect(api.saveProactivePolicy({ ...allowed, quietHours: { ...allowed.quietHours, enabled: true } })).toBe(true)
+  const ready = enablePolicy({ ...allowed, quietHours: { ...allowed.quietHours, enabled: true } })
+  expect(api.focusState()?.pending).toBe(true)
+  expect(api.notifyProactive('Daily briefing', 'While focus is pending.')).toBe(false)
+  await ready
   const fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) })
   vi.stubGlobal('fetch', fetch)
   const req = { path: '/api/device/chat', method: 'POST', auth: false }
@@ -69,8 +84,10 @@ it('rechecks the clock in main before an automatic observation or network submis
 })
 
 it('withdraws a staged Undo if quiet starts before the fact is committed', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 5, 1, 12))
   const policy = { ...allowed, quietHours: { ...allowed.quietHours, enabled: true } }
-  expect(api.saveProactivePolicy(policy)).toBe(true)
+  await enablePolicy(policy)
   // The two checks bracket the native history write; no renderer timer is involved.
   const hours = vi.spyOn(Date.prototype, 'getHours').mockReturnValueOnce(21).mockReturnValue(22)
   try {
@@ -81,7 +98,7 @@ it('withdraws a staged Undo if quiet starts before the fact is committed', async
 })
 
 it('requires writable history for learning, even when the policy still permits it', async () => {
-  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  await enablePolicy()
   const previous = [{ id: 'prior', at: 1, text: 'Earlier notice', reason: 'Startup' }]
   expect(api.saveProactiveLog(previous)).toBe(true)
   const staging = join(dir, 'proactive.json.tmp')
@@ -95,7 +112,7 @@ it('requires writable history for learning, even when the policy still permits i
 })
 
 it('preserves exactly one native receipt across reload and undoes only the inserted memory', async () => {
-  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  await enablePolicy()
   const original = await api.memoryAdd('Manual fact')
   expect(await api.memoryAddLearned(' MANUAL   FACT ')).toBeNull()
   const added = await api.memoryAddLearned('New fact')
@@ -116,7 +133,7 @@ it('preserves exactly one native receipt across reload and undoes only the inser
 })
 
 it('skips automatic insertion at capacity but explicit adds can still evict the oldest fact', async () => {
-  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  await enablePolicy()
   const full = Array.from({ length: 200 }, (_, i) => ({ id: String(i), text: `Fact ${i}`, createdAt: i }))
   const raw = JSON.stringify(full, null, 2)
   writeFileSync(file, raw)
@@ -127,7 +144,7 @@ it('skips automatic insertion at capacity but explicit adds can still evict the 
 })
 
 it('restores a full history on memory write failure; a retry evicts only the oldest row', async () => {
-  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  await enablePolicy()
   const history = Array.from({ length: PROACTIVE_LOG_LIMIT }, (_, i) => ({
     id: String(i), at: PROACTIVE_LOG_LIMIT - i, text: `Notice ${i}`, reason: 'Active',
   }))
@@ -146,7 +163,7 @@ it('restores a full history on memory write failure; a retry evicts only the old
 
 it.each(['{', '{}', '[{"id":"old","text":"Manual fact","createdAt":1},null]'])(
   'refuses to learn or undo over malformed data: %s', async raw => {
-    expect(api.saveProactivePolicy(allowed)).toBe(true)
+    await enablePolicy()
     writeFileSync(file, raw)
     await expect(api.memoryList()).resolves.toEqual(expect.any(Array))
     await expect(api.memoryAddLearned('New fact')).rejects.toThrow()
@@ -156,7 +173,7 @@ it.each(['{', '{}', '[{"id":"old","text":"Manual fact","createdAt":1},null]'])(
 )
 
 it('does not mistake a read error for a missing store', async () => {
-  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  await enablePolicy()
   mkdirSync(file)
   expect(await api.memoryList()).toEqual([])
   await expect(api.memoryAddLearned('New fact')).rejects.toThrow()
@@ -186,7 +203,7 @@ it('orders synchronous policy edits and learned commits; gates queued observatio
   expect(await api.memoryAddLearned('Uninitialized')).toBeNull()
   expect(await api.activityRecord('app', 'Not recorded', 1)).toEqual([])
   const quietPolicy = { enabled: true, quietHours: { enabled: true, start: '22:00', end: '07:00' } }
-  expect(api.saveProactivePolicy(quietPolicy)).toBe(true)
+  await enablePolicy(quietPolicy)
   const pending = api.memoryAddLearned('Permitted at noon')
   expect(JSON.parse(readFileSync(file, 'utf8'))[0].text).toBe('Permitted at noon') // already committed before await
   const journal = join(dir, 'activity.json')
@@ -197,7 +214,7 @@ it('orders synchronous policy edits and learned commits; gates queued observatio
   expect(await sample).toMatchObject([{ samples: ['Before disable'] }])
   expect(await pending).not.toBeNull()
   expect(await api.memoryAddLearned('Disabled at noon')).toBeNull()
-  expect(api.saveProactivePolicy(quietPolicy)).toBe(true)
+  await enablePolicy(quietPolicy)
   expect(await blocked).toEqual([]) // off → on cannot revive a blocked sample
   expect(readFileSync(journal, 'utf8')).toBe(beforeDisable)
   await api.activityClear()
@@ -214,7 +231,7 @@ it('orders synchronous policy edits and learned commits; gates queued observatio
 })
 
 it('fails closed on a failed policy write and leaves both durable fields intact for retry', async () => {
-  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  await enablePolicy()
   expect(api.saveProactiveLog([])).toBe(true)
   const prefs = join(dir, 'proactive.json')
   const previous = readFileSync(prefs, 'utf8')
@@ -224,12 +241,12 @@ it('fails closed on a failed policy write and leaves both durable fields intact 
   expect(api.readProactiveData().policy?.enabled).toBe(false)
   expect(await api.memoryAddLearned('Not while policy is uncertain')).toBeNull()
   rmSync(prefs + '.tmp', { recursive: true })
-  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  await enablePolicy()
   expect(await api.memoryAddLearned('After successful retry')).not.toBeNull()
 })
 
 it.each(['unreadable', 'invalid JSON', 'invalid policy'])('fails closed for %s preferences even after an enabled read', async kind => {
-  expect(api.saveProactivePolicy(allowed)).toBe(true)
+  await enablePolicy()
   expect(api.readProactiveData().policy).toEqual(allowed)
   const prefs = join(dir, 'proactive.json')
   if (kind === 'unreadable') { rmSync(prefs); mkdirSync(prefs) }

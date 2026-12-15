@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react'
+import React, { useId, useState } from 'react'
 import {
   FOCUS_MODE_NOTICE,
   localDateKey,
@@ -6,6 +6,7 @@ import {
   useSettingsStore,
 } from '../../state/settingsStore'
 import { PROACTIVE_LOG_LIMIT, useProactiveLogStore, type ProactiveLogEntry } from '../../state/proactiveLogStore'
+import { useMinuteTick } from './useMinuteTick'
 
 interface ProactiveControlsProps {
   onMemoryUndone: (memoryId: string) => void
@@ -71,15 +72,9 @@ function ProactiveStatus() {
   const permissions = useSettingsStore((s) => s.permissions)
   const quietHours = useSettingsStore((s) => s.quietHours)
   const focusMode = useSettingsStore((s) => s.focusMode)
-  const [now, setNow] = useState(() => new Date())
+  useMinuteTick(quietHours.enabled)
 
-  // Quiet hours begin and end on the clock, with no event to hang a render on.
-  useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 30_000)
-    return () => clearInterval(id)
-  }, [])
-
-  const reasons = proactivePauseReasons({ permissions, quietHours, focusMode }, now)
+  const reasons = proactivePauseReasons({ permissions, quietHours, focusMode })
 
   return (
     <div data-testid="proactive-status" className="space-y-1.5">

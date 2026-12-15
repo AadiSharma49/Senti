@@ -40,14 +40,14 @@ export function localWallTime(now = new Date()): string {
 
 /**
  * The proactive policy as every renderer service applies it: opted in, outside
- * quiet hours, and not in focus mode. Focus mode layers on top of the schedule
- * rather than replacing it — either one is enough to hold every automatic action.
+ * quiet hours, and not in focus mode. On desktop, automatic actions also
+ * wait for the first foreground window check.
  */
 export function proactivePolicyAllows(
   { permissions, quietHours, focusMode }: Pick<SettingsState, 'permissions' | 'quietHours' | 'focusMode'>,
   now = new Date(),
 ): boolean {
-  return permissions.proactive && !isQuietHours(quietHours, now) && focusMode.reason === null
+  return permissions.proactive && !isQuietHours(quietHours, now) && !focusMode.pending && focusMode.reason === null
 }
 
 /** Every reason proactive assistance is being held right now, in the order Settings lists them. */
@@ -62,7 +62,8 @@ export interface ProactivePauseReason {
 }
 
 export const FOCUS_MODE_NOTICE =
-  'Focus mode is detected automatically — a fullscreen app, a video call or a presentation in front. ' +
+  'Focus mode is detected automatically during fullscreen apps, video calls, presentations, ' +
+  'or sustained work in an IDE or terminal (based on system idle time, not keystrokes). ' +
   'Proactive assistance resumes on its own as soon as it ends.'
 
 /**
@@ -88,7 +89,9 @@ export function proactivePauseReasons(
         : `Scheduled ${quietHours.start}–${quietHours.end}; resumes at ${quietHours.end} (local time).`,
     })
   }
-  if (focusMode.reason !== null) {
+  if (focusMode.pending && reasons.length === 0) {
+    reasons.push({ kind: 'focus', label: 'Focus mode', detail: 'Checking the foreground window…' })
+  } else if (focusMode.reason !== null) {
     reasons.push({ kind: 'focus', label: 'Focus mode', detail: describeFocus(focusMode) })
   }
   return reasons
@@ -135,9 +138,8 @@ export interface SettingsState {
   proactivePolicySaveFailed: boolean
   dailyBriefing: DailyBriefingSettings
   /**
-   * Focus mode as the main process last reported it — a fullscreen app, a
-   * call or a presentation in front. Never persisted and never set by hand:
-   * it is observed, and it ends when the window does.
+   * The latest focus state reported by main, pending until the first desktop
+   * foreground window check. Never persisted or set by hand.
    */
   focusMode: FocusState
   setQuietHours: (patch: Partial<QuietHours>) => void
@@ -339,7 +341,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   quietHours: initialPolicy.policy.quietHours,
   proactivePolicySaveFailed: initialPolicy.saveFailed,
   dailyBriefing: loadDailyBriefing(),
-  focusMode: { ...NO_FOCUS },
+  focusMode: typeof globalThis.window?.senti?.focusState === 'function' ? { ...NO_FOCUS, pending: true } : { ...NO_FOCUS },
 
   setQuietHours: (patch) => {
     const { policy, saveFailed } = updatePolicy(get(), undefined, patch)
@@ -405,7 +407,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setFocusMode: (state) => {
     const next = validFocusState(state)
     // Only a real change notifies subscribers, so services re-evaluate exactly when something happened.
-    if (next.reason === get().focusMode.reason && next.app === get().focusMode.app) return
+    const current = get().focusMode
+    if (next.reason === current.reason && next.app === current.app && next.pending === current.pending) return
     set({ focusMode: next })
   },
 

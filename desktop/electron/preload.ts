@@ -31,7 +31,7 @@ contextBridge.exposeInMainWorld('senti', {
   hudShowProactive: () => ipcRenderer.sendSync('senti:hud-show-proactive') === true,
   notifyProactive: (title: string, body: string) =>
     ipcRenderer.sendSync('senti:notify-proactive', title, body) === true,
-  /** Why proactive actions are held right now by what is in front: focus state, or null when none. */
+  /** Current focus state, including deep work and pending checks, or null if unavailable. */
   focusState: () => ipcRenderer.sendSync('senti:focus-state'),
   /** Pushed by main each time focus mode starts, changes or ends. Returns unsubscribe. */
   onFocusState: (cb: (state: unknown) => void) => {
@@ -41,8 +41,8 @@ contextBridge.exposeInMainWorld('senti', {
   },
   /** Shrink back to the small corner presence. */
   hudHide: () => ipcRenderer.invoke('senti:hud-hide'),
-  /** Temporarily accept pointer/keyboard events on the HUD for an interactive confirmation prompt. */
-  setHudInteractive: (interactive: boolean) => ipcRenderer.invoke('senti:set-hud-interactive', interactive),
+  /** Mark automatic prompts as proactive, but not safety confirmations. */
+  setHudInteractive: (interactive: boolean, proactive?: boolean) => ipcRenderer.invoke('senti:set-hud-interactive', interactive, proactive),
   /** Suspend Sentinel's own injector for one desktop confirmation, then verify/release that lease. */
   beginActionConfirmationInput: (id: string) => ipcRenderer.invoke('senti:action-confirmation-input-begin', id),
   isActionConfirmationInputHeld: (id: string) => ipcRenderer.sendSync('senti:action-confirmation-input-held', id) === true,

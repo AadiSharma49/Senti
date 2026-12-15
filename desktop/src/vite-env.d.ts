@@ -53,14 +53,14 @@ interface SentinelAPI {
   hudShowProactive: () => boolean
   /** Show a native OS notification gated by the main-process proactive policy. */
   notifyProactive: (title: string, body: string) => boolean
-  /** Focus mode as main sees it; `reason` is null unless a fullscreen app, call or presentation is in front. */
+  /** Focus mode covers fullscreen apps, calls, presentations and deep work. Pending checks also hold proactive actions. */
   focusState: () => FocusState | null
   /** Fired when focus mode starts, changes or ends. Returns unsubscribe. */
   onFocusState: (cb: (state: FocusState) => void) => () => void
   /** Shrink back to the small corner presence. */
   hudHide: () => Promise<boolean>
-  /** Temporarily accept pointer/keyboard events on the HUD for an interactive confirmation prompt. */
-  setHudInteractive: (interactive: boolean) => Promise<boolean>
+  /** Mark automatic prompts as proactive, but not safety confirmations. */
+  setHudInteractive: (interactive: boolean, proactive?: boolean) => Promise<boolean>
   /** Suspend Sentinel's own injector for one desktop confirmation, then verify/release that lease. */
   beginActionConfirmationInput: (id: string) => Promise<boolean>
   isActionConfirmationInputHeld: (id: string) => boolean

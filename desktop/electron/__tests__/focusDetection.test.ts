@@ -6,6 +6,7 @@ import {
   describeFocus,
   isCallProcess,
   nextFocusState,
+  NO_FOCUS,
   validFocusState,
   type FocusState,
   type ForegroundWindow,
@@ -131,13 +132,23 @@ describe('state that crosses a process or IPC boundary', () => {
       expect(at, anchor).toBeGreaterThan(0)
       expect(main.slice(at, at + span), anchor).toContain('proactiveAllowed()')
     }
-    expect(main).toContain('proactivePrefs.allowsProactiveAction() && focus.current().reason === null')
+    expect(main).toContain('proactivePrefs.allowsProactiveAction() && focus.current().reason === null && !focus.current().pending')
+    expect(main).toMatch(/ipcMain\.handle\('senti:set-hud-interactive'[^}]*if \(interactive === true\) \{\s*if \(proactive === true && !proactiveAllowed\(\)\) return false\s*showHud\(\)/)
     expect(main).toContain("tellRenderer('senti:focus-state', state)")
     expect(main).toContain("ipcMain.on('senti:focus-state'")
     // A reminder's own notification is what the user asked for; it is never held back.
     const toast = main.indexOf('function showReminderToast')
     const body = main.slice(toast, main.indexOf('function announceReminder', toast))
     expect(body).not.toContain('proactiveAllowed')
+  })
+
+  it('refreshes focus on both policy save paths and restarts the watcher across suspend and resume', () => {
+    const main = readFileSync(join(__dirname, '..', 'main.ts'), 'utf8')
+    expect(main).toMatch(/function saveProactivePolicy\([^}]*proactivePrefs\.savePolicy\(policy\)\s+void focus\.refresh\(\)/)
+    expect(main).toMatch(/ipcMain\.on\('senti:save-proactive-policy'[^}]*saveProactivePolicy\(policy\)/)
+    expect(main).toContain('policy: { save: saveProactivePolicy }')
+    expect(main).toContain("powerMonitor.on('suspend', () => focus.stop())")
+    expect(main).toMatch(/powerMonitor\.on\('resume', \(\) => \{[^}]*focus\.start\(\)/)
   })
 
   it('accepts only a well-formed state from the bridge', () => {
@@ -179,26 +190,41 @@ describe('state that crosses a process or IPC boundary', () => {
 
 describe('the focus watcher', () => {
   const parse = parseForeground
+  const pending: FocusState = { ...NO_FOCUS, pending: true }
+
+  function observe() {
+    const published: FocusState[] = []
+    const changes: FocusState[] = []
+    function onChange(state: FocusState) {
+      const previous = published[published.length - 1] ?? pending
+      published.push(state)
+      // Keep readiness-only transitions separate from changes in focus.
+      if (previous.reason === null && state.reason === null && previous.pending !== state.pending) return
+      changes.push(state)
+    }
+    return { published, changes, onChange }
+  }
 
   function harness(probes: (ForegroundWindow | null | Error)[]) {
     const queue = [...probes]
-    const probe = vi.fn(async () => {
+    const displays = vi.fn(() => BOTH)
+    const probe = vi.fn(async (_signal: AbortSignal) => {
       const next = queue.shift()
       if (next === undefined) return null
       if (next instanceof Error) throw next
       return next
     })
-    let wanted = true
-    const changes: FocusState[] = []
+    let wanted: boolean | 'quiet' = true
+    const { changes, published, onChange } = observe()
     const monitor = focusMonitor({
       probe,
-      displays: () => BOTH,
+      displays,
       wanted: () => wanted,
-      onChange: (state) => changes.push(state),
+      onChange,
       pollMs: 5_000,
       activePollMs: 2_000,
     })
-    return { monitor, probe, changes, setWanted: (on: boolean) => { wanted = on } }
+    return { monitor, probe, displays, changes, published, setWanted: (on: boolean | 'quiet') => { wanted = on } }
   }
 
   beforeEach(() => {
@@ -206,6 +232,386 @@ describe('the focus watcher', () => {
     vi.setSystemTime(0)
   })
   afterEach(() => vi.useRealTimers())
+
+  describe('deep work', () => {
+    const editor = win({ process: 'Code', title: 'main.ts' })
+    const terminal = win({ process: 'WindowsTerminal' })
+    const browser = win({ process: 'chrome' })
+    const advance = (seconds: number) => vi.advanceTimersByTimeAsync(seconds * 1_000)
+
+    function watch(initial = editor, withIdle = true) {
+      const probe = vi.fn(async () => initial)
+      const idleSeconds = vi.fn(() => 0)
+      const wanted = vi.fn((): boolean | 'quiet' => true)
+      const { changes, onChange } = observe()
+      const monitor = focusMonitor({
+        probe,
+        displays: () => BOTH,
+        wanted,
+        ...(withIdle ? { idleSeconds } : {}),
+        onChange,
+        pollMs: 1_000,
+        activePollMs: 1_000,
+      })
+      monitor.start()
+      return { monitor, probe, idleSeconds, wanted, changes }
+    }
+
+    it.each([
+      editor, terminal,
+      win({ process: 'conhost.exe', className: 'ConsoleWindowClass' }),
+      win({ process: 'atom' }),
+      win({ process: 'neovim' }),
+    ])('enters after two active minutes in $process even as titles change', async (app) => {
+      const h = watch(app)
+      h.idleSeconds.mockReturnValue(59)
+      await advance(60)
+      h.probe.mockResolvedValue({ ...app, title: 'another tab' })
+      await advance(59)
+      expect(h.changes).toEqual([])
+      await advance(1)
+      const entered = { reason: 'deep-work', app: app.process.toLowerCase().replace(/\.exe$/, ''), since: Date.now() }
+      expect(h.monitor.current()).toEqual(entered)
+      h.probe.mockResolvedValue(app)
+      await advance(20)
+      expect(h.monitor.current()).toEqual(entered)
+      expect(h.changes).toEqual([entered])
+    })
+
+    it('starts the two minutes over when switching work apps before entry', async () => {
+      const h = watch()
+      await advance(119)
+      h.probe.mockResolvedValue(terminal)
+      await advance(120) // 119 seconds since the first terminal sample
+      expect(h.changes).toEqual([])
+      await advance(1)
+      expect(h.monitor.current()).toMatchObject({ reason: 'deep-work', app: 'windowsterminal' })
+    })
+
+    it('keeps deep work uninterrupted when switching from the editor to the terminal after entry', async () => {
+      const h = watch(editor)
+      await advance(120)
+      expect(h.monitor.current().reason).toBe('deep-work')
+      h.probe.mockResolvedValue(terminal)
+      await advance(30)
+      expect(h.monitor.current().reason).toBe('deep-work')
+      expect(h.changes.map((state) => state.reason)).not.toContain(null)
+    })
+
+    it('never starts deep work in an active browser titled VS Code', async () => {
+      const h = watch({ ...browser, title: 'VS Code' })
+      await advance(150)
+      expect(h.monitor.current().reason).toBeNull()
+      expect(h.changes).toEqual([])
+    })
+
+    it('resets progress and exits active deep work on a single sample of 60 seconds idle', async () => {
+      const h = watch()
+      await advance(119)
+      h.idleSeconds.mockReturnValueOnce(60)
+      await advance(121)
+      expect(h.changes).toEqual([])
+      await advance(1)
+      expect(h.monitor.current().reason).toBe('deep-work')
+      h.idleSeconds.mockReturnValueOnce(60)
+      await advance(1)
+      expect(h.monitor.current()).toEqual({ reason: null, app: null, since: 0 })
+    })
+
+    it('keeps active deep work through a rejected probe and recovery, but not 60 seconds idle during a failure', async () => {
+      const h = watch()
+      await advance(120)
+      const entered = { ...h.monitor.current() }
+      expect(entered.reason).toBe('deep-work')
+      h.probe.mockRejectedValueOnce(new Error('PowerShell busy'))
+      await advance(1)
+      expect(h.monitor.current()).toEqual(entered)
+      await advance(1)
+      expect(h.monitor.current()).toEqual(entered)
+      expect(h.changes).toEqual([entered])
+      h.idleSeconds.mockReturnValueOnce(60)
+      h.probe.mockRejectedValueOnce(new Error('PowerShell busy'))
+      await advance(1)
+      expect(h.monitor.current()).toEqual({ reason: null, app: null, since: 0 })
+    })
+
+    it('ends active deep work after 15 seconds of failed probes', async () => {
+      const h = watch()
+      await advance(120)
+      const entered = { ...h.monitor.current() }
+      expect(entered.reason).toBe('deep-work')
+      h.probe.mockRejectedValue(new Error('PowerShell busy'))
+      await advance(1) // First failed probe starts the grace period.
+      await advance(14)
+      expect(h.monitor.current()).toEqual(entered)
+      await advance(1)
+      expect(h.monitor.current()).toEqual({ reason: null, app: null, since: 0 })
+    })
+
+    it('keeps the original since through a brief switch but leaves after 15 seconds outside work apps', async () => {
+      const h = watch()
+      await advance(120)
+      const entered = { ...h.monitor.current() }
+      expect(entered.reason).toBe('deep-work')
+      h.probe.mockResolvedValue(browser)
+      await advance(10)
+      h.probe.mockResolvedValue(editor)
+      await advance(1)
+      expect(h.monitor.current()).toEqual(entered)
+      h.probe.mockResolvedValue(browser)
+      await advance(14)
+      expect(h.changes).toEqual([entered])
+      await advance(2)
+      expect(h.monitor.current().reason).toBeNull()
+    })
+
+    it.each([
+      { reason: 'fullscreen', foreground: { ...editor, rect: PRIMARY } },
+      { reason: 'call', foreground: win({ process: 'zoom' }) },
+    ])('gives $reason immediate priority over deep work', async ({ reason, foreground }) => {
+      const h = watch()
+      await advance(120)
+      expect(h.monitor.current().reason).toBe('deep-work')
+      h.probe.mockResolvedValue(foreground)
+      await advance(1)
+      expect(h.monitor.current().reason).toBe(reason)
+    })
+
+    it('restores deep work on returning to Code after a short Zoom call and one failed probe', async () => {
+      const h = watch()
+      await advance(120)
+      expect(h.monitor.current().reason).toBe('deep-work')
+      h.probe.mockResolvedValueOnce(win({ process: 'Zoom' })).mockRejectedValueOnce(new Error('PowerShell busy'))
+      await advance(1)
+      expect(h.monitor.current().reason).toBe('call')
+      await advance(1)
+      expect(h.monitor.current().reason).toBe('call')
+      await advance(1)
+      expect(h.monitor.current()).toMatchObject({ reason: 'deep-work', app: 'code' })
+      expect(h.changes.map((state) => state.reason)).toEqual(['deep-work', 'call', 'deep-work'])
+    })
+
+    it('does not infer activity without an idle callback', async () => {
+      const h = watch(editor, false)
+      await advance(125)
+      expect(h.changes).toEqual([])
+      h.probe.mockResolvedValue(win({ process: 'zoom' }))
+      await advance(1)
+      expect(h.monitor.current().reason).toBe('call')
+    })
+
+    it.each([119, 120])('discards progress or active focus after sleep at %i seconds', async (seconds) => {
+      const h = watch()
+      await advance(seconds)
+      expect(h.monitor.current().reason).toBe(seconds === 120 ? 'deep-work' : null)
+      vi.setSystemTime(Date.now() + 15_000) // No polls during sleep; next sample is 16 seconds later.
+      await advance(1)
+      expect(h.monitor.current().reason).toBeNull()
+      await advance(119)
+      expect(h.monitor.current().reason).toBeNull()
+      await advance(1)
+      expect(h.monitor.current().reason).toBe('deep-work')
+    })
+
+    it('holds established deep work without sampling for an hour of quiet and revalidates on exit', async () => {
+      const h = watch()
+      await advance(120)
+      const entered = { ...h.monitor.current() }
+      expect(entered.reason).toBe('deep-work')
+      h.wanted.mockReturnValue('quiet')
+      h.probe.mockClear()
+      h.idleSeconds.mockClear()
+      await advance(3_600)
+      expect(h.probe).not.toHaveBeenCalled()
+      expect(h.idleSeconds).not.toHaveBeenCalled()
+      expect(h.monitor.current()).toEqual(entered)
+
+      h.wanted.mockReturnValue(true)
+      await advance(1)
+      expect(h.probe).toHaveBeenCalledTimes(1)
+      expect(h.idleSeconds).toHaveBeenCalledTimes(1)
+      expect(h.monitor.current()).toEqual(entered)
+      expect(h.changes).toEqual([entered])
+
+      h.wanted.mockReturnValue('quiet')
+      await advance(1)
+      h.idleSeconds.mockReturnValue(60)
+      h.wanted.mockReturnValue(true)
+      await advance(1)
+      expect(h.monitor.current()).toEqual(NO_FOCUS)
+    })
+
+    it('does not count an hour of quiet against a one-second switch to Chrome during deep work', async () => {
+      const h = watch(editor)
+      await advance(120)
+      const entered = { ...h.monitor.current() }
+      expect(entered.reason).toBe('deep-work')
+      h.probe.mockResolvedValueOnce(browser)
+      await advance(1)
+      expect(h.monitor.current()).toEqual(entered)
+
+      h.wanted.mockReturnValue('quiet')
+      h.probe.mockClear()
+      await advance(3_600)
+      expect(h.probe).not.toHaveBeenCalled()
+      h.wanted.mockReturnValue(true)
+      await advance(1) // Back in Code.
+      expect(h.probe).toHaveBeenCalledTimes(1)
+      expect(h.monitor.current()).toEqual(entered)
+      expect(h.changes).toEqual([entered])
+    })
+
+    it('discards partial progress even across a single quiet tick', async () => {
+      const h = watch()
+      await advance(119)
+      h.wanted.mockReturnValue('quiet')
+      await advance(1)
+      expect(h.monitor.current()).toEqual(pending)
+      h.wanted.mockReturnValue(true)
+      await advance(120) // 119 seconds since the first sample after quiet hours
+      expect(h.changes).toEqual([])
+      expect(h.monitor.current()).toEqual(NO_FOCUS)
+      await advance(1)
+      expect(h.monitor.current().reason).toBe('deep-work')
+    })
+
+    it('resets progress when refreshed while unwanted even if re-enabled before the next tick', async () => {
+      const h = watch()
+      await advance(119)
+      h.wanted.mockReturnValue(false)
+      void h.monitor.refresh()
+      h.wanted.mockReturnValue(true)
+      await advance(120) // 119 seconds since the first re-enabled sample
+      expect(h.changes).toEqual([])
+      await advance(1)
+      expect(h.monitor.current().reason).toBe('deep-work')
+    })
+
+    it('resets progress on stop and restart even after a short suspend', async () => {
+      const h = watch()
+      await advance(119)
+      h.monitor.stop()
+      await advance(2)
+      h.monitor.start()
+      await advance(119)
+      expect(h.changes).toEqual([])
+      await advance(1)
+      expect(h.monitor.current().reason).toBe('deep-work')
+    })
+
+    it('skips both probes and resets progress even when unwanted for just one tick', async () => {
+      const h = watch()
+      await advance(119)
+      h.wanted.mockReturnValue(false)
+      h.probe.mockClear()
+      h.idleSeconds.mockClear()
+      await advance(1)
+      expect(h.probe).not.toHaveBeenCalled()
+      expect(h.idleSeconds).not.toHaveBeenCalled()
+      h.wanted.mockReturnValue(true)
+      await advance(120)
+      expect(h.changes).toEqual([])
+      await advance(1)
+      expect(h.monitor.current().reason).toBe('deep-work')
+    })
+  })
+
+  it('publishes readiness even without a focus reason at startup and after each pause', async () => {
+    const h = harness([win(), win(), win(), win()])
+    expect(h.monitor.current()).toEqual(pending)
+    h.monitor.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.published).toEqual([NO_FOCUS])
+    for (const policy of [false, 'quiet'] as const) {
+      h.setWanted(policy)
+      expect(await h.monitor.refresh()).toEqual(pending)
+      h.setWanted(true)
+      expect(await h.monitor.refresh()).toEqual(NO_FOCUS)
+    }
+    h.monitor.stop()
+    expect(h.monitor.current()).toEqual(pending)
+    h.monitor.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.published).toEqual([NO_FOCUS, pending, NO_FOCUS, pending, NO_FOCUS, pending, NO_FOCUS])
+  })
+
+  it.each(['probe', 'displays'])('stays pending when %s fails at startup and retries into Zoom', async (failure) => {
+    const zoom = win({ process: 'Zoom' })
+    const h = harness([failure === 'probe' ? new Error('PowerShell busy') : zoom, zoom])
+    if (failure === 'displays') {
+      h.displays.mockImplementationOnce(() => { throw new Error('Displays unavailable') })
+    }
+    h.monitor.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.probe).toHaveBeenCalledTimes(1)
+    expect(h.monitor.current()).toEqual(pending)
+    expect(h.published).toEqual([])
+
+    await vi.advanceTimersToNextTimerAsync()
+    expect(h.probe).toHaveBeenCalledTimes(2)
+    const call = { reason: 'call', app: 'zoom', since: Date.now() }
+    expect(h.monitor.current()).toEqual(call)
+    expect(h.published).toEqual([call])
+  })
+
+  it('falls back to clear only on the third consecutive startup failure', async () => {
+    const h = harness([new Error('busy'), new Error('busy'), new Error('busy')])
+    h.monitor.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.monitor.current()).toEqual(pending)
+    await vi.advanceTimersToNextTimerAsync()
+    expect(h.probe).toHaveBeenCalledTimes(2)
+    expect(h.monitor.current()).toEqual(pending)
+    expect(h.published).toEqual([])
+    await vi.advanceTimersToNextTimerAsync()
+    expect(h.probe).toHaveBeenCalledTimes(3)
+    expect(h.monitor.current()).toEqual(NO_FOCUS)
+    expect(h.published).toEqual([NO_FOCUS])
+  })
+
+  it('aborts the pending probe on opt-out', async () => {
+    const h = harness([])
+    h.probe.mockImplementationOnce((signal) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
+    h.monitor.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const [signal] = h.probe.mock.calls[0]
+    expect(signal.aborted).toBe(false)
+    h.setWanted(false)
+    await h.monitor.refresh()
+    expect(signal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(h.probe).toHaveBeenCalledTimes(1)
+    expect(h.monitor.current()).toEqual(pending)
+    expect(h.published).toEqual([])
+  })
+
+  it.each(['opt-out/in', 'stop/restart'])('waits for but discards a probe spanning %s', async (pause) => {
+    const h = harness([win()])
+    let finish!: (value: ForegroundWindow) => void
+    h.probe.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    h.monitor.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.probe).toHaveBeenCalledTimes(1)
+    if (pause === 'opt-out/in') {
+      h.setWanted(false)
+      await h.monitor.refresh()
+      h.setWanted(true)
+      void h.monitor.refresh()
+    } else {
+      h.monitor.stop()
+      h.monitor.start()
+    }
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(h.probe).toHaveBeenCalledTimes(1)
+    expect(h.monitor.current()).toEqual(pending)
+    finish(win({ process: 'Zoom' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.probe).toHaveBeenCalledTimes(2)
+    expect(h.published).toEqual([NO_FOCUS])
+    expect(h.monitor.current()).toEqual(NO_FOCUS)
+  })
 
   it('does nothing until started, then reports focus mode starting and ending', async () => {
     const h = harness([

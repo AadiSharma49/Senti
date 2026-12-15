@@ -1,5 +1,7 @@
 import { execFile } from 'child_process'
 import {
+  createDeepWorkTracker,
+  isWorkApp,
   nextFocusState,
   NO_FOCUS,
   type DisplayBounds,
@@ -10,9 +12,9 @@ import {
 /**
  * Focus-mode detection in the main process.
  *
- * Every few seconds, while Sentinel is allowed to act on its own at all, the
- * foreground window's title bar, class and rectangle are read — the same
- * information Windows puts in the taskbar — and run through `detectFocus`.
+ * Every few seconds, while Sentinel can act on its own, it checks the
+ * foreground window's title, process, class and rectangle. Deep-work
+ * detection also uses local system idle time in seconds.
  * Nothing is captured and nothing leaves the machine. The result is what the
  * main process gates its own automatic actions on and what Settings shows as
  * the reason proactive mode is paused.
@@ -84,12 +86,13 @@ export function parseForeground(stdout: string): ForegroundWindow | null {
 export function probeForegroundWindow(
   psExe: () => string | null,
   run: typeof execFile = execFile,
+  signal?: AbortSignal,
 ): Promise<ForegroundWindow | null> {
   const exe = psExe()
   if (!exe) return Promise.resolve(null)
   return new Promise((resolve, reject) => {
     try {
-      run(exe, ['-NoProfile', '-NonInteractive', '-Command', PS], { timeout: 5000, windowsHide: true }, (err, stdout) => {
+      run(exe, ['-NoProfile', '-NonInteractive', '-Command', PS], { timeout: 5000, windowsHide: true, signal }, (err, stdout) => {
         if (err) return reject(err)
         resolve(parseForeground(stdout ?? ''))
       })
@@ -115,34 +118,123 @@ export interface FocusMonitor {
  * switched off there is nothing for focus mode to suppress.
  */
 export function focusMonitor(deps: {
-  probe: () => Promise<ForegroundWindow | null>
+  probe: (signal: AbortSignal) => Promise<ForegroundWindow | null>
   displays: () => readonly DisplayBounds[]
-  wanted: () => boolean
+  wanted: () => boolean | 'quiet'
+  idleSeconds?: () => number
   onChange?: (state: FocusState) => void
   pollMs?: number
   activePollMs?: number
 }): FocusMonitor {
   const pollMs = deps.pollMs ?? FOCUS_POLL_MS
   const activePollMs = deps.activePollMs ?? FOCUS_POLL_ACTIVE_MS
-  let state: FocusState = { ...NO_FOCUS }
+  let state: FocusState = { ...NO_FOCUS, pending: true }
   let timer: ReturnType<typeof setTimeout> | null = null
-  let running = false
+  let running: symbol | null = null
   let inFlight: Promise<FocusState> | null = null
+  let inFlightController: AbortController | null = null
+  let inFlightGeneration = 0
+  let generation = 0
+  let consecutiveFailures = 0
+  const tracker = createDeepWorkTracker()
+  let lastSample: number | null = null
+  let lastWorkApp: string | null = null
 
   const current = (): FocusState => state
 
-  async function refresh(): Promise<FocusState> {
-    let win: ForegroundWindow | null | undefined
-    try {
-      win = await deps.probe()
-    } catch {
-      return state // Windows could not be asked: keep the last known state.
-    }
-    const next = nextFocusState(state, win ?? null, deps.displays() ?? [], Date.now())
-    const changed = next.reason !== state.reason || next.app !== state.app
+  function publish(next: FocusState): FocusState {
+    const changed = next.reason !== state.reason || next.app !== state.app || !!next.pending !== !!state.pending
     state = next
     if (changed) deps.onChange?.(state)
     return state
+  }
+
+  function resetContinuity(): void {
+    tracker.reset()
+    lastSample = null
+    lastWorkApp = null
+  }
+
+  function skip(policy: false | 'quiet'): FocusState {
+    generation++
+    inFlightController?.abort()
+    consecutiveFailures = 0
+    if (policy === 'quiet') {
+      tracker.pause()
+      lastSample = null
+    } else {
+      resetContinuity()
+    }
+    if (state.reason !== null && (policy === 'quiet' || state.reason !== 'deep-work')) return state
+    return publish({ ...NO_FOCUS, pending: true })
+  }
+
+  function updateDeepWork(process: string, now: number): boolean {
+    let idle: number | undefined
+    try {
+      idle = deps.idleSeconds?.()
+    } catch {
+      // An unavailable idle clock must not interfere with immediate focus reasons.
+    }
+    if (!finite(idle) || idle < 0) {
+      resetContinuity()
+      return false
+    }
+    if (lastSample !== null && (now < lastSample || now - lastSample > 15_000)) resetContinuity()
+    lastSample = now
+    // Keep the work app, not the window briefly visited during the tracker's grace period.
+    if (isWorkApp(process)) lastWorkApp = process.replace(/\.exe$/, '')
+    return tracker.update(process, idle, now)
+  }
+
+  async function sample(epoch: number, signal: AbortSignal): Promise<FocusState> {
+    let result: { win: ForegroundWindow | null; displays: readonly DisplayBounds[] } | null
+    try {
+      const win = await deps.probe(signal)
+      if (signal.aborted) return state
+      result = { win, displays: deps.displays() ?? [] }
+    } catch {
+      result = null
+    }
+    if (epoch !== generation) return state
+    const policy = deps.wanted()
+    if (policy !== true) return skip(policy)
+
+    const now = Date.now()
+    if (!result) {
+      consecutiveFailures++
+      const deepWork = updateDeepWork('', now)
+      if (state.pending && consecutiveFailures >= 3) return publish({ ...NO_FOCUS })
+      if (state.reason === 'deep-work' && !deepWork) return publish({ ...NO_FOCUS })
+      return state
+    }
+
+    consecutiveFailures = 0
+    const { win, displays } = result
+    const deepWork = updateDeepWork((win?.process ?? '').trim().toLowerCase(), now)
+    const next = nextFocusState(state, win, displays, now)
+    if (next.reason !== null || !deepWork) return publish(next)
+    const since = state.reason === 'deep-work' ? state.since : now
+    return publish({ reason: 'deep-work', app: lastWorkApp, since })
+  }
+
+  async function refresh(): Promise<FocusState> {
+    const policy = deps.wanted()
+    if (policy !== true) return skip(policy)
+    const epoch = generation
+    if (inFlight !== null) {
+      if (inFlightGeneration === epoch) return inFlight
+      // Wait for the invalidated probe, then recheck policy and join any fresh probe.
+      await inFlight
+      return epoch === generation ? refresh() : state
+    }
+    inFlightGeneration = epoch
+    inFlightController = new AbortController()
+    inFlight = sample(epoch, inFlightController.signal).finally(() => {
+      inFlightController = null
+      inFlight = null
+    })
+    return inFlight
   }
 
   function schedule(delay: number): void {
@@ -156,26 +248,27 @@ export function focusMonitor(deps: {
 
   async function tick(): Promise<void> {
     if (!running) return
-    // While a pause could not matter, only the cheap clock runs — no probe at all.
-    if (deps.wanted()) {
-      if (inFlight === null) {
-        inFlight = refresh().finally(() => { inFlight = null })
-      }
-      await inFlight
+    const run = running
+    try {
+      await refresh()
+    } catch {
+      // An unexpected dependency failure must not stop polling.
+    } finally {
+      if (run === running) schedule(state.reason !== null ? activePollMs : pollMs)
     }
-    schedule(state.reason !== null ? activePollMs : pollMs)
   }
 
   return {
     start() {
       if (running) return
-      running = true
+      running = Symbol()
       schedule(0)
     },
     stop() {
-      running = false
+      running = null
       if (timer !== null) clearTimeout(timer)
       timer = null
+      skip(false)
     },
     refresh,
     current,

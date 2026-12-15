@@ -1,8 +1,10 @@
 import React, { useEffect, useRef } from 'react'
 import { useActionConfirmStore } from '../../state/actionConfirmStore'
+import { proactivePolicyAllows, useSettingsStore } from '../../state/settingsStore'
 import { useUiStore } from '../../state/uiStore'
 import { useUpdateStore } from '../../state/updateStore'
 import { useWakeStore } from '../../state/wakeStore'
+import { useMinuteTick } from '../common/useMinuteTick'
 
 /**
  * Non-interrupting "Update ready" prompt.
@@ -23,25 +25,30 @@ export default function UpdateReadyBanner() {
   const wakeHidden = useWakeStore((s) => s.hidden)
   const pendingConfirm = useActionConfirmStore((s) => s.pending)
   const settingsOpen = useUiStore((s) => s.settingsOpen)
+  const focusMode = useSettingsStore((s) => s.focusMode)
+  const quietHours = useSettingsStore((s) => s.quietHours)
+  const permissions = useSettingsStore((s) => s.permissions)
   const laterRef = useRef<HTMLButtonElement | null>(null)
 
   const midVoiceTurn =
     wakeTalking || wakeState === 'heard' || wakeState === 'working' || wakeState === 'speaking'
   // The prompt always names the staged installer — the one a restart will run.
   const stagedVersion = snapshot.stagedVersion
+  const promptPending = snapshot.status === 'ready' && stagedVersion !== null && snapshot.promptVisible
+  useMinuteTick(promptPending && quietHours.enabled)
+
   const visible =
-    snapshot.status === 'ready' &&
-    stagedVersion !== null &&
-    snapshot.promptVisible &&
+    promptPending &&
     !midVoiceTurn &&
     !wakeHidden &&
     !pendingConfirm &&
-    !settingsOpen
+    !settingsOpen &&
+    proactivePolicyAllows({ focusMode, quietHours, permissions })
 
   useEffect(() => {
     if (!visible) return
     try {
-      void window.senti?.setHudInteractive?.(true)
+      void window.senti?.setHudInteractive?.(true, true)
     } catch {
       // outside Electron
     }

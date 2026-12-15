@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_FOCUS, type ForegroundWindow } from '../../../shared/focusTypes'
 import { describeMoment, type DueReminder, type Reminder } from '../../../shared/reminderTypes'
 
 /**
@@ -24,6 +25,11 @@ const mocks = vi.hoisted(() => ({
   syncHandlers: new Map<string, Handler>(),
   appEvents: new Map<string, ((event: unknown) => void)[]>(),
   toasts: [] as { title: string; body: string }[],
+  probeForegroundWindow: vi.fn(async (): Promise<ForegroundWindow | null> => null),
+}))
+vi.mock('../focusMonitor', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../focusMonitor')>()),
+  probeForegroundWindow: mocks.probeForegroundWindow,
 }))
 vi.mock('electron', () => {
   class Notification {
@@ -43,6 +49,8 @@ vi.mock('electron', () => {
       // The window, tray and updater never come up here; reminders must not need them.
       whenReady: () => new Promise(() => {}),
     },
+    screen: { getAllDisplays: () => [] },
+    powerMonitor: { getSystemIdleTime: () => 0 },
     ipcMain: {
       handle: (channel: string, fn: Handler) => void mocks.handlers.set(channel, fn),
       on: (channel: string, fn: Handler) => void mocks.syncHandlers.set(channel, fn),
@@ -115,6 +123,7 @@ describe('reminders and timers', () => {
   beforeEach(async () => {
     mocks.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'senti-reminders-'))
     mocks.toasts.length = 0
+    mocks.probeForegroundWindow.mockReset().mockResolvedValue(null)
     storage.clear()
     storage.set('senti:language', 'en-US')
     vi.useFakeTimers()
@@ -440,8 +449,22 @@ describe('reminders and timers', () => {
 
     it('is spoken when Sentinel may speak unprompted', async () => {
       expect(allowSpeech(true)).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(bridge.focusState()).toEqual(NO_FOCUS)
       expect(await fire()).toMatchObject([{ speak: true }])
       expect(mocks.toasts).toHaveLength(1)
+    })
+
+    it('shows the requested timer without speaking when Zoom is in the foreground', async () => {
+      mocks.probeForegroundWindow.mockResolvedValue({
+        title: 'Zoom Meeting', process: 'Zoom', className: 'ZPLevelView',
+        rect: { x: 0, y: 0, width: 1280, height: 720 },
+      })
+      expect(allowSpeech(true)).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(bridge.focusState()?.reason).toBe('call')
+      expect(await fire()).toMatchObject([{ reminder: { kind: 'timer' }, speak: false }])
+      expect(mocks.toasts).toEqual([{ title: 'Timer done', body: 'Your 1 minute timer is done.' }])
     })
 
     it('is a notification only when speaking first is switched off or it is quiet hours', async () => {

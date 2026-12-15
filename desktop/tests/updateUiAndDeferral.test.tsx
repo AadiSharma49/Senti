@@ -9,6 +9,7 @@ import { AutoUpdater } from '../electron/autoUpdater'
 import UpdateReadyBanner from '../src/components/assistant/UpdateReadyBanner'
 import UpdateSection from '../src/components/common/UpdateSection'
 import { useActionConfirmStore } from '../src/state/actionConfirmStore'
+import { useSettingsStore } from '../src/state/settingsStore'
 import { useUiStore } from '../src/state/uiStore'
 import { useUpdateStore } from '../src/state/updateStore'
 import { useWakeStore } from '../src/state/wakeStore'
@@ -18,11 +19,12 @@ import { useWakeStore } from '../src/state/wakeStore'
  * `renderToStaticMarkup` assertions, restoring cleanly afterwards.
  */
 function renderClientMarkup(element: React.ReactElement): string {
-  const stores = [useUpdateStore, useWakeStore, useActionConfirmStore, useUiStore]
+  const stores = [useUpdateStore, useWakeStore, useActionConfirmStore, useUiStore, useSettingsStore]
   const saved = stores.map((store) => {
     const init = store.getInitialState() as unknown as Record<string, unknown>
     const backup = { ...init }
     const current = store.getState() as unknown as Record<string, unknown>
+    if (init === current) return { init, backup }
     for (const key of Object.keys(init)) delete init[key]
     Object.assign(init, current)
     return { init, backup }
@@ -83,6 +85,12 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
     useWakeStore.setState({ state: 'listening', detail: '' })
     useUiStore.setState({ settingsOpen: false })
     useActionConfirmStore.getState().resetConfirmations()
+    const { permissions, quietHours } = useSettingsStore.getState()
+    useSettingsStore.setState({
+      permissions: { ...permissions, proactive: true },
+      quietHours: { ...quietHours, enabled: false },
+    })
+    return () => useSettingsStore.setState({ permissions, quietHours })
   })
 
   afterEach(() => {
@@ -239,6 +247,38 @@ describe('Settings update indicator & non-interrupting restart prompt', () => {
     expect(settingsHtml).toContain('Restart &amp; update')
 
     off()
+  })
+
+  it('keeps UpdateReadyBanner hidden from focus through quiet hours or opt-out without deferring', () => {
+    const { focusMode, quietHours, permissions } = useSettingsStore.getState()
+    const { talking, hidden } = useWakeStore.getState()
+    useUpdateStore.getState().setSnapshot({
+      ...createInitialUpdateSnapshot('0.2.0'),
+      status: 'ready',
+      availableVersion: '0.3.0',
+      stagedReady: true,
+      stagedVersion: '0.3.0',
+      promptVisible: true,
+    })
+    try {
+      useWakeStore.setState({ talking: false, hidden: false })
+      for (const [reason, policy] of [
+        ['deep-work', { quietHours: { enabled: true, start: '00:00', end: '00:00' } }],
+        ['call', { permissions: { ...permissions, proactive: false } }],
+      ] as const) {
+        useSettingsStore.setState({ focusMode: { ...focusMode, reason } })
+        expect(renderClientMarkup(React.createElement(UpdateReadyBanner))).toBe('')
+        useSettingsStore.setState({ focusMode: { ...focusMode, reason: null }, ...policy })
+        expect(renderClientMarkup(React.createElement(UpdateReadyBanner))).toBe('')
+        expect(renderClientMarkup(React.createElement(UpdateSection))).toContain('Restart &amp; update')
+        useSettingsStore.setState({ quietHours, permissions })
+        expect(renderClientMarkup(React.createElement(UpdateReadyBanner))).toContain('Update ready')
+      }
+      expect(sentiMocks.updateDefer).not.toHaveBeenCalled()
+    } finally {
+      useSettingsStore.setState({ focusMode })
+      useWakeStore.setState({ talking, hidden })
+    }
   })
 
   it('labels every restart control with the staged installer, not a newer release that is still downloading', async () => {

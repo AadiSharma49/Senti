@@ -20,8 +20,8 @@ export function startFocusMode(): () => void {
   const apply = (state: unknown) => useSettingsStore.getState().setFocusMode(validFocusState(state))
   let stop = () => {}
   try {
-    apply(bridge?.focusState?.() ?? null)
     stop = bridge?.onFocusState?.(apply) ?? (() => {})
+    apply(bridge?.focusState?.() ?? null)
   } catch {
     apply(null)
   }

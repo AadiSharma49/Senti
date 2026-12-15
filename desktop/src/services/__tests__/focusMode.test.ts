@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_FOCUS } from '../../../../shared/focusTypes'
 import type { DueReminder, Reminder } from '../../../../shared/reminderTypes'
 import { useGreetingStore } from '../../state/greetingStore'
 import { useProactiveLogStore } from '../../state/proactiveLogStore'
@@ -37,7 +38,13 @@ const TICK = 30_000
 const WARMUP = 3 * 60_000
 const reply = { text: 'Want a hand?', audio: null, action: null }
 const settings = useSettingsStore.getState
-const focus = (reason: 'fullscreen' | 'call' | 'presentation' | null, app: string | null = null) =>
+const focusCases = [
+  ['fullscreen', 'chrome', 'Fullscreen app (chrome)'],
+  ['call', 'zoom', 'Video call (zoom)'],
+  ['presentation', 'powerpnt', 'Presentation (powerpnt)'],
+  ['deep-work', 'code', 'Deep work (code)'],
+] as const
+const focus = (reason: typeof focusCases[number][0] | null, app: string | null = null) =>
   useSettingsStore.setState({ focusMode: { reason, app, since: reason ? 1 : 0 } })
 
 let push: ((state: unknown) => void) | null
@@ -115,11 +122,7 @@ afterEach(() => {
 })
 
 describe('focus mode holds every proactive action', () => {
-  it.each([
-    ['fullscreen', 'chrome'],
-    ['call', 'zoom'],
-    ['presentation', 'powerpnt'],
-  ] as const)('does no work while %s is in front, then resumes when it ends', async (reason, app) => {
+  it.each(focusCases)('does no work during %s, then resumes when it ends', async (reason, app) => {
     settings().setPermissions({ proactive: true })
     focus(reason, app)
     startProactive()
@@ -176,22 +179,25 @@ describe('focus mode holds every proactive action', () => {
     expectHeld()
   })
 
-  it('holds a pending remark when focus mode starts while the reply is still coming', async () => {
+  it.each([
+    ['call', 'ms-teams'],
+    ['deep-work', 'code'],
+  ] as const)('holds a pending remark when %s starts while the reply is still coming', async (reason, app) => {
     settings().setPermissions({ proactive: true })
     let finish!: (value: typeof reply) => void
     m.ask.mockReturnValueOnce(new Promise<typeof reply>((resolve) => { finish = resolve }))
     startProactive()
     await vi.advanceTimersByTimeAsync(WARMUP)
     expect(m.ask).toHaveBeenCalledOnce()
-    focus('call', 'ms-teams')
+    focus(reason, app)
     finish(reply)
     await vi.advanceTimersByTimeAsync(0)
     expect(bridge.hudShowProactive).not.toHaveBeenCalled()
     expect(m.say).not.toHaveBeenCalled()
   })
 
-  it('skips the startup greeting while a presentation is in front, without catching up afterwards', async () => {
-    focus('presentation', 'powerpnt')
+  it.each(focusCases)('skips the startup greeting during %s without catching up afterwards', async (reason, app) => {
+    focus(reason, app)
     startProactive()
     await withProactivePermission((signal, allowed) => useGreetingStore.getState().greet(signal, allowed))
     focus(null)
@@ -200,11 +206,11 @@ describe('focus mode holds every proactive action', () => {
     expect(useProactiveLogStore.getState().entries).toEqual([])
   })
 
-  it('holds a due daily briefing during a call and delivers it once the call ends', async () => {
+  it.each(focusCases)('holds a due daily briefing during %s and delivers it once focus ends', async (reason, app) => {
     const reminder: Reminder = { id: 'r', kind: 'reminder', text: 'call Priya', dueAt: local(15, 0).getTime(), createdAt: 1 }
     bridge.reminderList.mockResolvedValue([reminder])
     settings().setDailyBriefing({ enabled: true, time: '10:00' })
-    focus('call', 'zoom')
+    focus(reason, app)
     startProactive()
     await vi.advanceTimersByTimeAsync(5 * TICK)
     expect(bridge.reminderList).not.toHaveBeenCalled()
@@ -237,23 +243,24 @@ describe('focus mode holds every proactive action', () => {
   })
 })
 
-describe('spoken reminders wait for a call to end; the notification still arrives', () => {
+describe('focus mode silences spoken reminders but requested notifications still arrive', () => {
   const due = (): DueReminder[] => [{
     reminder: { id: 'r', kind: 'reminder', text: 'take a break', dueAt: local(10, 0).getTime(), createdAt: 1 },
     firedAt: local(10, 0).getTime(), lateMs: 0, speak: true,
   }]
 
-  it('does not talk over a meeting', async () => {
-    focus('call', 'zoom')
+  it.each(focusCases)('handles a due reminder without speaking during %s', async (reason, app) => {
+    focus(reason, app)
     expect(canSpeakUnprompted()).toBe(false)
     bridge.reminderTakeDue.mockResolvedValue(due())
     startReminderAlerts()
     await vi.advanceTimersByTimeAsync(5000)
+    expect(bridge.reminderTakeDue).toHaveBeenCalled()
     expect(m.say).not.toHaveBeenCalled()
   })
 
-  it('reads it out once the call is over', async () => {
-    focus('presentation', 'powerpnt')
+  it.each(focusCases)('reads the next reminder once %s ends', async (reason, app) => {
+    focus(reason, app)
     expect(canSpeakUnprompted()).toBe(false)
     startReminderAlerts()
     bridge.reminderTakeDue.mockResolvedValue(due())
@@ -301,6 +308,56 @@ describe('spoken reminders wait for a call to end; the notification still arrive
 })
 
 describe('focus state from the main process', () => {
+  it('holds proactive work from the pending snapshot through a call until the first settled clear', async () => {
+    focusRead = { ...NO_FOCUS, pending: true }
+    const stop = startFocusMode()
+    try {
+      startProactive()
+      expect(settings().focusMode).toEqual(focusRead)
+      expect(canSpeakUnprompted()).toBe(false)
+      await vi.advanceTimersByTimeAsync(WARMUP + TICK)
+      expectHeld()
+
+      push?.({ reason: 'call', app: 'zoom', since: Date.now() })
+      expect(settings().focusMode.reason).toBe('call')
+      expect(canSpeakUnprompted()).toBe(false)
+      await vi.advanceTimersByTimeAsync(TICK)
+      expectHeld()
+      expect(m.reflect).not.toHaveBeenCalled()
+      expect(m.snapshot).not.toHaveBeenCalled()
+
+      push?.(NO_FOCUS)
+      expect(canSpeakUnprompted()).toBe(true)
+      await vi.advanceTimersByTimeAsync(TICK)
+      expect(m.ask).toHaveBeenCalledOnce()
+      expect(bridge.hudShowProactive).toHaveBeenCalledOnce()
+      expect(m.say).toHaveBeenCalledOnce()
+    } finally {
+      stop()
+    }
+  })
+
+  it('releases the proactive gate when pending clears without a change of reason', async () => {
+    focusRead = { ...NO_FOCUS, pending: true }
+    const stop = startFocusMode()
+    try {
+      startProactive()
+      const action = vi.fn(async () => {})
+      expect(settings().focusMode.reason).toBeNull()
+      expect(canSpeakUnprompted()).toBe(false)
+      await withProactivePermission(action)
+      expect(action).not.toHaveBeenCalled()
+
+      push?.(NO_FOCUS)
+      expect(settings().focusMode).toEqual(NO_FOCUS)
+      expect(canSpeakUnprompted()).toBe(true)
+      await withProactivePermission(action)
+      expect(action).toHaveBeenCalledOnce()
+    } finally {
+      stop()
+    }
+  })
+
   it('mirrors what main reports and stops with the app', () => {
     focusRead = { reason: 'fullscreen', app: 'chrome', since: 7 }
     const stop = startFocusMode()
@@ -311,6 +368,8 @@ describe('focus state from the main process', () => {
     expect(settings().focusMode).toEqual({ reason: 'call', app: 'zoom', since: 9 })
     push?.({ reason: 'presentation', app: 'powerpnt', since: 11 })
     expect(settings().focusMode.reason).toBe('presentation')
+    push?.({ reason: 'deep-work', app: 'code', since: 13 })
+    expect(settings().focusMode).toEqual({ reason: 'deep-work', app: 'code', since: 13 })
     push?.({ reason: null, app: null, since: 0 })
     expect(settings().focusMode).toEqual({ reason: null, app: null, since: 0 })
 
@@ -341,22 +400,23 @@ describe('focus state from the main process', () => {
     stop()
   })
 
-  it('feeds a late main report straight into the running proactive service', async () => {
+  it.each(focusCases)('feeds a late %s report straight into the running proactive service', async (reason, app) => {
     settings().setPermissions({ proactive: true })
-    startFocusMode()
+    const stop = startFocusMode()
     startProactive()
     await vi.advanceTimersByTimeAsync(WARMUP)
     expect(m.say).toHaveBeenCalledOnce()
 
-    push?.({ reason: 'call', app: 'zoom', since: Date.now() })
+    push?.({ reason, app, since: Date.now() })
     await vi.advanceTimersByTimeAsync(13 * 60_000 + 5 * TICK)
     expect(m.ask).toHaveBeenCalledOnce()
-    expect(bridge.activeWindow).toHaveBeenCalledOnce() // nothing observed while the call was on
+    expect(bridge.activeWindow).toHaveBeenCalledOnce() // nothing observed during focus mode
 
     push?.({ reason: null, app: null, since: 0 })
     bridge.activeWindow.mockResolvedValue({ title: 'Tax spreadsheet', process: 'excel' })
     await vi.advanceTimersByTimeAsync(TICK)
     expect(m.say).toHaveBeenCalledTimes(2)
+    stop()
   })
 })
 
@@ -417,11 +477,7 @@ describe('Settings says why proactive mode is paused', () => {
     expect(reasonsIn(render())).toEqual([])
   })
 
-  it.each([
-    ['fullscreen', 'chrome', 'Fullscreen app (chrome)'],
-    ['call', 'zoom', 'Video call (zoom)'],
-    ['presentation', 'powerpnt', 'Presentation (powerpnt)'],
-  ] as const)('attributes the pause to auto-detected %s when that is the only reason', (reason, app, text) => {
+  it.each(focusCases)('attributes the pause to auto-detected %s when that is the only reason', (reason, app, text) => {
     focus(reason, app)
     const html = render()
     expect(reasonsIn(html)).toEqual(['focus'])

@@ -50,7 +50,7 @@ import { BACKUP_LIMITS } from '../../shared/backupTypes'
 import { fetchWithDeadline, type TransportResult } from './apiTransport'
 import { apiTimeoutFor } from '../../shared/connectivityTypes'
 import { focusMonitor, probeForegroundWindow } from './focusMonitor'
-import { PROACTIVE_LOG_LIMIT } from '../../shared/proactiveTypes'
+import { isQuietHours, PROACTIVE_LOG_LIMIT } from '../../shared/proactiveTypes'
 import { SCREENSHOTS_FOLDER_NAME } from '../../shared/screenshots'
 import type { ClipboardSnapshot } from '../../shared/clipboardTypes'
 import { ReminderScheduler } from './reminders'
@@ -463,21 +463,38 @@ export interface Memory {
 const proactivePrefs = proactivePreferences(() => path.join(app.getPath('userData'), 'proactive.json'))
 
 /**
- * Focus mode: a fullscreen app, a call or a presentation in front. Like quiet
- * hours it holds every automatic action, but it is noticed rather than
- * scheduled, and it ends the moment the window does.
+ * Focus Mode holds automatic actions while a fullscreen app, call or presentation
+ * is in the foreground, or during sustained active use of an IDE or terminal.
  */
 const focus = focusMonitor({
-  probe: () => probeForegroundWindow(powershellPath),
+  probe: (signal) => {
+    const now = Date.now()
+    const msToNextMinute = 60_000 - (now % 60_000)
+    if (msToNextMinute <= 5_000) {
+      const policy = proactivePrefs.read().policy
+      if (policy && isQuietHours(policy.quietHours, new Date(now + msToNextMinute))) {
+        signal = AbortSignal.any([signal, AbortSignal.timeout(msToNextMinute)])
+      }
+    }
+    return probeForegroundWindow(powershellPath, undefined, signal)
+  },
+  idleSeconds: () => powerMonitor.getSystemIdleTime(),
   displays: () => screen.getAllDisplays().map((d) => ({ x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height })),
-  // There is nothing to hold back while proactive assistance is off, so don't look.
-  wanted: () => proactivePrefs.allowsProactiveAction(),
+  // Quiet hours are temporary; opting out stops focus monitoring.
+  wanted: () => proactivePrefs.allowsProactiveAction() || (proactivePrefs.read().policy?.enabled ? 'quiet' : false),
   onChange: (state) => tellRenderer('senti:focus-state', state),
 })
 
+function saveProactivePolicy(policy: unknown) {
+  // The next monitor tick retries if this refresh fails.
+  const result = proactivePrefs.savePolicy(policy)
+  void focus.refresh().catch(() => {})
+  return result
+}
+
 /** The one gate for every automatic action in main: opted in, not quiet hours, and not in focus mode. */
 function proactiveAllowed(): boolean {
-  return proactivePrefs.allowsProactiveAction() && focus.current().reason === null
+  return proactivePrefs.allowsProactiveAction() && focus.current().reason === null && !focus.current().pending
 }
 
 const MEMORY_CAP = BACKUP_LIMITS.memories
@@ -1935,7 +1952,7 @@ app.whenReady().then(async () => {
   })
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => isMedia(permission))
 
-  // Notice fullscreen apps, calls and presentations while they are in front.
+  // Detect fullscreen apps, calls, presentations and deep work in an IDE or terminal.
   focus.start()
 
   // Screen share needs its own handler (getDisplayMedia, not getUserMedia) —
@@ -2008,7 +2025,11 @@ app.whenReady().then(async () => {
   // Timers are counted in elapsed time, which stands still while the PC
   // sleeps. Look at the real clock the moment it wakes rather than up to half
   // a minute later.
-  powerMonitor.on('resume', () => reminders.check())
+  powerMonitor.on('suspend', () => focus.stop())
+  powerMonitor.on('resume', () => {
+    focus.start()
+    reminders.check()
+  })
 })
 
 app.on('activate', () => {
@@ -2332,7 +2353,7 @@ ipcMain.handle('senti:set-screen-source', (_e, displayId: unknown) => {
 })
 
 ipcMain.on('senti:read-proactive-data', e => { e.returnValue = proactivePrefs.read() })
-ipcMain.on('senti:save-proactive-policy', (e, policy: unknown) => { e.returnValue = proactivePrefs.savePolicy(policy) })
+ipcMain.on('senti:save-proactive-policy', (e, policy: unknown) => { e.returnValue = saveProactivePolicy(policy) })
 ipcMain.on('senti:save-proactive-log', (e, entries: unknown) => { e.returnValue = proactivePrefs.saveLog(entries) })
 
 // Senti's memory — read into every conversation, written by the `remember`
@@ -2844,7 +2865,7 @@ ipcMain.on('senti:hud-show-proactive', (event) => {
   try { event.returnValue = proactiveAllowed() && showHud() }
   catch { event.returnValue = false }
 })
-/** What main last saw: { reason, app, since }, reason null when nothing is in focus mode. */
+/** Report focus mode, including deep work. A pending check holds actions even without a reason. */
 ipcMain.on('senti:focus-state', (event) => {
   try { event.returnValue = focus.current() }
   catch { event.returnValue = null }
@@ -2853,9 +2874,10 @@ ipcMain.handle('senti:hud-hide', () => {
   hideHud()
   return true
 })
-ipcMain.handle('senti:set-hud-interactive', (_e: unknown, interactive: unknown) => {
+ipcMain.handle('senti:set-hud-interactive', (_e: unknown, interactive: unknown, proactive?: boolean) => {
   if (!mainWindow || mainWindow.isDestroyed() || windowMode !== 'hud') return false
   if (interactive === true) {
+    if (proactive === true && !proactiveAllowed()) return false
     showHud()
     mainWindow.setIgnoreMouseEvents(false)
     mainWindow.focus()
@@ -3137,7 +3159,7 @@ const backup = createBackupStore({
     list: () => reminders.list(),
     replaceAll: (list) => reminders.replaceAll(list),
   },
-  policy: { save: (value) => proactivePrefs.savePolicy(value) },
+  policy: { save: saveProactivePolicy },
 })
 
 const backupOnlyFromSentinel = { ok: false, error: 'Backups can only be saved or restored from Sentinel.' }

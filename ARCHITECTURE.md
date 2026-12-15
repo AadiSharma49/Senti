@@ -293,6 +293,30 @@ durable history entry linked to its exact memory ID before it is saved. During
 quiet hours the optional screen watcher pauses too; the status heartbeat only
 reads RAM and disk space. User-requested actions keep their own permissions.
 
+**Automatic focus mode.** The existing foreground-window poll checks the window
+title, process name, class name and rectangle to detect fullscreen apps, calls
+and presentations immediately. For sustained deep work, it requires two minutes
+in the same IDE or terminal without 60 consecutive seconds idle.
+Once active, deep work continues across any work apps and ends after 15
+consecutive seconds outside work apps or 60 seconds idle. Idle time comes from
+the local system idle counter; no input is recorded.
+
+The proactive switch and quiet hours still apply independently. During quiet
+hours, the detector takes no samples, holds any established focus state until
+the next check and discards partial progress toward deep work. Quiet hours
+reset the 15-second timer so unobserved time never counts as time away.
+Opting out of proactive assistance or suspending the system resets deep work.
+As a precaution, the detector retains any existing fullscreen, call or
+presentation reason until the next sample. If the first check at startup or
+when sampling resumes encounters transient failures, automatic activity stays
+on hold for up to three attempts.
+
+Focus mode pauses unsolicited speech, nudges, chat messages, toasts, the update banner,
+daily briefings and background screen watching. Proactive assistance resumes
+automatically when permitted, without replaying missed nudges. Safety prompts,
+requested reminder, alarm and timer notifications, and direct replies remain
+available.
+
 ### Backup and restore
 
 `shared/backupTypes.ts` is the contract for the one file a user can save;

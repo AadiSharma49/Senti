@@ -6,7 +6,7 @@ import UpdateReadyBanner from './components/assistant/UpdateReadyBanner'
 import ScreenShareIndicator from './components/assistant/ScreenShareIndicator'
 import ControlledBanner from './components/remote/ControlledBanner'
 import SettingsPanel from './components/common/SettingsPanel'
-import { useSettingsStore } from './state/settingsStore'
+import { isQuietHours, useSettingsStore } from './state/settingsStore'
 import { useWakeStore } from './state/wakeStore'
 import { useUiStore } from './state/uiStore'
 import { useGreetingStore } from './state/greetingStore'
@@ -23,6 +23,7 @@ import { startReminderAlerts, stopReminderAlerts } from './services/reminderAler
 import { useReminderStore } from './state/reminderStore'
 import { startFileHost, stopFileHost } from './services/fileHost'
 import { startFocusMode } from './services/focusMode'
+import { isManualSpeechActive } from './services/greetingService'
 import { startConnectivity } from './services/connectivity'
 import { startScreenContext, stopScreenContext } from './services/screenContext'
 import { AudioCapture } from './services/audioCapture'
@@ -80,6 +81,10 @@ function App() {
   // again on its own the moment the connection comes back. Local commands,
   // reminders and timers never depend on this.
   useEffect(() => startConnectivity(), [])
+
+  // Mirror focus before updates or reminders can arrive. Automatic actions
+  // stay suppressed while the first foreground sample is pending.
+  useEffect(() => startFocusMode(), [])
 
   // Subscribe to background auto-updater state from main.
   useEffect(() => {
@@ -166,16 +171,42 @@ function App() {
     return stopProactive
   }, [signedIn, settings.permissions.proactive])
 
-  // Try once on startup, after the service starts. Enabling it later is not a startup.
+  // Only the startup greeting waits for the first focus sample. The proactive
+  // service subscribes first, so its permission is current when the sample arrives.
   useEffect(() => {
     if (!signedIn) return
-    void withProactivePermission((signal, allowed) => useGreetingStore.getState().greet(signal, allowed))
-    return () => useGreetingStore.getState().reset()
-  }, [signedIn])
+    const greet = () => void withProactivePermission((signal, allowed) => useGreetingStore.getState().greet(signal, allowed))
+    const reset = () => useGreetingStore.getState().reset()
+    if (!useSettingsStore.getState().focusMode.pending) {
+      greet()
+      return reset
+    }
 
-  // Fullscreen apps, calls and presentations hold proactive actions while they
-  // are in front. Settings shows this as the reason whenever it applies.
-  useEffect(() => startFocusMode(), [])
+    // The probe normally takes at most 5s. Don't greet after a long pause or clock rollback.
+    const startedAt = Date.now()
+    const eligible = () => {
+      const elapsed = Date.now() - startedAt
+      const { setupCompleted, permissions, quietHours } = useSettingsStore.getState()
+      const { talking, hidden, state } = useWakeStore.getState()
+      return elapsed >= 0 && elapsed < 10_000 && setupCompleted && permissions.proactive && !isQuietHours(quietHours) &&
+        !isManualSpeechActive() && !talking && !hidden && (state === 'off' || state === 'listening')
+    }
+    if (!eligible()) return reset
+
+    const cancel = () => {
+      offSettings()
+      offWake()
+    }
+    const offWake = useWakeStore.subscribe(() => { if (!eligible()) cancel() })
+    const offSettings = useSettingsStore.subscribe((state, previous) => {
+      if (state.quietHours !== previous.quietHours || !eligible()) return cancel()
+      if (!state.focusMode.pending) {
+        cancel()
+        greet()
+      }
+    })
+    return () => { cancel(); reset() }
+  }, [signedIn])
 
   // Opt-in background screen context (off by default; paused while hidden).
   useEffect(() => {
