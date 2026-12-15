@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useUiStore } from '../../state/uiStore'
 import { useSettingsStore } from '../../state/settingsStore'
+import { useOnboardingStore } from '../../state/onboardingStore'
 import { useProactiveLogStore } from '../../state/proactiveLogStore'
 import { useDeviceStore } from '../../state/deviceStore'
 import { useWakeStore } from '../../state/wakeStore'
@@ -458,6 +459,21 @@ export default function SettingsPanel() {
     const ok = window.confirm('Reset this device? This re-runs first-time setup.')
     if (!ok) return
     resetConfiguration()
+    close()
+  }
+
+  /**
+   * "Redo onboarding" re-runs the walkthrough without touching the choices
+   * already made. Every automatic capability is suspended until each step is
+   * consented to again, so nothing (microphone, screen, clipboard) can start
+   * before the step that explains it.
+   */
+  const handleRedoOnboarding = () => {
+    const ok = window.confirm(
+      'Redo onboarding? Sentinel pauses listening, proactive nudges, clipboard sync and screen watching until you go through the steps again. Your existing choices are kept.',
+    )
+    if (!ok) return
+    useOnboardingStore.getState().restart()
     close()
   }
 
@@ -1213,6 +1229,24 @@ export default function SettingsPanel() {
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <BackupSection />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible" className="ds-card p-5">
+          <div className="ds-eyebrow mb-1">Onboarding</div>
+          <h4 className="section-title">Walk through setup again</h4>
+          <p className="section-sub mb-3.5 mt-1">
+            Re-runs the first-run walkthrough: microphone, voice and language, optional features,
+            quiet hours and focus mode. Your existing choices are kept, and Sentinel pauses
+            listening, proactive nudges, clipboard sync and screen watching until you finish or
+            skip each step again.
+          </p>
+          <button
+            onClick={handleRedoOnboarding}
+            data-testid="redo-onboarding"
+            className="ds-btn ds-btn-secondary"
+          >
+            Redo onboarding
+          </button>
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible" className="ds-card border-status-danger/30 p-5">

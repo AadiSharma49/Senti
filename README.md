@@ -8,6 +8,8 @@ A voice assistant that lives on your Windows PC and actually operates it. Not a 
 
 **Talk, properly.** Say its name, say hello, give it an order, or press `Ctrl+Shift+Space`. Then keep talking — it's a multi-turn conversation with memory, not a one-shot command line. Say *"stop"* when you're done. Supports ten languages; speech recognition runs on-device via Whisper.
 
+**First run, step by step.** The first time Sentinel opens, it walks you through short steps: link this device, the full permission list, optional features (screen awareness, the recent-changes recap, clipboard sync, the daily briefing), the reply language, the microphone, and quiet hours / focus mode. Every step can be skipped, nothing is switched on without you, and closing Sentinel part-way resumes on the same step next time. Nothing touches your PC before you agree to it in the step that explains it: the microphone is only opened after you consent in the microphone step (and stays off if you skip it), the screen is only looked at when you ask — or watched in the background if you switch that on — and the clipboard is never read or uploaded until clipboard sync is on. **Control Center → Redo onboarding** walks through it again later without losing the choices you already made.
+
 **Run your machine.** Sentinel has 16 desktop actions and server-side live web search. Pairing VS Code adds eight editor tools:
 
 | Category | Actions |

@@ -1,29 +1,47 @@
 import React, { useMemo, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useSettingsStore } from '../../state/settingsStore'
+import { useOnboardingStore } from '../../state/onboardingStore'
+import { onboardingStepOrder, type OnboardingStepKey } from '../../services/onboarding'
 import AccountStep from './AccountStep'
 import PermissionsStep from './PermissionsStep'
-import MicPicker from '../common/MicPicker'
+import FeaturesStep from './FeaturesStep'
+import VoiceStep from './VoiceStep'
+import MicrophoneStep from './MicrophoneStep'
+import QuietHoursStep from './QuietHoursStep'
 import { useDeviceStore } from '../../state/deviceStore'
 import { AudioCapture } from '../../services/audioCapture'
 import { PERMISSION_CATALOG } from '../../services/permissionCatalog'
-
-type StepKey = 'account' | 'permissions' | 'microphone' | 'review' | 'finish'
+import { LANGUAGES, savedLang } from '../../services/greetingService'
 
 /**
- * First-run setup. Account first (the pairing token is what makes Sentinel
+ * First-run onboarding. Account first (the pairing token is what makes Sentinel
  * able to think at all), then ONE explicit permissions walkthrough covering
  * every capability — the same list the Control Center shows later — then the
- * microphone choice when voice is on, review, done.
+ * optional features, the reply language, the microphone choice when voice is
+ * on, quiet hours and focus mode, review, done.
+ *
+ * Every step can be skipped, and skipping never grants anything. Progress is
+ * persisted on every move, so closing Sentinel mid-flow resumes on the same
+ * step. Nothing that touches the OS (microphone, screen, clipboard) starts
+ * before the step that owns it has been explicitly consented to.
  */
-export default function SetupWizard({ initialStep = 'account' }: { initialStep?: StepKey }) {
+export default function SetupWizard({ initialStep }: { initialStep?: OnboardingStepKey }) {
   const setSetupCompleted = useSettingsStore((s) => s.setSetupCompleted)
   const markPermissionsReviewed = useSettingsStore((s) => s.markPermissionsReviewed)
   const permissions = useSettingsStore((s) => s.permissions)
+  const dailyBriefing = useSettingsStore((s) => s.dailyBriefing)
+  const quietHours = useSettingsStore((s) => s.quietHours)
   const voiceOn = permissions.alwaysListening
   const deviceLinked = useDeviceStore((s) => s.linked)
+  const goTo = useOnboardingStore((s) => s.goTo)
+  const skip = useOnboardingStore((s) => s.skip)
+  const finish = useOnboardingStore((s) => s.finish)
 
-  const [step, setStep] = useState<StepKey>(initialStep)
+  // Resume where the user left off unless a caller asked for a specific step.
+  const [step, setStep] = useState<OnboardingStepKey>(
+    () => initialStep ?? useOnboardingStore.getState().progress.step,
+  )
   // What the user picked on the Microphone step: null = skipped,
   // '' = Windows default on purpose, otherwise the device's name.
   const [micChoice, setMicChoice] = useState<string | null>(() => {
@@ -33,23 +51,17 @@ export default function SetupWizard({ initialStep = 'account' }: { initialStep?:
 
   // The microphone step only exists when voice was granted — declining voice
   // in the permissions step means the mic is never opened, here or later.
-  const order = useMemo(() => {
-    const steps: { key: StepKey; label: string; title: string }[] = [
-      { key: 'account', label: 'Account', title: 'Your Account' },
-      { key: 'permissions', label: 'Permissions', title: 'What Sentinel may do' },
-    ]
-    if (voiceOn) steps.push({ key: 'microphone', label: 'Microphone', title: 'Your Microphone' })
-    steps.push({ key: 'review', label: 'Review', title: 'Review' })
-    steps.push({ key: 'finish', label: 'Finish', title: 'Complete' })
-    return steps
-  }, [voiceOn])
+  const order = useMemo(() => onboardingStepOrder(voiceOn), [voiceOn])
 
   const index = Math.max(0, order.findIndex((s) => s.key === step))
   const current = order[index]
   const last = order.length - 1
   const progress = (index / last) * 100
 
-  const go = (key: StepKey) => setStep(key)
+  const go = (key: OnboardingStepKey) => {
+    setStep(key)
+    goTo(key)
+  }
   const handleNext = () => go(order[Math.min(index + 1, last)].key)
   const handleBack = () => go(order[Math.max(index - 1, 0)].key)
 
@@ -60,14 +72,24 @@ export default function SetupWizard({ initialStep = 'account' }: { initialStep?:
     handleNext()
   }
 
+  /**
+   * Skipping a step records the decision and grants nothing. The store owns
+   * the consequences — skipping the microphone step leaves voice listening off
+   * rather than silently starting it on the Windows default.
+   */
+  const skipStep = (key: OnboardingStepKey) => {
+    skip(key)
+    handleNext()
+  }
+
   const handleFinish = () => {
-    markPermissionsReviewed()
-    setSetupCompleted(true)
+    finish()
     go('finish')
   }
 
   const enabled = PERMISSION_CATALOG.filter((p) => permissions[p.key])
   const disabled = PERMISSION_CATALOG.filter((p) => !permissions[p.key])
+  const languageLabel = LANGUAGES.find((l) => l.tag === savedLang())?.label ?? 'Follow system'
 
   return (
     <motion.div className="relative flex h-full w-full items-center justify-center overflow-y-auto px-4 py-6">
@@ -103,6 +125,10 @@ export default function SetupWizard({ initialStep = 'account' }: { initialStep?:
                 transition={{ duration: 0.4, ease: 'easeOut' }}
               />
             </div>
+            <p className="text-xs leading-relaxed text-muted">
+              Every step can be skipped, and nothing is switched on without you. Close Sentinel at
+              any point and it picks up where you left off.
+            </p>
           </div>
 
           <div className="grid gap-6">
@@ -121,19 +147,32 @@ export default function SetupWizard({ initialStep = 'account' }: { initialStep?:
                   </motion.div>
                 )}
 
+                {current.key === 'features' && (
+                  <motion.div key="features" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -12 }} transition={{ duration: 0.28 }}>
+                    <FeaturesStep />
+                  </motion.div>
+                )}
+
+                {current.key === 'voice' && (
+                  <motion.div key="voice" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -12 }} transition={{ duration: 0.28 }}>
+                    <VoiceStep />
+                  </motion.div>
+                )}
+
                 {current.key === 'microphone' && (
                   <motion.div key="microphone" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -12 }} transition={{ duration: 0.28 }}>
-                    <p className="mb-4 text-sm leading-relaxed text-secondary">
-                      Which microphone should Sentinel listen on? Windows&apos; default is often a
-                      webcam or a headset you&apos;re not wearing. Pick one and say something to check
-                      it hears you.
-                    </p>
-                    <MicPicker
+                    <MicrophoneStep
                       onChosen={(label) => {
                         setMicChoice(label)
-                        go('review')
+                        go('quiet-hours')
                       }}
                     />
+                  </motion.div>
+                )}
+
+                {current.key === 'quiet-hours' && (
+                  <motion.div key="quiet-hours" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -12 }} transition={{ duration: 0.28 }}>
+                    <QuietHoursStep />
                   </motion.div>
                 )}
 
@@ -162,18 +201,50 @@ export default function SetupWizard({ initialStep = 'account' }: { initialStep?:
                           )}
                         </div>
                       </div>
+                      <div className="ds-well p-4" data-testid="setup-features-summary">
+                        <div className="ds-eyebrow mb-1.5">Optional features</div>
+                        <div className="text-sm text-primary">
+                          {[
+                            permissions.watchScreen && permissions.seeScreen
+                              ? 'Watching your screen in the background'
+                              : permissions.seeScreen
+                                ? 'Looking at your screen when you ask'
+                                : 'Screen access off',
+                            permissions.clipboardSync ? 'Clipboard sync on' : 'Clipboard sync off',
+                            dailyBriefing.enabled
+                              ? `Daily briefing at ${dailyBriefing.time}`
+                              : 'Daily briefing off',
+                          ].join(' · ')}
+                          .
+                        </div>
+                      </div>
+                      <div className="ds-well p-4" data-testid="setup-voice-summary">
+                        <div className="ds-eyebrow mb-1.5">Voice</div>
+                        <div className="text-sm text-primary">Replies in {languageLabel}.</div>
+                      </div>
                       {voiceOn && (
                         <div className="ds-well p-4">
                           <div className="ds-eyebrow mb-1.5">Microphone</div>
                           <div className="text-sm text-primary">
                             {micChoice === null
-                              ? 'Not chosen — Sentinel will use whatever Windows picks. You can choose one later in the Control Center.'
+                              ? 'Not chosen — Sentinel will not open a microphone until you pick one in the Control Center.'
                               : micChoice
                                 ? `Listening on “${micChoice}”.`
                                 : 'Following the Windows default microphone.'}
                           </div>
                         </div>
                       )}
+                      <div className="ds-well p-4" data-testid="setup-quiet-hours-summary">
+                        <div className="ds-eyebrow mb-1.5">Quiet hours &amp; focus mode</div>
+                        <div className="text-sm text-primary">
+                          {quietHours.enabled
+                            ? `Quiet hours ${quietHours.start}–${quietHours.end}.`
+                            : 'Quiet hours off.'}{' '}
+                          {permissions.proactive
+                            ? 'Sentinel may speak first outside quiet hours and focus mode.'
+                            : 'Sentinel will not speak first.'}
+                        </div>
+                      </div>
                     </div>
                   </motion.div>
                 )}
@@ -204,33 +275,43 @@ export default function SetupWizard({ initialStep = 'account' }: { initialStep?:
                   </span>
                 ))}
               </div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 {index > 0 && current.key !== 'finish' && (
                   <button onClick={handleBack} className="ds-btn ds-btn-secondary">
                     Back
                   </button>
                 )}
                 {current.key === 'account' && (
-                  <button onClick={handleNext} className="ds-btn ds-btn-secondary">
+                  <button
+                    onClick={() => (deviceLinked ? handleNext() : skipStep('account'))}
+                    className="ds-btn ds-btn-secondary"
+                  >
                     {deviceLinked ? 'Next' : 'Skip (assistant stays off)'}
                   </button>
                 )}
                 {current.key === 'permissions' && (
-                  <button onClick={leavePermissions} className="ds-btn ds-btn-primary ds-btn-lg">
-                    Save choices &amp; continue
-                  </button>
+                  <>
+                    <button onClick={() => skipStep('permissions')} className="ds-btn ds-btn-secondary">
+                      Skip — decide later
+                    </button>
+                    <button onClick={leavePermissions} className="ds-btn ds-btn-primary ds-btn-lg">
+                      Save choices &amp; continue
+                    </button>
+                  </>
+                )}
+                {(current.key === 'features' || current.key === 'voice' || current.key === 'quiet-hours') && (
+                  <>
+                    <button onClick={() => skipStep(current.key)} className="ds-btn ds-btn-secondary">
+                      Skip
+                    </button>
+                    <button onClick={handleNext} className="ds-btn ds-btn-primary">
+                      Continue
+                    </button>
+                  </>
                 )}
                 {current.key === 'microphone' && (
-                  <button
-                    onClick={() => {
-                      // Skipping counts as having been asked: don't pop the
-                      // Control Center at them on first launch as well.
-                      if (micChoice === null) AudioCapture.markMicPrompted()
-                      handleNext()
-                    }}
-                    className="ds-btn ds-btn-secondary"
-                  >
-                    {micChoice === null ? 'Skip for now' : 'Next'}
+                  <button onClick={() => skipStep('microphone')} className="ds-btn ds-btn-secondary">
+                    Skip — keep the microphone off
                   </button>
                 )}
                 {current.key === 'review' && (

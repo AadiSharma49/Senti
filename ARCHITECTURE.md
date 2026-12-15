@@ -52,6 +52,25 @@ maps through `actionPermissions.ts`, and `actionPermissions.test.ts` parses both
 drift out of sync or bypass its permission switch. Unknown actions fail shut,
 and there is no arbitrary shell-execution tool.
 
+**First run.** `services/onboarding.ts` holds the walkthrough's pure logic — step
+order, the persisted progress record (`senti:onboarding`), and `micProbeAllowed` —
+while `state/onboardingStore.ts` records explicit per-step consent and persists
+every move, so closing Sentinel mid-flow resumes on the same step.
+`components/onboarding/SetupWizard.tsx` renders the steps (account, permissions,
+optional features, voice and language, microphone, quiet hours and focus mode,
+review) and reuses what already exists rather than adding flags: `PermissionList`
+for permissions, `togglePermission` for screen awareness and clipboard sync,
+`dailyBriefing` for the briefing, `setLang` for the reply language, `MicPicker`
+for the mic probe, and `setQuietHours` for quiet hours. Skipping a step grants
+nothing: skipping permissions never writes the `permissionsReviewed` marker, and
+the microphone is only opened after an explicit consent inside its own step —
+enforced by `micProbeAllowed` and again inside `MicPicker`, which stays closed
+even if the Control Center is opened mid-flow. Finishing without that consent
+leaves voice listening off. `restart()` (**Redo onboarding** in the Control
+Center) clears the stored consent and resets `setupCompleted`, which suspends
+listening, proactive assistance, clipboard sync and screen watching until each
+step is consented to again.
+
 **Without the network.** Every backend call goes through one function in the
 main process (`apiRequest`), and `fetch` has no timeout of its own — so a server
 that accepted a connection and then went quiet used to leave a voice turn

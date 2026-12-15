@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { AudioCapture } from '../../services/audioCapture'
 import { useSettingsStore } from '../../state/settingsStore'
+import { useOnboardingStore } from '../../state/onboardingStore'
+import { micCaptureAllowed } from '../../services/permissionCatalog'
 import {
   HEARD_LEVEL,
   defaultOptionLabel,
@@ -31,9 +33,15 @@ const QUIET_HINT_MS = 6000
 
 export default function MicPicker({ onChosen, confirmLabel = 'Use this microphone' }: MicPickerProps) {
   // Opening a mic IS the OS permission request, so it may only happen while
-  // the user has voice switched on in the explicit permission flow. With the
-  // permission off this picker never touches getUserMedia.
-  const micAllowed = useSettingsStore((s) => s.permissions.alwaysListening)
+  // the user has voice switched on AND has been through the explicit
+  // permission flow. With either missing this picker never touches
+  // getUserMedia. While onboarding is still running, the microphone step owns
+  // that consent — opening the Control Center mid-flow must not start a
+  // capture the step has not asked about yet.
+  const permissionAllows = useSettingsStore((s) => micCaptureAllowed(s))
+  const setupCompleted = useSettingsStore((s) => s.setupCompleted)
+  const micConsented = useOnboardingStore((s) => s.progress.consented.microphone === true)
+  const micAllowed = permissionAllows && (setupCompleted || micConsented)
   const [inventory, setInventory] = useState<MicInventory>({ inputs: [], windowsDefault: null })
   const [loaded, setLoaded] = useState(false)
   const saved = useRef(AudioCapture.savedMic()).current
@@ -136,8 +144,9 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
   if (!micAllowed) {
     return (
       <div className="ds-well p-4 text-xs leading-relaxed text-secondary">
-        Microphone access is off. Turn on “Talk to Sentinel anywhere” to choose and test a
-        microphone — Sentinel won’t open the mic while that permission is off.
+        Microphone access is off. Turn on “Talk to Sentinel anywhere” and review permissions — or
+        finish the microphone step in setup — to choose and test a microphone. Sentinel won’t open
+        the mic until then.
       </div>
     )
   }
