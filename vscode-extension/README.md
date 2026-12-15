@@ -27,8 +27,11 @@ Pairing is authorization to **read workspace data**, including source, active ed
 | `get_diagnostics {path?}` | Current VS Code diagnostics, scoped to eligible workspace files, or a specific relative file. |
 | `open_file {path}` | Opens an existing local UTF-8 text file in the editor. |
 | `get_git_status {}` | Uses the built-in VS Code Git extension and refreshes the repository before reporting index, worktree and conflict changes. Open the actual repository root; Git must be enabled. |
+| `get_editor_context {}` | For *"what does this do?"* / *"review this"*: the selected text, or the whole open file when nothing is selected. Read-only, no prompt. Returns JSON `{v, scope, path, languageId, startLine, endLine, lines, chars, code \| outline}`. `code` is present only when the text is at most 6000 characters; larger input returns `outline` — declaration lines only, never a body and never a partial line. Nothing open, or an editor outside the paired folder, fails with `editor-context:no-editor`. |
 
 Paths are relative to the paired folder. Absolute paths, `..`, `.git`, symlinks/junctions, special files and multiply-linked file targets are not permitted. Text file I/O is limited to 64 KiB. Results are at most 16,000 characters; listings and diagnostics have additional entry limits. One request runs at a time. Disconnect, unpair, folder change or the 110 s request deadline invalidates pending approvals. A native prompt may remain visible, but answering a stale prompt cannot start a task or write a file. A running bridge task is asked to terminate on cancellation; actions already performed by a task cannot be undone.
+
+`get_editor_context` is not a model tool: Sentinel Desktop reads it itself, for one spoken question that pointed at the editor, and caps what it forwards. An extension older than this command answers `Unsupported workspace command.`, and the desktop then says plainly that the extension is out of date — rebuild and reinstall the VSIX to get the operation.
 
 A minimal `.vscode/tasks.json` for a trusted Node project with an existing `npm test` script:
 

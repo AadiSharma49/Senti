@@ -104,6 +104,25 @@ is reported as a failure, not retried as a second write. `run_tests` selects a
 workspace test task with local approval and returns its exit status; the model
 cannot supply a terminal command. See [setup and limits](vscode-extension/README.md).
 
+**Editor-aware answers.** A question that points at the code in front of the user
+(*"what does this do?"*, *"review this"*) is not a model tool: `wakeStore` asks
+`services/editorContext.ts`, which reads `get_editor_context` over the same
+paired bridge for that one request — the selection, or the whole open file when
+nothing is selected. `shared/editorContextTypes.ts` holds the cap
+(`EDITOR_CODE_MAX_CHARS = 6000`) and is applied on both sides: over-cap `code` is
+**dropped, never sliced**, and replaced by the extension's declaration-only
+`outline` (`vscode-extension/outline.cjs`), so a body is never cut mid-function.
+A payload with neither usable code nor usable structure is refused, and each way
+of having nothing to read (no bridge, not connected, extension too old, nothing
+open, empty, too large, unreadable) gets its own plain sentence instead of a
+generic answer. The read is authorized as the service-owned `use_editor_context`
+action (`codeBridge` permission, remote-blocked, audit-logged without the path or
+any code), an ambiguous *"this"* always confirms first, and the editor — not the
+clipboard — owns a bare *"this"*, so one question never reads two private
+surfaces. The code travels as a private `editor` field on `/api/device/chat`,
+which re-validates it, adds it to the system prompt, and counts it as
+`privateContext` so no cloud voice is generated for the reply.
+
 **Server-pinned token isolation.** The device pairing token is stored in
 `userData/device.token` encrypted via Electron `safeStorage` (Windows DPAPI).
 Renderer JavaScript can never read the token; it invokes `senti:api` in main.

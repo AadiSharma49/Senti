@@ -134,10 +134,19 @@ it('requires target-side approval for a remote share start even with optional co
 })
 
 it('refuses voice-only or service-owned operations received as remote commands', async () => {
-  for (const name of ['look_at_screen', 'take_screenshot', 'remote_file_read', 'remember', 'use_clipboard']) {
+  for (const name of ['look_at_screen', 'take_screenshot', 'remote_file_read', 'remember', 'use_clipboard', 'use_editor_context']) {
     expect(await runRemoteAction({ name, args: {} })).toMatchObject({ status: 'rejected' })
     expect(latest()).toMatchObject({ action: name, reason: 'remote-restricted' })
   }
   expect(store().pending).toBeNull()
   expect(bridge.screenshotGrab).not.toHaveBeenCalled()
+})
+
+it('never lets the editor read be dispatched as a model or remote action', async () => {
+  // The editor read is owned by the voice service, not by anything the model
+  // or another device can ask for — raw code must not be reachable that way.
+  useSettingsStore.setState({ confirmActions: false })
+  expect(await runAction({ name: 'use_editor_context', args: {} }, 'voice')).toMatch(/not allowed/i)
+  expect(latest()).toMatchObject({ action: 'use_editor_context', status: 'rejected', reason: 'remote-restricted' })
+  expect(store().pending).toBeNull()
 })

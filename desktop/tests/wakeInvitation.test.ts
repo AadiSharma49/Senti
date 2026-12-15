@@ -182,8 +182,11 @@ it('does not read the clipboard when an old local check finishes after stop and 
 
 it('cancels a pending clipboard prompt instead of allowing a stale approval to read it', async () => {
   handle.mockResolvedValue(null)
+  // A bare "this" now belongs to the editor (see editorContextVoice.test.ts),
+  // so this uses a clipboard request with per-action confirmation switched on.
+  useSettingsStore.setState({ confirmActions: true })
   wake().engage()
-  await transcribing()('explain this')
+  await transcribing()('read my clipboard')
   const pending = useActionConfirmStore.getState().pending
   expect(pending?.action).toBe('use_clipboard')
 

@@ -85,6 +85,24 @@ describe('loopback VS Code bridge (live WebSockets)', () => {
     expect(await server.request('list_files', {})).toMatchObject({ ok: false })
   })
 
+  it('forwards get_editor_context and hands its payload back whole', async () => {
+    const socket = await connect()
+    const { result, id } = await send(socket, 'get_editor_context')
+    const payload = JSON.stringify({
+      v: 1,
+      scope: 'selection',
+      path: 'src/app.ts',
+      languageId: 'typescript',
+      startLine: 4,
+      endLine: 9,
+      lines: 6,
+      chars: 42,
+      code: 'export function run() {\n  return 1\n}',
+    })
+    socket.send(JSON.stringify({ type: 'result', id, ok: true, text: payload }))
+    expect(await result).toEqual({ ok: true, text: payload })
+  })
+
   it('bounds outbound requests, inbound frames and the UTF-16 text returned to IPC', async () => {
     const socket = await connect()
     expect((await server.request('execute_shell', {})).ok).toBe(false)
