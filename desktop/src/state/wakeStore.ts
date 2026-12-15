@@ -12,6 +12,7 @@ import { answerLocalCommand } from '../services/localCommands'
 import { answerOfflineAction } from '../services/offlineActions'
 import { connectivityMode, fullyOnline, stillOffline, unavailableLine } from '../services/connectivity'
 import { clipboardContext, clipboardForRequest, clipboardReply } from '../services/clipboardContext'
+import { editorContext, editorForRequest, editorReply } from '../services/editorContext'
 import { parseWake, parseDismiss } from '../services/wakeParse'
 import { micCaptureAllowed } from '../services/permissionCatalog'
 import { reportActivity } from '../services/statusReporter'
@@ -696,6 +697,17 @@ async function handleTurn(text: string, active: ActiveUtterance): Promise<void> 
     return
   }
 
+  // Editor context ("explain this" with a code editor focused) is read HERE
+  // on the same terms: only when this request points at the editor. When it
+  // points at it but nothing can be read, that is answered from here.
+  const editor = await editorForRequest(text, signal)
+  if (signal.aborted) return
+  const editorLine = editorReply(editor)
+  if (editorLine !== null) {
+    await deliverReply(active, text, editorLine, null, { keep: false })
+    return
+  }
+
   // Clipboard context is read HERE and nowhere else: not on a timer, not in
   // the background, and only when this request itself points at the clipboard.
   // When it points at it but cannot be used (an image, a file, an empty
@@ -759,6 +771,7 @@ async function handleTurn(text: string, active: ActiveUtterance): Promise<void> 
     true,
     undefined,
     clipboardContext(clipboard),
+    editorContext(editor),
     signal
   )
   if (signal.aborted) return

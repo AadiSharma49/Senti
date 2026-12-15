@@ -1,6 +1,7 @@
 import { memo, useMemo } from 'react'
 import { useActionLogStore } from '../../state/actionLogStore'
 import { useClipboardContextStore } from '../../state/clipboardContextStore'
+import { useEditorContextStore } from '../../state/editorContextStore'
 import { useProactiveLogStore } from '../../state/proactiveLogStore'
 import { useScreenContextStore } from '../../state/screenContextStore'
 import {
@@ -16,7 +17,7 @@ import { searchHighlightClass, useSearchJump } from './useSearchJump'
  * and in time order.
  *
  * This is a merged view, not another store: each row is a record that
- * already exists — a desktop action, a clipboard read, a screen summary or a
+ * already exists — a desktop action, a clipboard read, an editor read, a screen summary or a
  * proactive entry — shown with the retention it already has. Clearing
  * happens where each record lives (the sections for clipboard, screen
  * context, desktop actions and proactive activity), so there is exactly one
@@ -30,17 +31,18 @@ const when = (at: number) => (Number.isFinite(at) ? TIME.format(at) : '')
 function PrivacyLog() {
   const actions = useActionLogStore((state) => state.entries)
   const clipboard = useClipboardContextStore((state) => state.history)
+  const editor = useEditorContextStore((state) => state.history)
   const screen = useScreenContextStore((state) => state.history)
   const proactive = useProactiveLogStore((state) => state.entries)
   const { activeId, containerRef } = useSearchJump('privacy')
 
   const entries = useMemo(
-    () => privacyLogEntries({ actions, clipboard, screen, proactive }),
-    [actions, clipboard, screen, proactive]
+    () => privacyLogEntries({ actions, clipboard, editor, screen, proactive }),
+    [actions, clipboard, editor, screen, proactive]
   )
 
   const counts = useMemo(() => {
-    const tally: Record<PrivacyLogEntry['kind'], number> = { action: 0, clipboard: 0, screen: 0, proactive: 0 }
+    const tally: Record<PrivacyLogEntry['kind'], number> = { action: 0, clipboard: 0, editor: 0, screen: 0, proactive: 0 }
     for (const entry of entries) tally[entry.kind]++
     return tally
   }, [entries])
@@ -58,7 +60,7 @@ function PrivacyLog() {
         </h4>
         <p className="section-sub mt-1">
           Everywhere Sentinel&apos;s own data comes from, in time order: what it ran or blocked, when it
-          read the clipboard or the screen, and what it did on its own. All of it stays on this PC.
+          read the clipboard, your editor or the screen, and what it did on its own. All of it stays on this PC.
         </p>
       </div>
 
@@ -123,7 +125,7 @@ function PrivacyLog() {
 
           <p className="mt-3 text-xs leading-relaxed text-muted">
             Each kind keeps its own retention: desktop actions and automatic entries are kept on
-            disk; clipboard and screen reads are held in memory until Sentinel closes. To remove
+            disk; clipboard, editor and screen reads are held in memory until Sentinel closes. To remove
             something, clear it in its own section below.
           </p>
         </>

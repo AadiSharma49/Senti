@@ -25,6 +25,7 @@ import RemoteFiles from '../remote/RemoteFiles'
 import CodeBridgeSettings from './CodeBridgeSettings'
 import ScreenContextHistory from './ScreenContextHistory'
 import ClipboardContextHistory from './ClipboardContextHistory'
+import EditorContextHistory from './EditorContextHistory'
 import ScreenshotFolderLink from './ScreenshotFolderLink'
 import DesktopActionLog from './DesktopActionLog'
 import PermissionList from './PermissionList'
@@ -758,6 +759,10 @@ export default function SettingsPanel() {
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <ClipboardContextHistory />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <EditorContextHistory />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">

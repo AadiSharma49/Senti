@@ -49,7 +49,7 @@ it('stops waiting for a canceled voice request and discards its late action', as
     started()
     return new Promise(resolve => { answer = resolve })
   })
-  const reply = askSenti([], 'en-US', null, undefined, true, undefined, null, controller.signal)
+  const reply = askSenti([], 'en-US', null, undefined, true, undefined, null, null, controller.signal)
   await posted
   expect(api.mock.lastCall?.[0]).not.toHaveProperty('proactive')
 
@@ -76,7 +76,7 @@ it('does not post after its async offline recheck succeeds for a stopped turn', 
     started()
     return new Promise(resolve => { answer = resolve })
   })
-  const reply = askSenti([], 'en-US', 'Private PC vitals', undefined, true, undefined, null, controller.signal)
+  const reply = askSenti([], 'en-US', 'Private PC vitals', undefined, true, undefined, null, null, controller.signal)
   await probing
   controller.abort()
   answer({ status: 200 })

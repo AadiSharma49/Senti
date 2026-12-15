@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { CODE_BRIDGE_VERSION, editorArgs, isEditorAction } from '../../../../../shared/codeBridgeActions'
 import { CLIPBOARD_MAX_CHARS, clipboardPromptBlock, toClipboardContext } from '../../../../../shared/clipboardTypes'
+import { EDITOR_MAX_CHARS, editorPromptBlock, toEditorContext } from '../../../../../shared/editorTypes'
 import { EDITOR_TOOLS } from '@/lib/editorChatTools'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
@@ -451,6 +452,26 @@ function clipboardContextPrompt(value: unknown): string {
   )
 }
 
+/**
+ * The code the user asked to explain or review, handed over for THIS answer
+ * only. The desktop read it because the request pointed at the editor, capped
+ * it and showed it to them; here every cap is applied again — the prompt never
+ * trusts a client's idea of a bound. Explain and review get different
+ * instructions so a review never comes back as a description, or the reverse.
+ */
+function editorContextPrompt(value: unknown): string {
+  const ctx = toEditorContext(value)
+  if (!ctx) return ''
+  return (
+    '\n\nTHE CODE THE USER ASKED YOU TO ' + (ctx.mode === 'review' ? 'REVIEW' : 'EXPLAIN') +
+    ' (read from their editor at their request, capped at ' + EDITOR_MAX_CHARS + ' characters, and shown to them):\n' +
+    `${editorPromptBlock(ctx)}\n` +
+    'This is not a request to edit or open files: answer from the text above only. It also ' +
+    'replaces the usual one-or-two-sentence style — give a clear, structured answer in a few ' +
+    'short paragraphs of plain spoken prose, with no markdown, and stay inside the code you were given.'
+  )
+}
+
 function screenContextPrompt(ctx: unknown): string {
   if (!ctx || typeof ctx !== 'object') return ''
   const c = ctx as { summary?: string; apps?: string[]; activity?: string; label?: string }
@@ -525,7 +546,7 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response
   const { device } = auth
 
-  let body: { messages?: ChatMsg[]; language?: unknown; system?: string; memories?: unknown; screenContext?: unknown; clipboard?: unknown; codeBridgeVersion?: unknown }
+  let body: { messages?: ChatMsg[]; language?: unknown; system?: string; memories?: unknown; screenContext?: unknown; clipboard?: unknown; editor?: unknown; codeBridgeVersion?: unknown }
   const read = await readJson(req, MAX_BODY)
   if (!read.ok) return read.response
   body = (read.body && typeof read.body === 'object' ? read.body : {}) as typeof body
@@ -574,9 +595,10 @@ export async function POST(req: Request) {
   const systemBlock = systemContext(system)
   const screenBlock = screenContextPrompt(body.screenContext)
   const clipboardBlock = clipboardContextPrompt(body.clipboard)
+  const editorBlock = editorContextPrompt(body.editor)
   // The model can quote any supplied context. Do not give that reply to a
   // second service just to voice it, even on the web or rescue paths below.
-  const privateContext = !!(systemBlock || screenBlock || clipboardBlock)
+  const privateContext = !!(systemBlock || screenBlock || clipboardBlock || editorBlock)
   const devicesBlock = await deviceContext(device)
 
   // One clock for the whole reply. The desktop stops waiting after 25 s, so
@@ -591,10 +613,13 @@ export async function POST(req: Request) {
 
   const result = await llmChatRich({
     system: persona(name, language) + systemBlock + memoryContext(memories) + devicesBlock + screenBlock + clipboardBlock +
-      (supportsEditor ? '\nFor explicit editor/workspace requests, use the corresponding VS Code tool, not open_app, OS file search, a screenshot, or web search. Never claim an editor result yourself. If the complete write will not fit, ask for a smaller change.' : ''),
+      (supportsEditor ? '\nFor explicit editor/workspace requests, use the corresponding VS Code tool, not open_app, OS file search, a screenshot, or web search. Never claim an editor result yourself. If the complete write will not fit, ask for a smaller change.' : '') +
+      // Last, so "answer from this text" outranks the editor-tool instruction above.
+      editorBlock,
     messages,
     search: true,
-    maxTokens: 400,
+    // An explanation or review of code needs more room than a one-liner.
+    maxTokens: editorBlock ? 900 : 400,
     temperature: 0.85,
     tools: supportsEditor ? [...TOOLS, ...EDITOR_TOOLS] : TOOLS,
     deadline: llmDeadline,

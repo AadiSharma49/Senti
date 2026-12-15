@@ -126,7 +126,7 @@ export const PERMISSION_CATALOG: readonly PermissionInfo[] = [
   {
     key: 'codeBridge',
     title: 'Use the VS Code bridge',
-    what: 'Read the active file, make edits, check Git or run test tasks in one paired VS Code workspace. Pairing happens in the Control Center, and VS Code asks before writes.',
+    what: 'Read the active file or your selection to explain or review it, make edits, check Git or run test tasks in one paired VS Code workspace. Pairing happens in the Control Center, and VS Code asks before writes.',
     why: 'Drive your editor by voice while every write stays inside the one workspace you chose to pair.',
     osPrompt: null,
   },

@@ -179,6 +179,40 @@ together; legacy file hosts fail closed.
   Control Center shows the last 40 summaries in memory. **Clear history** also
   forgets the current summary used for chat; watching can still add new ones.
 
+**Explaining or reviewing the code in front of you** (`services/editorContext.ts`).
+"Explain this", "review this function", "what does this code do" and the like,
+asked while a **code editor is focused**, read that editor for the answer and
+for nothing else:
+- **Which editor** comes from the same foreground-window probe the rest of
+  Sentinel uses (`window.senti.activeWindow` — title bar and process name
+  only). `detectEditorWindow` in `shared/editorTypes.ts` is the one rule for
+  what counts: browsers are never editors, however a tab is titled.
+- **The text** comes from the paired VS Code extension when the `codeBridge`
+  permission is on and it answers (`get_editor_context`): the exact selection
+  if there is one, otherwise the whole file when it fits or the part from the
+  first visible line. Otherwise — only with `seeScreen` — one on-demand frame
+  is transcribed by the vision model, and that text is marked everywhere as a
+  screenshot transcription that may contain errors.
+- **Capped twice.** The extension bounds its reply, the desktop keeps at most
+  6,000 characters (`EDITOR_MAX_CHARS`), and `toEditorContext` applies every
+  cap again on the server before the prompt is built. A cut is announced in
+  the prompt so the model cannot invent the rest of a file.
+- **Two modes.** `editorIntent` decides `explain` or `review` from the request;
+  `editorPromptBlock` gives each its own instructions (a review is scoped to
+  the shown code and told it is not a repository audit) and the chat route
+  gives the answer more room than a one-liner.
+- **No guesswork.** A request that named code with no editor focused is
+  answered "I don't see a code editor focused right now"; no permission, no
+  file open, an empty file and an unreadable screen each get their own plain
+  answer and send nothing. A bare "this" with no editor focused carries on to
+  the rest of the turn (the clipboard route, then the model).
+- **Same trail as clipboard reads.** Reading goes through the shared consent
+  gate (`read_editor_context` → `codeBridge`, or `look_at_screen` for the
+  screenshot), every attempt adds a durable audit entry naming the editor,
+  file and line range with counts but never the code, and an in-memory
+  preview appears under **Editor code used for answers** in the Control
+  Center and in the **Privacy log**.
+
 **Knowing you.** Durable facts live in `userData/memories.json`. An aggregated
 activity journal (`activity.json` — app, day, rough time-of-day, minutes) lets
 Sentinel reflect every few hours without recording timestamped window titles.
@@ -211,9 +245,9 @@ notices, and anything over 4000 characters are never written. The switch and
 stops new entries and leaves earlier ones until they are cleared.
 
 **Privacy log** (`services/privacyLog.ts`) merges records that already exist —
-the desktop action audit, clipboard reads, screen summaries, and proactive
-entries — newest first, each keeping the retention it already had. It adds no
-storage. Entries are removed in the section that owns them.
+the desktop action audit, clipboard reads, editor reads, screen summaries, and
+proactive entries — newest first, each keeping the retention it already had. It
+adds no storage. Entries are removed in the section that owns them.
 
 **Search is local and indexed** (`services/unifiedSearch.ts`). It makes no
 network or bridge call. Each source has a token → documents index that is

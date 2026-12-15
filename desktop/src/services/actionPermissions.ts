@@ -29,6 +29,8 @@ export const SERVICE_ACTION_PERMISSIONS = {
   read_system_context: null,
   list_reminders: null,
   cancel_reminder: null,
+  /** The editor text behind "explain/review this". Read by the turn itself. */
+  read_editor_context: 'codeBridge',
   remote_file_list: 'remoteFiles',
   remote_file_read: 'remoteFiles',
 } as const
@@ -76,6 +78,7 @@ export const DENIED_PHRASE: Record<string, string> = {
   power: 'power off or restart your PC',
   remote_file_list: 'list your files for another device',
   remote_file_read: 'send your files to another device',
+  read_editor_context: 'use the VS Code bridge',
   set_volume: 'change the volume',
 }
 
@@ -105,6 +108,7 @@ export const ACTION_LABELS: Record<string, string> = {
   list_reminders: 'List reminders',
   cancel_reminder: 'Cancel reminder',
   use_clipboard: 'Use clipboard',
+  read_editor_context: 'Read editor code',
   read_system_context: 'Check PC vitals',
   remote_file_list: 'List files on this PC',
   remote_file_read: 'Download file from this PC',

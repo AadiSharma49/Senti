@@ -1,5 +1,6 @@
 import { CODE_BRIDGE_VERSION } from '../../../shared/codeBridgeActions'
 import type { ClipboardContext } from '../../../shared/clipboardTypes'
+import type { EditorContext } from '../../../shared/editorTypes'
 import { netOutcomeOf, type ConnectivityCause } from '../../../shared/connectivityTypes'
 import { api } from './api'
 import { connectivityMode, noteBrain, serverReachable, stillOffline, unavailableNotice } from './connectivity'
@@ -128,6 +129,11 @@ export async function askSenti(
    * and nowhere else. Sent separately so it can be capped and shown as such.
    */
   clipboard?: ClipboardContext | null,
+  /**
+   * Code from the focused editor, read at the moment of an "explain/review
+   * this" request and nowhere else. Capped again on the server.
+   */
+  editor?: EditorContext | null,
   /** Cancellation of a direct turn must not turn it into a proactive request. */
   signal?: AbortSignal
 ): Promise<Reply> {
@@ -165,6 +171,7 @@ export async function askSenti(
       proactive: !!allowed,
       body: {
         messages, language: lang, system: system || undefined, memories, screenContext, clipboard: clipboard || undefined,
+        editor: editor || undefined,
         codeBridgeVersion,
       },
     }), signal)
