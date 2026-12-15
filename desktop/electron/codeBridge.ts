@@ -4,7 +4,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 
 const COMMANDS = new Set([
   'read_file', 'write_file', 'list_files', 'run_tests', 'get_active_file',
-  'get_diagnostics', 'open_file', 'get_git_status',
+  'get_diagnostics', 'open_file', 'get_git_status', 'get_editor_context',
 ])
 const MAX_FRAME = 128 * 1024
 const MAX_TEXT = 16_000

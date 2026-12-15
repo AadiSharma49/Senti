@@ -1,12 +1,60 @@
 'use strict';
 const { bounded, isObject, MAX_TEXT, REQUEST_MS } = require('./connector.cjs');
-const { workspace, resolvePath, fileForUri, readText, writeText, list, local, samePath, sameFile, MAX_FILE } = require('./workspace.cjs');
 const { runTests } = require('./tasks.cjs');
+
+// The desktop re-caps this to 6,000 characters (EDITOR_MAX_CHARS in
+// shared/editorTypes.ts). The bridge cuts any result at 16,000 characters and
+// JSON escaping can nearly double code that is full of quotes and backslashes,
+// so the *serialised* reply is what gets bounded below — never a cut document.
+const EDITOR_BRIDGE_MAX_CHARS = 11_000;
+const MAX_EDITOR_REPLY = 15_000;
+const { workspace, resolvePath, fileForUri, readText, writeText, list, local, samePath, sameFile, MAX_FILE } = require('./workspace.cjs');
 
 const ARGUMENTS = new Map(Object.entries({
   read_file: ['path'], write_file: ['path', 'text'], list_files: ['path'], run_tests: [],
   get_active_file: [], get_diagnostics: ['path'], open_file: ['path'], get_git_status: [],
+  get_editor_context: [],
 }));
+
+/**
+ * The code a person is looking at, for an "explain/review this" answer:
+ * the exact selection when there is one, otherwise the whole file when it
+ * fits and the part from the first visible line when it does not. Only the
+ * editor's own document is read — never a screenshot guess.
+ */
+function editorContext(v, editor, rel) {
+  const doc = editor.document;
+  const whole = doc.getText();
+  const selection = editor.selection;
+  const hasSelection = !selection.isEmpty;
+  const docEnd = doc.lineAt(doc.lineCount - 1).range.end;
+  const start = hasSelection ? selection.start
+    : whole.length <= EDITOR_BRIDGE_MAX_CHARS ? new v.Position(0, 0)
+    : (editor.visibleRanges[0]?.start || new v.Position(0, 0));
+  const stop = hasSelection ? doc.offsetAt(selection.end) : doc.offsetAt(docEnd);
+  const wanted = stop - doc.offsetAt(start);
+  const end = doc.positionAt(Math.min(doc.offsetAt(start) + EDITOR_BRIDGE_MAX_CHARS, stop));
+  const text = doc.getText(new v.Range(start, end));
+  return {
+    path: rel, language: doc.languageId, scope: hasSelection ? 'selection' : 'file',
+    startLine: start.line + 1, endLine: end.line + 1, totalLines: doc.lineCount,
+    chars: wanted, truncated: wanted > text.length, text,
+  };
+}
+
+/**
+ * The context as one JSON document the bridge can carry whole. When escaping
+ * makes it too large, the text is cut — never the JSON, which would arrive
+ * unreadable and be mistaken for a dead extension.
+ */
+function editorReply(payload) {
+  let text = payload.text;
+  for (;;) {
+    const json = JSON.stringify({ ...payload, text, truncated: payload.truncated || text.length < payload.text.length });
+    if (json.length <= MAX_EDITOR_REPLY || !text) return json;
+    text = text.slice(0, Math.floor(text.length * 0.9));
+  }
+}
 function nativeUi(v) {
   return {
     async confirm(request) {
@@ -158,6 +206,13 @@ function createHandlers({ confirm, selectTestTask } = {}) {
           text = `${file.rel}\n${docText(v, doc)}`;
           break;
         }
+        case 'get_editor_context': {
+          const editor = v.window.activeTextEditor;
+          if (!editor) throw new Error('There is no active file editor.');
+          const file = fileForUri(root, editor.document.uri);
+          text = editorReply(editorContext(v, editor, file.rel));
+          break;
+        }
         case 'get_diagnostics': text = diagnostics(v, root, args); break;
         case 'open_file': {
           const file = resolvePath(root, args.path);
@@ -184,4 +239,4 @@ function createHandlers({ confirm, selectTestTask } = {}) {
     }
   };
 }
-module.exports = { createHandlers };
+module.exports = { createHandlers, editorReply };

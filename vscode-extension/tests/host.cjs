@@ -112,6 +112,21 @@ exports.run = async () => {
     await check('read_file', { path: 'voice.txt' }, true, /second line ✓/)
     await check('open_file', { path: 'voice.txt' }, true)
     assert.equal(vscode.window.activeTextEditor.document.uri.fsPath, path.join(workspace, 'voice.txt'))
+    // "Explain/review this": the exact selection when there is one, otherwise
+    // the file itself — never a screenshot. Read from the real editor state.
+    const editor = vscode.window.activeTextEditor
+    editor.selection = new vscode.Selection(1, 0, 1, 6)
+    const selection = JSON.parse((await check('get_editor_context', {}, true)).text)
+    assert.equal(selection.scope, 'selection')
+    assert.equal(selection.text, 'second')
+    assert.deepEqual([selection.startLine, selection.endLine, selection.path, selection.language], [2, 2, 'voice.txt', 'plaintext'])
+    editor.selection = new vscode.Selection(0, 0, 0, 0)
+    const whole = JSON.parse((await check('get_editor_context', {}, true)).text)
+    assert.equal(whole.scope, 'file')
+    assert.equal(whole.startLine, 1)
+    assert.equal(whole.text, text)
+    assert.equal(whole.truncated, false)
+    await check('get_editor_context', { path: 'x' }, false, /arguments/)
     // Git discovery/refresh is asynchronous in VS Code.
     await until(async () => (await peer.request('get_git_status')).text.includes('voice.txt'))
     await check('get_git_status', {}, true, /voice\.txt/)

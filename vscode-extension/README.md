@@ -23,6 +23,7 @@ Pairing is authorization to **read workspace data**, including source, active ed
 | `list_files {path?}` | One directory level. Omit `path` or use `.` for the root. Protected and linked entries are omitted. |
 | `run_tests {}` | Choose a folder-scoped, foreground **Test** group process/shell task. A separate native modal must approve execution. Runs that exact task via VS Code, never shell text from the request. The task's terminal shows its output; the reply reports its actual process exit code. Nonzero, cancelled, missing exit code and timeout are failures. Review the task and its dependencies before approving. |
 | `get_active_file {}` | Relative path and active editor text, including unsaved edits to an existing workspace file. Refuses outside/untitled editors. |
+| `get_editor_context {}` | Read-only, for desktop **"explain/review this"**. JSON with the relative path, language, 1-based line range and the **exact selection** when there is one; otherwise the whole file, or from the first visible line when the file is too large. Never takes a screenshot and is not offered to the model as a tool. |
 | `get_diagnostics {path?}` | Current VS Code diagnostics, scoped to eligible workspace files, or a specific relative file. |
 | `open_file {path}` | Opens an existing local UTF-8 text file in the editor. |
 | `get_git_status {}` | Uses the built-in VS Code Git extension and refreshes the repository before reporting index, worktree and conflict changes. Open the actual repository root; Git must be enabled. |
