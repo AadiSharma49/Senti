@@ -232,9 +232,11 @@ export default function ProactiveControls({ onMemoryUndone }: ProactiveControlsP
           </p>
         )}
         <p className="text-muted">
-          Off by default. Once a day, summarizes pending reminders, low disk space or a waiting update,
-          and notable recent screen context (only when background screen watching is enabled). Skips
-          silently when nothing needs your attention and stays quiet during quiet hours.
+          Off by default (or ask “give me my briefing” anytime). Once a day, summarizes pending reminders
+          due today, yesterday’s recent changes, quiet-hours or focus-mode state for the day ahead, low disk
+          space or a waiting update, and notable recent screen context (only when background screen watching
+          is enabled). Skips silently when nothing needs your attention and stays quiet during quiet hours
+          and focus mode.
         </p>
       </fieldset>
 

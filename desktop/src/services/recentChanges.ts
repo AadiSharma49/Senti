@@ -10,7 +10,7 @@ import { deviceLang } from './greetingService'
 
 /**
  * recentChanges — read-only plain-language summary of recent additions across
- * memories, macros, and reminders, scoped to `today` or `this week`.
+ * memories, macros, and reminders, scoped to `today`, `yesterday`, or `this week`.
  *
  * This never duplicates data or creates a new store: on the desktop it queries
  * the existing `memoryList` and `reminderList` stores directly (passing `[]`
@@ -18,7 +18,7 @@ import { deviceLang } from './greetingService'
  * three categories first-class in the pure filter and summarizer.
  */
 
-export type RecentTimeWindow = 'today' | 'week'
+export type RecentTimeWindow = 'today' | 'yesterday' | 'week'
 export type RecentCategory = 'memories' | 'macros' | 'reminders'
 
 export interface RecentMacro {
@@ -47,6 +47,8 @@ export interface FilteredRecentChanges {
 export interface RecentChangesOptions {
   window?: RecentTimeWindow | string
   fullList?: boolean
+  /** Keep the recap strictly to one compact sentence without a follow-up prompt. */
+  oneLine?: boolean
   now?: number
   locale?: string
 }
@@ -96,6 +98,7 @@ export function normalizeRecentWindow(raw?: unknown): RecentTimeWindow {
   if (typeof raw === 'string') {
     const cleaned = raw.trim().toLowerCase()
     if (cleaned === 'today' || cleaned === 'day') return 'today'
+    if (cleaned === 'yesterday') return 'yesterday'
   }
   return 'week'
 }
@@ -104,13 +107,16 @@ export function recentWindowBounds(
   window: RecentTimeWindow,
   now = Date.now(),
 ): { since: number; until: number } {
-  const until = now + CLOCK_SKEW_MS
+  const today = new Date(now)
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 0, 0, 0).getTime()
   if (window === 'today') {
-    const today = new Date(now)
-    const since = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 0, 0, 0).getTime()
-    return { since, until }
+    return { since: startOfToday, until: now + CLOCK_SKEW_MS }
   }
-  return { since: now - RECENT_WEEK_MS, until }
+  if (window === 'yesterday') {
+    const since = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 0, 0, 0, 0).getTime()
+    return { since, until: startOfToday - 1 }
+  }
+  return { since: now - RECENT_WEEK_MS, until: now + CLOCK_SKEW_MS }
 }
 
 function inTimeWindow(createdAt: unknown, since: number, until: number): createdAt is number {
@@ -231,7 +237,7 @@ function reminderCategoryNoun(reminders: readonly Reminder[]): [one: string, man
 }
 
 function formatPreviewExamples(items: string[], total: number): string {
-  if (items.length === 1) return items[0]
+  if (items.length === 1) return total > 1 ? `including ${items[0]}` : items[0]
   if (total === 2) return `${items[0]} and ${items[1]}`
   return `including ${items[0]} and ${items[1]}`
 }
@@ -271,10 +277,16 @@ export function summarizeRecentChanges(
   if (reminders.length > 0) categories.push('reminders')
 
   if (categories.length === 0) {
+    const emptyText =
+      window === 'today'
+        ? 'Nothing new so far today.'
+        : window === 'yesterday'
+          ? 'Nothing new added yesterday.'
+          : 'Nothing new added this week.'
     return {
       window,
       fullList,
-      text: window === 'today' ? 'Nothing new so far today.' : 'Nothing new added this week.',
+      text: emptyText,
       categories,
       counts,
       truncated: false,
@@ -295,7 +307,12 @@ export function summarizeRecentChanges(
       const items = reminders.map((r) => formatReminderPreview(r, now, locale, 140)).join('; ')
       sections.push(`Reminders (${reminders.length}): ${items}.`)
     }
-    const lead = window === 'today' ? "Here's the full list from today:" : "Here's the full list from this week:"
+    const lead =
+      window === 'today'
+        ? "Here's the full list from today:"
+        : window === 'yesterday'
+          ? "Here's the full list from yesterday:"
+          : "Here's the full list from this week:"
     return {
       window,
       fullList: true,
@@ -306,33 +323,37 @@ export function summarizeRecentChanges(
     }
   }
 
+  const oneLine = options.oneLine === true
+  const previewLimit = oneLine && categories.length > 1 ? 1 : SHORT_PREVIEW_LIMIT
+  const memoryMaxChars = oneLine ? (categories.length > 1 ? 30 : 38) : 72
+  const itemMaxChars = oneLine ? (categories.length > 1 ? 26 : 34) : 60
   const clauses: string[] = []
   if (memories.length > 0) {
-    const previews = memories.slice(0, SHORT_PREVIEW_LIMIT).map((m) => formatMemoryPreview(m, 72))
+    const previews = memories.slice(0, previewLimit).map((m) => formatMemoryPreview(m, memoryMaxChars))
     const noun = memories.length === 1 ? 'new memory' : 'new memories'
     clauses.push(`I noted ${memories.length} ${noun} (${formatPreviewExamples(previews, memories.length)})`)
   }
   if (macros.length > 0) {
-    const previews = macros.slice(0, SHORT_PREVIEW_LIMIT).map((m) => formatMacroPreview(m, 60, false))
+    const previews = macros.slice(0, previewLimit).map((m) => formatMacroPreview(m, itemMaxChars, false))
     const noun = macros.length === 1 ? 'macro' : 'macros'
     clauses.push(`we set up ${macros.length} ${noun} (${formatPreviewExamples(previews, macros.length)})`)
   }
   if (reminders.length > 0) {
     const previews = reminders
-      .slice(0, SHORT_PREVIEW_LIMIT)
-      .map((r) => formatReminderPreview(r, now, locale, 60))
+      .slice(0, previewLimit)
+      .map((r) => formatReminderPreview(r, now, locale, itemMaxChars))
     const [one, many] = reminderCategoryNoun(reminders)
     const noun = reminders.length === 1 ? one : many
     clauses.push(`we set ${reminders.length} ${noun} (${formatPreviewExamples(previews, reminders.length)})`)
   }
 
   const truncated =
-    memories.length > SHORT_PREVIEW_LIMIT ||
-    macros.length > SHORT_PREVIEW_LIMIT ||
-    reminders.length > SHORT_PREVIEW_LIMIT
+    memories.length > previewLimit ||
+    macros.length > previewLimit ||
+    reminders.length > previewLimit
   const total = memories.length + macros.length + reminders.length
-  const lead = window === 'today' ? 'Today' : 'This week'
-  const tail = truncated ? ` Ask for the full list if you want all ${total}.` : ''
+  const lead = window === 'today' ? 'Today' : window === 'yesterday' ? 'Yesterday' : 'This week'
+  const tail = truncated && !oneLine ? ` Ask for the full list if you want all ${total}.` : ''
 
   return {
     window,
@@ -342,6 +363,22 @@ export function summarizeRecentChanges(
     counts,
     truncated,
   }
+}
+
+/**
+ * Single-line yesterday recap built directly on `summarizeRecentChanges` so
+ * Daily Briefing reuses the same store filter and plain-language summarizer.
+ */
+export function summarizeYesterdayRecentChanges(
+  stores: RecentChangesStores,
+  options: Omit<RecentChangesOptions, 'window' | 'fullList' | 'oneLine'> = {},
+): RecentChangesSummary {
+  return summarizeRecentChanges(stores, {
+    ...options,
+    window: 'yesterday',
+    fullList: false,
+    oneLine: true,
+  })
 }
 
 // --- Utterance matching -----------------------------------------------
@@ -362,9 +399,10 @@ function normalizeQuery(raw: string): string {
 }
 
 const TODAY_PHRASE = '(?:(?:so far |earlier )?today)'
+const YESTERDAY_PHRASE = 'yesterday'
 const WEEK_PHRASE =
   '(?:this week|(?:(?:in|over|from|during|for) )?(?:the )?(?:past|last) (?:week|7 days|seven days)|lately|recently|of late)'
-const WINDOW_CAPTURE = `(${TODAY_PHRASE}|${WEEK_PHRASE})`
+const WINDOW_CAPTURE = `(${TODAY_PHRASE}|${YESTERDAY_PHRASE}|${WEEK_PHRASE})`
 
 const TRAILING_FULL_LIST =
   /(?:[\s,—–-]+|(?: and| please)+ )(?:(?:show|give|tell|read)(?: me| out)? )?(?:the )?(?:full|complete|entire|whole) list$/
@@ -416,13 +454,16 @@ const CORE_PATTERNS: RegExp[] = [
 ]
 
 const TODAY_RE = new RegExp(`^${TODAY_PHRASE}$`)
+const YESTERDAY_RE = new RegExp(`^${YESTERDAY_PHRASE}$`)
 
 function matchCoreWindow(clause: string): RecentTimeWindow | null {
   for (const pattern of CORE_PATTERNS) {
     const match = pattern.exec(clause)
     if (match) {
       const captured = match[1]?.trim() ?? ''
-      return captured && TODAY_RE.test(captured) ? 'today' : 'week'
+      if (captured && TODAY_RE.test(captured)) return 'today'
+      if (captured && YESTERDAY_RE.test(captured)) return 'yesterday'
+      return 'week'
     }
   }
   return null
@@ -489,14 +530,22 @@ export function hasRecentChangesBridge(): boolean {
  * Throws if an available IPC reader rejects so callers never report an empty
  * summary when storage could not be read.
  */
-export async function readRecentChangesStores(): Promise<RecentChangesStores> {
+export async function readRecentChangesStores(
+  prefetched?: Pick<RecentChangesStores, 'memories' | 'reminders'>,
+): Promise<RecentChangesStores> {
   const bridge = globalThis.window?.senti
 
   const memories =
-    typeof bridge?.memoryList === 'function' ? await bridge.memoryList() : []
+    prefetched?.memories !== undefined
+      ? prefetched.memories
+      : typeof bridge?.memoryList === 'function'
+        ? await bridge.memoryList()
+        : []
 
-  let reminders: Reminder[] = []
-  if (typeof bridge?.reminderList === 'function') {
+  let reminders: readonly Reminder[] = []
+  if (prefetched?.reminders !== undefined) {
+    reminders = prefetched.reminders
+  } else if (typeof bridge?.reminderList === 'function') {
     const list = await bridge.reminderList()
     reminders = Array.isArray(list) ? list : []
   } else if (useReminderStore.getState().loaded) {
@@ -507,7 +556,7 @@ export async function readRecentChangesStores(): Promise<RecentChangesStores> {
     memories: Array.isArray(memories) ? memories : [],
     // Sentinel has no macro store; pass an empty list rather than fabricating one.
     macros: [],
-    reminders,
+    reminders: Array.isArray(reminders) ? reminders : [],
   }
 }
 

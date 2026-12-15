@@ -1,5 +1,6 @@
 import { runAction, runLocalAppAction } from './actions'
 import type { Reply } from './assistantService'
+import { isDailyBriefingQuery } from './dailyBriefing'
 import { deviceLang } from './greetingService'
 import {
   getRecentChangesFollowUpWindow,
@@ -40,6 +41,8 @@ export type LocalCommand =
   | { kind: 'reminder'; command: ReminderCommand }
   /** Read-only plain-language summary of recent additions to memories, macros, and reminders. */
   | { kind: 'recent_changes'; window: RecentTimeWindow; fullList: boolean }
+  /** On-demand spoken/text daily briefing ("give me my briefing"). */
+  | { kind: 'daily_briefing' }
   /** A one-line remark that needs a one-line answer, not a task. */
   | { kind: 'casual'; mood: CasualMood }
   | { kind: 'open_app'; app: string }
@@ -170,6 +173,8 @@ export function matchLocalCommand(raw: string): LocalCommand | null {
 
   const recent = parseRecentChangesQuery(raw)
   if (recent) return { kind: 'recent_changes', window: recent.window, fullList: recent.fullList }
+
+  if (isDailyBriefingQuery(raw)) return { kind: 'daily_briefing' }
 
   const casual = matchCasual(text)
   if (casual) return casual
@@ -323,6 +328,14 @@ export async function answerLocalCommand(raw: string, signal?: AbortSignal): Pro
           'voice',
           signal,
         )
+        return outcome ? { ...localReply(outcome), private: true } : null
+      } catch {
+        return null
+      }
+    }
+    case 'daily_briefing': {
+      try {
+        const outcome = await runAction({ name: 'daily_briefing', args: {} }, 'voice', signal)
         return outcome ? { ...localReply(outcome), private: true } : null
       } catch {
         return null

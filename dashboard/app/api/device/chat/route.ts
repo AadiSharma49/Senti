@@ -335,20 +335,32 @@ const TOOLS = [
     function: {
       name: 'recent_changes',
       description:
-        'Summarize recent additions to memories, macros, and reminders on the owner\'s PC in plain language, scoped to today or this week. Use whenever they ask what changed recently, what you have learned about them lately/today/this week, or what you set up together today/this week. Keep full_list false unless they explicitly ask to see or hear the full list.',
+        'Summarize recent additions to memories, macros, and reminders on the owner\'s PC in plain language, scoped to today, yesterday, or this week. Use whenever they ask what changed recently, what you have learned about them lately/today/yesterday/this week, or what you set up together today/yesterday/this week. Keep full_list false unless they explicitly ask to see or hear the full list.',
       parameters: {
         type: 'object',
         properties: {
           window: {
             type: 'string',
-            enum: ['today', 'week'],
-            description: '"today" when they ask about today; "week" when they ask about this week, lately, or recently.',
+            enum: ['today', 'yesterday', 'week'],
+            description: '"today" when they ask about today; "yesterday" when they ask about yesterday; "week" when they ask about this week, lately, or recently.',
           },
           full_list: {
             type: 'boolean',
             description: 'true only when the user explicitly asks for the full or complete list; false for a short conversational summary.',
           },
         },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'daily_briefing',
+      description:
+        'Deliver the owner\'s concise daily briefing on their PC, pulling together pending reminders due today, a one-line recap of yesterday\'s recent changes, and quiet-hours or focus-mode state for the day ahead. Use whenever they ask for their briefing, morning rundown, or daily catch-up (e.g. "give me my briefing", "what\'s my daily briefing", "brief me on today").',
+      parameters: {
+        type: 'object',
+        properties: {},
       },
     },
   },
@@ -535,7 +547,7 @@ function persona(name: string | null, language: string): string {
     'frontmost window (including a game), show desktop (minimise everything at once), open files and folders, ' +
     'TAKE A SCREENSHOT, LOOK AT THE SCREEN and help with what is on it, empty the ' +
     'recycle bin, clean temp files, control volume, lock/sleep/restart/shut down the PC, share the screen to ' +
-    "their phone, search the web, read live tech news, set reminders, timers and alarms, remember things about them, and summarize what you've learned or set up recently (today or this week) — do those through " +
+    "their phone, search the web, read live tech news, set reminders, timers and alarms, remember things about them, summarize what you've learned or set up recently (today, yesterday, or this week), and deliver their daily briefing — do those through " +
     "your tools rather than saying you can't. Never claim you can't open an app or game before trying. " +
     `Default spoken language for this session: BCP-47 "${language}". Always reply in the language the user speaks to you in.`
   )
@@ -753,6 +765,8 @@ export async function POST(req: Request) {
           ? 'Setting that up.'
           : call.name === 'recent_changes'
           ? 'Checking what changed recently.'
+          : call.name === 'daily_briefing'
+          ? 'Putting together your daily briefing.'
           : 'Done.'
     }
   }

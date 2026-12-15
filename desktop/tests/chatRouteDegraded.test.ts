@@ -140,3 +140,36 @@ it('forwards bounded recent_changes tool arguments from the model to the desktop
     args: { window: 'today', full_list: true },
   })
 })
+
+it('forwards daily_briefing tool calls and yesterday recent_changes windows to the desktop client', async () => {
+  model.mockResolvedValueOnce({
+    text: '',
+    toolCall: {
+      name: 'daily_briefing',
+      args: { ignored: true },
+    },
+  })
+
+  const briefing = await chat('give me a rundown of my morning')
+  expect(briefing.status).toBe(200)
+  expect(briefing.body.reply).toBe('Putting together your daily briefing.')
+  expect(briefing.body.action).toEqual({
+    name: 'daily_briefing',
+    args: {},
+  })
+
+  model.mockResolvedValueOnce({
+    text: '',
+    toolCall: {
+      name: 'recent_changes',
+      args: { window: 'yesterday', full_list: false },
+    },
+  })
+
+  const yesterday = await chat('what changed yesterday')
+  expect(yesterday.status).toBe(200)
+  expect(yesterday.body.action).toEqual({
+    name: 'recent_changes',
+    args: { window: 'yesterday', full_list: false },
+  })
+})

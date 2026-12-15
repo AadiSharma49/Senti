@@ -132,9 +132,17 @@ const ACCEPTS: [string, LocalCommand][] = [
   ['what did we set up this week', { kind: 'recent_changes', window: 'week', fullList: false }],
   ['what changed recently', { kind: 'recent_changes', window: 'week', fullList: false }],
   ['what changed today', { kind: 'recent_changes', window: 'today', fullList: false }],
+  ['what changed yesterday', { kind: 'recent_changes', window: 'yesterday', fullList: false }],
   ['what did you learn about me today', { kind: 'recent_changes', window: 'today', fullList: false }],
   ['what did we set up this week, show me the full list', { kind: 'recent_changes', window: 'week', fullList: true }],
   ['show me the full list of what changed today', { kind: 'recent_changes', window: 'today', fullList: true }],
+  // --- on-demand daily briefing ---
+  ['give me my briefing', { kind: 'daily_briefing' }],
+  ['Give me my daily briefing!', { kind: 'daily_briefing' }],
+  ['give me my morning briefing', { kind: 'daily_briefing' }],
+  ["what's my briefing", { kind: 'daily_briefing' }],
+  ['read me my briefing', { kind: 'daily_briefing' }],
+  ['brief me', { kind: 'daily_briefing' }],
 ]
 
 /**
@@ -228,6 +236,10 @@ const REJECTS = [
   'what changed in this file',
   'what have you learned about quantum physics',
   "what's new in windows 11",
+  "skip today's briefing",
+  'change my briefing time',
+  'the briefing went well',
+  'how do I enable the daily briefing',
   '',
   '   ',
 ]

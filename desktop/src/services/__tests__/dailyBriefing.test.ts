@@ -19,12 +19,17 @@ import { useUpdateStore } from '../../state/updateStore'
 import { useWakeStore } from '../../state/wakeStore'
 import {
   buildDailyBriefingSummary,
+  isDailyBriefingQuery,
   LOW_DISK_FREE_GB,
   MAX_BRIEFING_CHARS,
   MAX_NOTIFICATION_CHARS,
   RECENT_SCREEN_CONTEXT_MS,
 } from '../dailyBriefing'
+import { runAction, runRemoteAction } from '../actions'
+import { answerLocalCommand } from '../localCommands'
 import { startProactive, stopProactive } from '../proactive'
+import { useActionConfirmStore } from '../../state/actionConfirmStore'
+import { useActionLogStore } from '../../state/actionLogStore'
 
 const m = vi.hoisted(() => ({
   ask: vi.fn(),
@@ -843,5 +848,205 @@ describe('daily briefing — schedule edits, skip today, once-a-day & Settings U
     expect(spokenText).toContain('renew domain')
     expect(spokenText).toContain('Low disk space on D: (6.5 GB free)')
     expect(spokenText).toContain('update v0.4.0 is available')
+  })
+})
+
+describe("daily briefing — today's reminders, yesterday's recent-changes recap, day-ahead quiet-hours/focus state, and on-demand trigger", () => {
+  it('pulls together pending reminders due today, yesterday recent-changes recap, and day-ahead quiet-hours state on the morning schedule', async () => {
+    vi.setSystemTime(local(8, 55))
+    const memoryList = vi.fn().mockResolvedValue([
+      { id: 'mem-y1', text: 'Prefers dark mode everywhere', createdAt: local(14, 30, 0, 14).getTime() },
+      { id: 'mem-today', text: 'Working on billing today', createdAt: local(8, 10, 0, 15).getTime() },
+      { id: 'mem-old', text: 'Three days ago fact', createdAt: local(12, 0, 0, 12).getTime() },
+    ])
+    Object.assign(bridge, { memoryList })
+
+    // Seed one reminder due today, one reminder due tomorrow (created 3 days ago),
+    // and one reminder created yesterday (due tomorrow) to verify exact window scoping.
+    bridge.reminderList.mockResolvedValue([
+      makeReminder({
+        id: 'due-today',
+        text: 'call Priya',
+        dueAt: local(15, 0, 0, 15).getTime(),
+        createdAt: local(8, 20, 0, 15).getTime(),
+      }),
+      makeReminder({
+        id: 'created-yesterday-due-tomorrow',
+        text: 'file Q4 taxes',
+        dueAt: local(11, 0, 0, 16).getTime(),
+        createdAt: local(17, 0, 0, 14).getTime(),
+      }),
+      makeReminder({
+        id: 'created-earlier-due-later',
+        text: 'dentist next week',
+        dueAt: local(10, 0, 0, 20).getTime(),
+        createdAt: local(10, 0, 0, 10).getTime(),
+      }),
+    ])
+
+    settings().setQuietHours({ enabled: true, start: '22:00', end: '07:00' })
+    settings().setDailyBriefing({ enabled: true, time: '09:00' })
+    startProactive()
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000) // 09:00
+
+    // Reuses the single reminderList fetch rather than querying stores twice.
+    expect(bridge.reminderList).toHaveBeenCalledOnce()
+    expect(memoryList).toHaveBeenCalledOnce()
+    expect(bridge.notifyProactive).toHaveBeenCalledOnce()
+    expect(m.say).toHaveBeenCalledOnce()
+
+    const [title, toastBody] = bridge.notifyProactive.mock.calls[0]
+    const spokenArg = m.say.mock.calls[0][0]
+    expect(title).toBe('Daily briefing')
+    expect(spokenArg.localOnly).toBe(true)
+
+    // 1. Only today's pending reminder appears in the reminders due today line
+    expect(toastBody).toContain('Reminder at 3:00 PM: call Priya.')
+    expect(toastBody).not.toContain('dentist next week')
+
+    // 2. Yesterday's one-line recent-changes recap includes yesterday's memory & reminder, not today's or older ones
+    expect(toastBody).toContain('Yesterday, I noted 1 new memory ("Prefers dark mode everywhere")')
+    expect(toastBody).toContain('we set 1 reminder')
+    expect(toastBody).not.toContain('Working on billing today')
+    expect(toastBody).not.toContain('Three days ago fact')
+    expect(toastBody).not.toContain('Ask for the full list')
+
+    // 3. Quiet-hours schedule for the day ahead
+    expect(toastBody).toContain('Quiet hours scheduled 22:00–07:00.')
+
+    expect(toastBody.length).toBeLessThanOrEqual(MAX_NOTIFICATION_CHARS)
+    expect(spokenArg.text.length).toBeLessThanOrEqual(MAX_BRIEFING_CHARS)
+    delete (bridge as Record<string, unknown>).memoryList
+  })
+
+  it('excludes reminders due tomorrow from the today reminders section when nothing changed yesterday', () => {
+    const now = local(9, 0, 0, 15).getTime()
+    const summary = buildDailyBriefingSummary({
+      now,
+      locale: 'en-US',
+      reminders: [
+        makeReminder({
+          id: 'tomorrow-only',
+          text: 'pack suitcase',
+          dueAt: local(10, 0, 0, 16).getTime(),
+          createdAt: local(10, 0, 0, 12).getTime(),
+        }),
+      ],
+      recentChanges: { memories: [], macros: [], reminders: [] },
+      quietHours: { enabled: false, start: '22:00', end: '07:00' },
+      focusMode: { reason: null, app: null, since: 0 },
+    })
+
+    expect(summary).toBeNull()
+  })
+
+  it("delivers an on-demand briefing via 'give me my briefing' even when scheduled briefings are off, during focus mode or quiet hours", async () => {
+    vi.setSystemTime(local(22, 30, 0, 15))
+    useActionLogStore.setState({ entries: [] })
+    useActionConfirmStore.getState().resetConfirmations()
+
+    const memoryList = vi.fn().mockResolvedValue([
+      { id: 'mem-y', text: 'Uses pnpm for monorepos', createdAt: local(18, 0, 0, 14).getTime() },
+    ])
+    Object.assign(bridge, { memoryList })
+    bridge.reminderList.mockResolvedValue([
+      makeReminder({
+        id: 'tonight',
+        text: 'push release tag',
+        dueAt: local(23, 15, 0, 15).getTime(),
+        createdAt: local(16, 0, 0, 15).getTime(),
+      }),
+    ])
+
+    // Scheduled briefing off, inside active quiet hours AND active deep-work focus mode.
+    useSettingsStore.setState({
+      confirmActions: false,
+      dailyBriefing: { ...DEFAULT_DAILY_BRIEFING, enabled: false },
+      quietHours: { enabled: true, start: '22:00', end: '07:00' },
+      focusMode: { reason: 'deep-work', app: 'code', since: local(22, 0, 0, 15).getTime() },
+    })
+
+    const reply = await answerLocalCommand('give me my briefing')
+    expect(reply).not.toBeNull()
+    expect(reply?.private).toBe(true)
+    expect(reply?.audio).toBeNull()
+    expect(reply?.text).toMatch(/^Daily briefing: /)
+    expect(reply?.text).toContain('push release tag')
+    expect(reply?.text).toContain('Yesterday, I noted 1 new memory ("Uses pnpm for monorepos").')
+    expect(reply?.text).toContain('Focus mode active (Deep work (code)); quiet hours active until 07:00.')
+    expect(reply?.text.length).toBeLessThanOrEqual(MAX_BRIEFING_CHARS)
+
+    // On-demand requests pass proactive=false to systemInfo and keep personal facts out of action logs.
+    expect(bridge.systemInfo).toHaveBeenCalledWith(false)
+    const auditJson = JSON.stringify(useActionLogStore.getState().entries)
+    expect(auditJson).toContain('daily_briefing')
+    expect(auditJson).not.toContain('push release tag')
+    expect(auditJson).not.toContain('Uses pnpm')
+    delete (bridge as Record<string, unknown>).memoryList
+  })
+
+  it('returns an honest concise summary on demand when today is clear, yesterday had no changes, and quiet hours/focus are off', async () => {
+    vi.setSystemTime(local(9, 0, 0, 15))
+    useSettingsStore.setState({
+      confirmActions: false,
+      quietHours: { enabled: false, start: '22:00', end: '07:00' },
+      focusMode: { reason: null, app: null, since: 0 },
+    })
+    bridge.reminderList.mockResolvedValue([])
+
+    const reply = await answerLocalCommand('Give me my briefing, please!')
+    expect(reply?.private).toBe(true)
+    expect(reply?.text).toBe(
+      'Daily briefing: No pending reminders due today. Nothing new added yesterday. Quiet hours off and focus mode inactive.',
+    )
+  })
+
+  it('honors confirmActions before reading stores and blocks remote daily_briefing execution', async () => {
+    useActionLogStore.setState({ entries: [] })
+    useActionConfirmStore.getState().resetConfirmations()
+
+    const remote = await runRemoteAction({ name: 'daily_briefing', args: {} })
+    expect(remote.status).toBe('rejected')
+    expect(bridge.reminderList).not.toHaveBeenCalled()
+
+    useSettingsStore.setState({ confirmActions: true })
+    const pending = runAction({ name: 'daily_briefing', args: {} }, 'voice')
+    await Promise.resolve()
+    expect(useActionConfirmStore.getState().pending).toMatchObject({
+      action: 'daily_briefing',
+      target: 'Today',
+    })
+    expect(bridge.reminderList).not.toHaveBeenCalled()
+
+    useActionConfirmStore.getState().denyCurrent(useActionConfirmStore.getState().pending!.id)
+    expect(await pending).toBe('Cancelled — I did not run that action.')
+    expect(bridge.reminderList).not.toHaveBeenCalled()
+    useActionConfirmStore.getState().resetConfirmations()
+  })
+
+  it('matches natural on-demand briefing queries and rejects unrelated briefing utterances', () => {
+    for (const valid of [
+      'give me my briefing',
+      'Give me my daily briefing.',
+      'Hey Sentinel, give me my morning briefing',
+      "what's my briefing",
+      'what is my daily briefing today',
+      'read me my briefing',
+      'brief me',
+      'brief me on today',
+    ]) {
+      expect(isDailyBriefingQuery(valid), valid).toBe(true)
+    }
+    for (const invalid of [
+      "skip today's briefing",
+      'turn off daily briefing',
+      'change my briefing time to 8am',
+      'open the briefing document',
+      'the briefing went well',
+      'how do I turn on the daily briefing',
+    ]) {
+      expect(isDailyBriefingQuery(invalid), invalid).toBe(false)
+    }
   })
 })

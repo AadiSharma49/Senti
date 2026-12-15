@@ -792,7 +792,8 @@ async function handleTurn(text: string, active: ActiveUtterance): Promise<void> 
     actionName === 'look_at_screen' ||
     actionName === 'set_reminder' ||
     actionName === 'remember' ||
-    actionName === 'recent_changes'
+    actionName === 'recent_changes' ||
+    actionName === 'daily_briefing'
   const editorResult = !!actionName && isEditorAction(actionName)
   const localOnly = editorResult || privateResult || !!(reply.localOnly || reply.private)
   if (reply.action) {

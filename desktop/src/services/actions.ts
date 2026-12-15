@@ -6,6 +6,7 @@ import { COMMAND_ACTIONS, validateCommand } from '../../../shared/validation'
 import type { ActionAttemptStatus } from '../state/actionLogStore'
 import { startScreenShare, stopManualScreenShare } from './screenShare'
 import { scheduleFromModel } from './reminders'
+import { collectDailyBriefing } from './dailyBriefing'
 import { collectRecentChangesSummary, hasRecentChangesBridge, normalizeRecentWindow } from './recentChanges'
 import { SCREENSHOTS_FOLDER_LABEL, screenshotSavedReply } from './screenshots'
 import { lookAtScreen } from './vision'
@@ -38,7 +39,11 @@ function summarizeActionTarget(actionName: string, args: Record<string, unknown>
   if (actionName === 'set_volume') return typeof args.direction === 'string' ? args.direction : ''
   if (actionName === 'screen_share') return args.on === false ? 'stop' : 'start'
   if (actionName === 'look_at_screen' && typeof args.question === 'string') return args.question.slice(0, 80)
-  if (actionName === 'recent_changes') return normalizeRecentWindow(args.window) === 'today' ? 'Today' : 'This week'
+  if (actionName === 'recent_changes') {
+    const win = normalizeRecentWindow(args.window)
+    return win === 'today' ? 'Today' : win === 'yesterday' ? 'Yesterday' : 'This week'
+  }
+  if (actionName === 'daily_briefing') return 'Today'
   return ''
 }
 
@@ -55,6 +60,7 @@ function formatConfirmationSummary(actionName: string, label: string, target: st
   if (actionName === 'clean_temp') return 'Delete temporary files on this PC'
   if (actionName === 'empty_recycle_bin') return 'Permanently empty the Recycle Bin'
   if (actionName === 'recent_changes') return `Summarize recent memories and reminders (${(target || 'this week').toLowerCase()})`
+  if (actionName === 'daily_briefing') return "Deliver today's daily briefing"
   return target ? `${label}: ${target}` : label
 }
 
@@ -580,6 +586,24 @@ async function performAction(
         return summary.text
       } catch {
         const text = "I couldn't read your recent changes just now."
+        logAttempt(actionName, summaryTarget, source, 'failed', text)
+        return text
+      }
+    }
+
+    case 'daily_briefing': {
+      try {
+        const summary = await collectDailyBriefing(() => !signal?.aborted, Date.now(), { onDemand: true })
+        if (!summary || signal?.aborted) {
+          const text = 'The request ended before your daily briefing was ready.'
+          logAttempt(actionName, summaryTarget, source, 'rejected', text, 'user-cancelled')
+          return text
+        }
+        // Keep personal reminder labels and memory facts out of persisted audit logs.
+        logAttempt(actionName, summaryTarget, source, 'executed', 'Delivered daily briefing.')
+        return summary.spoken
+      } catch {
+        const text = "I couldn't put together your daily briefing just now."
         logAttempt(actionName, summaryTarget, source, 'failed', text)
         return text
       }

@@ -8,6 +8,7 @@ import {
   RECENT_WEEK_MS,
   resetRecentChangesFollowUp,
   summarizeRecentChanges,
+  summarizeYesterdayRecentChanges,
   type RecentMacro,
 } from '../src/services/recentChanges'
 import { UtteranceRecorder, type UtteranceCallback } from '../src/services/utteranceRecorder'
@@ -134,6 +135,35 @@ describe('filterRecentChanges — time-window filtering', () => {
     const filtered = filterRecentChanges({ memories }, 'week', NOW)
     expect(filtered.memories.map((m) => m.id)).toEqual(['m-valid'])
     expect(memories).toEqual(snapshot)
+  })
+
+  it('includes only yesterday local-calendar entries for the "yesterday" window and builds a single-line recap', () => {
+    const START_OF_YESTERDAY = new Date(2026, 11, 13, 0, 0, 0, 0).getTime()
+    const memories: SentinelMemory[] = [
+      makeMemory('m-today', 'Created today', START_OF_TODAY + HOUR),
+      makeMemory('m-y-late', 'Drinks black coffee', START_OF_TODAY - 1),
+      makeMemory('m-y-start', 'Prefers dark mode', START_OF_YESTERDAY),
+      makeMemory('m-two-days', 'Created two days ago', START_OF_YESTERDAY - 1),
+    ]
+    const reminders: Reminder[] = [
+      makeReminder('r-y', 'Submit report', START_OF_YESTERDAY + 10 * HOUR, NOW + 2 * HOUR),
+      makeReminder('r-today', 'Call Sam', START_OF_TODAY + 2 * HOUR, NOW + 4 * HOUR),
+    ]
+
+    const filtered = filterRecentChanges({ memories, reminders }, 'yesterday', NOW)
+    expect(filtered.window).toBe('yesterday')
+    expect(filtered.memories.map((m) => m.id)).toEqual(['m-y-late', 'm-y-start'])
+    expect(filtered.reminders.map((r) => r.id)).toEqual(['r-y'])
+
+    const recap = summarizeYesterdayRecentChanges({ memories, reminders }, { now: NOW, locale: 'en-US' })
+    expect(recap.window).toBe('yesterday')
+    expect(recap.text).toContain('Yesterday,')
+    expect(recap.text).toContain('2 new memories')
+    expect(recap.text).toContain('1 reminder')
+    expect(recap.text).not.toContain('\n')
+    expect(recap.text).not.toContain('Ask for the full list')
+    expect(recap.text).not.toContain('Created today')
+    expect(recap.text).not.toContain('Created two days ago')
   })
 })
 
@@ -520,6 +550,78 @@ describe('parseRecentChangesQuery & live read-only execution', () => {
     expect(sayMock).toHaveBeenCalledWith(
       expect.objectContaining({
         text: expect.stringContaining('Today, I noted 1 new memory ("Prefers mechanical keyboards"), and we set 1 reminder (Order keycaps at 7:00 PM).'),
+        audio: null,
+        localOnly: true,
+      }),
+      'en-US',
+    )
+    expect(conversationAppend).not.toHaveBeenCalled()
+  })
+
+  it("delivers 'give me my briefing' end-to-end over voice (and via model daily_briefing tool) with private localOnly speech", async () => {
+    const START_OF_YESTERDAY = new Date(2026, 11, 13, 0, 0, 0, 0).getTime()
+    const conversationAppend = vi.fn().mockResolvedValue([])
+    vi.stubGlobal('window', {
+      senti: {
+        memoryList: vi.fn().mockResolvedValue([
+          makeMemory('m-y', 'Private salary negotiation note', START_OF_YESTERDAY + 14 * HOUR),
+        ]),
+        reminderList: vi.fn().mockResolvedValue([
+          makeReminder('r-due', 'Call accountant', START_OF_TODAY + HOUR, NOW + 2 * HOUR),
+        ]),
+        conversationAppend,
+        hudShow: vi.fn(),
+        hudHide: vi.fn(),
+        api: apiMock,
+      },
+      setTimeout,
+      clearTimeout,
+    })
+
+    useSettingsStore.setState({
+      quietHours: { enabled: true, start: '22:00', end: '07:00' },
+      focusMode: { reason: 'call', app: 'zoom', since: NOW - 10 * 60_000 },
+    })
+
+    // 1. Bare voice utterance "give me my briefing" wakes and answers locally without hitting the network.
+    await useWakeStore.getState().start()
+    transcribeMock.mockResolvedValueOnce('give me my briefing')
+    uttered!({ samples: new Float32Array(16000), sampleRate: 16000, duration: 1.1, timestamp: NOW })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(apiMock).not.toHaveBeenCalled()
+    expect(sayMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringMatching(
+          /^Daily briefing: .*Call accountant.*Yesterday, I noted 1 new memory \("Private salary negotiation note"\)\. Focus mode active \(Video call \(zoom\)\); quiet hours scheduled 22:00–07:00\.$/i,
+        ),
+        audio: null,
+        localOnly: true,
+      }),
+      'en-US',
+    )
+    expect(conversationAppend).not.toHaveBeenCalled()
+    expect(JSON.stringify(reportActivityMock.mock.calls)).not.toContain('Private salary negotiation note')
+
+    // 2. Indirect phrasing routed through the model's daily_briefing tool also stays localOnly and out of conversation logs.
+    sayMock.mockClear()
+    apiMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      net: 'reached',
+      data: {
+        reply: 'Putting together your daily briefing.',
+        audio: 'data:audio/mp3;base64,SERVER_AUDIO',
+        action: { name: 'daily_briefing', args: {} },
+      },
+    })
+    transcribeMock.mockResolvedValueOnce('can you catch me up on my day ahead?')
+    uttered!({ samples: new Float32Array(16000), sampleRate: 16000, duration: 1.3, timestamp: NOW })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(sayMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining('Daily briefing:'),
         audio: null,
         localOnly: true,
       }),

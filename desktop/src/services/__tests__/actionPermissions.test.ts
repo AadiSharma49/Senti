@@ -103,6 +103,7 @@ describe('action permissions', () => {
       .sort()
     expect(exempt).toEqual([
       'cancel_reminder',
+      'daily_briefing',
       'list_reminders',
       'read_system_context',
       'recent_changes',

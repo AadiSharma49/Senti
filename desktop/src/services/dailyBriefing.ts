@@ -1,4 +1,14 @@
 import {
+  describeFocus,
+  validFocusState,
+  type FocusState,
+} from '../../../shared/focusTypes'
+import {
+  isQuietHours,
+  isWallTime,
+  type QuietHours,
+} from '../../../shared/proactiveTypes'
+import {
   describeMoment,
   describeRemaining,
   timerName,
@@ -7,19 +17,26 @@ import {
 import type { UpdateSnapshot } from '../../../shared/updateTypes'
 import { screenContextAllowed } from './permissionCatalog'
 import { deviceLang } from './greetingService'
+import {
+  readRecentChangesStores,
+  summarizeYesterdayRecentChanges,
+  type RecentChangesStores,
+} from './recentChanges'
 import { useReminderStore } from '../state/reminderStore'
 import { useScreenContextStore, type ScreenContext } from '../state/screenContextStore'
 import { useSettingsStore } from '../state/settingsStore'
 import { useUpdateStore } from '../state/updateStore'
 
 /**
- * dailyBriefing — a concise, once-a-day summary of things genuinely worth a
- * heads-up: pending reminders/timers, low disk space or a pending update, and
- * recent notable screen context (only when background screen watching is on).
+ * dailyBriefing — a concise morning or on-demand ("give me my briefing")
+ * summary pulling together pending reminders due today, a one-line recap of
+ * yesterday's recent changes, quiet-hours / focus-mode state for the day
+ * ahead, plus low disk space, pending updates, or permitted screen context.
  *
  * Built deterministically on-device so it works offline, never leaks private
  * context just to ask whether anything is notable, never becomes a wall of
- * text, and returns `null` (silent skip) when nothing needs attention.
+ * text, and returns `null` (silent skip) on scheduled runs when nothing needs
+ * attention.
  */
 
 /** Warn when free space drops below 15 GB or disk usage reaches 95%+. */
@@ -31,7 +48,13 @@ export const RECENT_SCREEN_CONTEXT_MS = 12 * 60 * 60_000
 export const MAX_NOTIFICATION_CHARS = 220
 export const MAX_BRIEFING_CHARS = 240
 
-export type DailyBriefingTopic = 'reminders' | 'disk' | 'update' | 'screen'
+export type DailyBriefingTopic =
+  | 'reminders'
+  | 'recent_changes'
+  | 'proactive_state'
+  | 'disk'
+  | 'update'
+  | 'screen'
 
 export interface DiskHealthSample {
   drive: string
@@ -49,7 +72,13 @@ export interface DailyBriefingInput {
   now?: number
   briefingTime?: string
   locale?: string
+  /** True when explicitly requested by the user ("give me my briefing"). */
+  onDemand?: boolean
   reminders?: Reminder[]
+  recentChanges?: RecentChangesStores
+  proactiveEnabled?: boolean
+  quietHours?: QuietHours | null
+  focusMode?: FocusState | null
   disks?: DiskHealthSample[]
   update?: UpdateHealthSample | null
   screenContextEnabled?: boolean
@@ -105,27 +134,56 @@ function formatDueWhen(reminder: Reminder, now: number, locale?: string): string
   return describeMoment(reminder.dueAt, now, locale)
 }
 
-function summarizeReminders(reminders: Reminder[] | undefined, now: number, locale?: string): string | null {
-  if (!Array.isArray(reminders) || reminders.length === 0) return null
-  const upcoming = reminders
-    .filter((r): r is Reminder => Boolean(r && typeof r === 'object' && Number.isFinite(r.dueAt) && r.dueAt > now))
-    .sort((a, b) => a.dueAt - b.dueAt)
+function endOfLocalDay(now: number): number {
+  const day = new Date(now)
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 59, 59, 999).getTime()
+}
 
-  if (upcoming.length === 0) return null
+function summarizeReminders(
+  reminders: Reminder[] | undefined,
+  now: number,
+  locale?: string,
+  onDemand = false,
+): { text: string; notable: boolean } | null {
+  const dayEnd = endOfLocalDay(now)
+  const upcoming = Array.isArray(reminders)
+    ? reminders
+        .filter(
+          (r): r is Reminder =>
+            Boolean(
+              r &&
+                typeof r === 'object' &&
+                Number.isFinite(r.dueAt) &&
+                r.dueAt > now &&
+                r.dueAt <= dayEnd,
+            ),
+        )
+        .sort((a, b) => a.dueAt - b.dueAt)
+    : []
+
+  if (upcoming.length === 0) {
+    return onDemand ? { text: 'No pending reminders due today.', notable: false } : null
+  }
 
   const first = upcoming[0]
-  const labelText = clampWords(cleanInline(first.text || ''), 40)
+  const labelText = clampWords(cleanInline(first.text || ''), 36)
   const when = formatDueWhen(first, now, locale)
 
   if (upcoming.length === 1) {
     if (first.kind === 'timer') {
       const name = capitalize(timerName({ text: labelText, durationMs: first.durationMs }))
-      return `${name} due ${when}.`
+      return { text: `${name} due ${when}.`, notable: true }
     }
     if (first.kind === 'alarm') {
-      return labelText ? `Alarm ${when}: ${labelText}.` : `Alarm set ${when}.`
+      return {
+        text: labelText ? `Alarm ${when}: ${labelText}.` : `Alarm set ${when}.`,
+        notable: true,
+      }
     }
-    return labelText ? `Reminder ${when}: ${labelText}.` : `1 reminder due ${when}.`
+    return {
+      text: labelText ? `Reminder ${when}: ${labelText}.` : `1 reminder due ${when}.`,
+      notable: true,
+    }
   }
 
   const allTimers = upcoming.every((r) => r.kind === 'timer')
@@ -138,7 +196,81 @@ function summarizeReminders(reminders: Reminder[] | undefined, now: number, loca
         ? `${labelText ? `alarm (${labelText})` : 'alarm'} ${when}`
         : `${labelText || 'reminder'} ${when}`
 
-  return `${upcoming.length} ${noun} pending, next is ${firstDesc}.`
+  return {
+    text: `${upcoming.length} ${noun} pending today, next is ${firstDesc}.`,
+    notable: true,
+  }
+}
+
+function summarizeYesterdaySection(
+  input: Pick<DailyBriefingInput, 'recentChanges' | 'reminders' | 'locale' | 'onDemand'>,
+  now: number,
+  maxChars = 120,
+): { text: string; notable: boolean } | null {
+  const stores: RecentChangesStores = input.recentChanges ?? {
+    memories: [],
+    macros: [],
+    reminders: input.reminders ?? [],
+  }
+  const recap = summarizeYesterdayRecentChanges(stores, { now, locale: input.locale })
+  if (recap.categories.length > 0) {
+    return {
+      text: ensureSentenceEnd(clampWords(recap.text, maxChars)),
+      notable: true,
+    }
+  }
+  if (input.onDemand) {
+    return { text: recap.text, notable: false }
+  }
+  return null
+}
+
+function summarizeDayAheadState(
+  input: Pick<DailyBriefingInput, 'proactiveEnabled' | 'quietHours' | 'focusMode' | 'onDemand'>,
+  now: number,
+): { text: string; notable: boolean } | null {
+  const nowDate = new Date(now)
+  const qh = input.quietHours
+  const hasQuietHours = Boolean(qh && qh.enabled && isWallTime(qh.start) && isWallTime(qh.end))
+  const focus = input.focusMode
+  const hasFocus = Boolean(focus && !focus.pending && focus.reason !== null)
+  const proactiveOff = input.proactiveEnabled === false
+  const onDemand = input.onDemand === true
+
+  const parts: string[] = []
+  if (hasFocus && focus) {
+    parts.push(`focus mode active (${describeFocus(focus)})`)
+  }
+  if (hasQuietHours && qh) {
+    if (qh.start === qh.end) {
+      parts.push('quiet hours on all day')
+    } else if (isQuietHours(qh, nowDate)) {
+      parts.push(`quiet hours active until ${qh.end}`)
+    } else {
+      parts.push(`quiet hours scheduled ${qh.start}–${qh.end}`)
+    }
+  }
+  if (proactiveOff && (onDemand || parts.length > 0)) {
+    parts.push('proactive nudges off')
+  }
+
+  if (parts.length > 0) {
+    if (onDemand && !hasQuietHours) parts.push('quiet hours off')
+    if (onDemand && !hasFocus) parts.push('focus mode inactive')
+    return {
+      text: ensureSentenceEnd(capitalize(parts.join('; '))),
+      notable: hasFocus || hasQuietHours,
+    }
+  }
+
+  if (onDemand) {
+    return {
+      text: 'Quiet hours off and focus mode inactive.',
+      notable: false,
+    }
+  }
+
+  return null
 }
 
 function findLowDisks(disks: DiskHealthSample[] | undefined): DiskHealthSample[] {
@@ -235,28 +367,58 @@ function summarizeScreenContext(
 
 export function buildDailyBriefingSummary(input: DailyBriefingInput): DailyBriefingSummary | null {
   const now = typeof input.now === 'number' && Number.isFinite(input.now) ? input.now : Date.now()
+  const onDemand = input.onDemand === true
   const topics: DailyBriefingTopic[] = []
   const sentences: string[] = []
 
-  const reminderLine = summarizeReminders(input.reminders, now, input.locale)
-  if (reminderLine) {
-    topics.push('reminders')
-    sentences.push(reminderLine)
-  }
-
+  const reminderSection = summarizeReminders(input.reminders, now, input.locale, onDemand)
+  const dayAheadSection = summarizeDayAheadState(input, now)
   const diskClause = summarizeDisk(input.disks)
   const updateClause = summarizeUpdate(input.update)
-  if (diskClause) topics.push('disk')
-  if (updateClause) topics.push('update')
-  if (diskClause && updateClause) {
-    sentences.push(`${diskClause}, and ${updateClause}.`)
-  } else if (diskClause) {
-    sentences.push(`${diskClause}.`)
-  } else if (updateClause) {
-    sentences.push(`${capitalize(updateClause)}.`)
+  const healthLine =
+    diskClause && updateClause
+      ? `${diskClause}, and ${updateClause}.`
+      : diskClause
+        ? `${diskClause}.`
+        : updateClause
+          ? `${capitalize(updateClause)}.`
+          : null
+  const screenLine = summarizeScreenContext(input.screenContextEnabled, input.screenObservations, now)
+
+  const coreOtherChars =
+    (reminderSection ? reminderSection.text.length + 1 : 0) +
+    (dayAheadSection ? dayAheadSection.text.length + 1 : 0)
+  const extraOtherChars =
+    (healthLine ? healthLine.length + 1 : 0) + (screenLine ? screenLine.length + 1 : 0)
+  const coreBudget = Math.max(64, MAX_NOTIFICATION_CHARS - coreOtherChars)
+  const yesterdayMaxChars =
+    extraOtherChars > 0
+      ? Math.min(coreBudget, Math.max(72, MAX_NOTIFICATION_CHARS - coreOtherChars - extraOtherChars))
+      : coreBudget
+
+  const yesterdaySection = summarizeYesterdaySection(input, now, yesterdayMaxChars)
+
+  if (reminderSection) {
+    if (reminderSection.notable) topics.push('reminders')
+    sentences.push(reminderSection.text)
   }
 
-  const screenLine = summarizeScreenContext(input.screenContextEnabled, input.screenObservations, now)
+  if (yesterdaySection) {
+    if (yesterdaySection.notable) topics.push('recent_changes')
+    sentences.push(yesterdaySection.text)
+  }
+
+  if (dayAheadSection) {
+    if (dayAheadSection.notable) topics.push('proactive_state')
+    sentences.push(dayAheadSection.text)
+  }
+
+  if (diskClause) topics.push('disk')
+  if (updateClause) topics.push('update')
+  if (healthLine) {
+    sentences.push(healthLine)
+  }
+
   if (screenLine) {
     topics.push('screen')
     sentences.push(screenLine)
@@ -266,24 +428,64 @@ export function buildDailyBriefingSummary(input: DailyBriefingInput): DailyBrief
 
   const notification = ensureSentenceEnd(clampWords(sentences.join(' '), MAX_NOTIFICATION_CHARS))
   const spoken = ensureSentenceEnd(clampWords(`Daily briefing: ${notification}`, MAX_BRIEFING_CHARS))
-  const reason = input.briefingTime
-    ? `Scheduled daily briefing (${input.briefingTime}).`
-    : 'Scheduled daily briefing.'
+  const reason = onDemand
+    ? 'On-demand daily briefing.'
+    : input.briefingTime
+      ? `Scheduled daily briefing (${input.briefingTime}).`
+      : 'Scheduled daily briefing.'
 
   return { spoken, notification, reason, topics }
 }
 
+const BRIEFING_LEAD_FILLERS =
+  /^(?:(?:hey|hi|hello|yo|ok|okay|um|uh|er|so|well|right|please|pls|senti|sentinel)[,\s]+)+/
+const BRIEFING_POLITE_LEAD =
+  /^(?:(?:can|could|would|will|shall) (?:you|ya|u) |just |i'd like you to |i want you to )(?:please )?/
+const BRIEFING_TRAILING =
+  /(?:[,\s]+(?:please|pls|thanks|thank you|senti|sentinel|buddy|bro|mate|assistant))+$/
+const BRIEFING_NOUN = `(?:(?:my |the |a |today'?s |todays )?(?:(?:daily|morning) )?briefing|(?:daily|morning) briefing)`
+const BRIEFING_PATTERNS: RegExp[] = [
+  // "give me my briefing", "read me my daily briefing", "tell me today's briefing"
+  new RegExp(
+    `^(?:(?:give|read|tell|get|show|deliver|play|run)(?: me| out)? )${BRIEFING_NOUN}(?: (?:for today|today|now|right now))?$`,
+  ),
+  // "read my briefing", "play my daily briefing", "deliver today's briefing"
+  /^(?:read|play|run|deliver|start)(?: out)? (?:my |the |today'?s |todays )(?:(?:daily|morning) )?briefing(?: (?:for today|today|now|right now))?$/,
+  // "what's my briefing", "what is my daily briefing", "what's in my briefing today"
+  /^what(?:'s|s| is) (?:in )?(?:my |the |today'?s |todays )(?:(?:daily|morning) )?briefing(?: (?:for today|today|now))?$/,
+  // "my briefing", "my daily briefing", "daily briefing", "morning briefing", "today's briefing"
+  /^(?:(?:my|today'?s|todays) (?:(?:daily|morning) )?briefing|(?:daily|morning) briefing)(?: (?:for today|today|now))?$/,
+  // "brief me", "brief me on today", "brief me for the day ahead"
+  /^brief me(?: (?:on|for) (?:today|the day(?: ahead)?))?(?: now| right now)?$/,
+]
+
+/** Pure full-string matcher for on-demand briefing requests ("give me my briefing"). */
+export function isDailyBriefingQuery(raw: string): boolean {
+  let text = raw.toLowerCase().replace(/[’‘]/g, "'")
+  text = text.replace(/\s+/g, ' ').trim()
+  text = text.replace(/[.!?…,;:]+$/g, '')
+  text = text.replace(BRIEFING_LEAD_FILLERS, '')
+  text = text.replace(BRIEFING_POLITE_LEAD, '')
+  text = text.replace(BRIEFING_TRAILING, '')
+  text = text.replace(/[.!?…,;:]+$/g, '').replace(/\s+/g, ' ').trim()
+  if (!text) return false
+  return BRIEFING_PATTERNS.some((pattern) => pattern.test(text))
+}
+
 /**
- * Gather pending reminders, disk/update health, and (when permitted) recent
- * screen context. Aborts immediately and returns `null` if `allowed()` flips
- * false at any point before or during the reads.
+ * Gather pending reminders due today, yesterday's recent-changes recap,
+ * quiet-hours / focus-mode state for the day ahead, disk/update health, and
+ * (when permitted) recent screen context. Aborts immediately and returns `null`
+ * if `allowed()` flips false at any point before or during the reads.
  */
 export async function collectDailyBriefing(
   allowed: () => boolean,
   now = Date.now(),
+  options: { onDemand?: boolean } = {},
 ): Promise<DailyBriefingSummary | null> {
   if (!allowed()) return null
   const bridge = globalThis.window?.senti
+  const onDemand = options.onDemand === true
 
   let reminders: Reminder[] = []
   try {
@@ -299,10 +501,19 @@ export async function collectDailyBriefing(
   }
   if (!allowed()) return null
 
+  let recentChanges: RecentChangesStores = { memories: [], macros: [], reminders }
+  try {
+    recentChanges = await readRecentChangesStores({ reminders })
+    if (!allowed()) return null
+  } catch {
+    recentChanges = { memories: [], macros: [], reminders }
+  }
+  if (!allowed()) return null
+
   let disks: DiskHealthSample[] = []
   try {
     if (typeof bridge?.systemInfo === 'function') {
-      const snap = await bridge.systemInfo(true)
+      const snap = await bridge.systemInfo(!onDemand)
       if (!allowed()) return null
       if (Array.isArray(snap?.disks)) disks = snap.disks
     } else if (typeof bridge?.statusVitals === 'function') {
@@ -330,6 +541,15 @@ export async function collectDailyBriefing(
   if (!allowed()) return null
 
   const settings = useSettingsStore.getState()
+  let focusMode: FocusState = settings.focusMode
+  if (focusMode.pending && typeof bridge?.focusState === 'function') {
+    try {
+      const liveFocus = bridge.focusState()
+      if (liveFocus) focusMode = validFocusState(liveFocus)
+    } catch {
+      // retain settings.focusMode
+    }
+  }
   const screenEnabled = screenContextAllowed(settings.permissions)
   const screenState = useScreenContextStore.getState()
   const screenObservations = screenEnabled
@@ -344,7 +564,12 @@ export async function collectDailyBriefing(
     now,
     briefingTime: settings.dailyBriefing.time,
     locale: deviceLang(),
+    onDemand,
     reminders,
+    recentChanges,
+    proactiveEnabled: settings.permissions.proactive,
+    quietHours: settings.quietHours,
+    focusMode,
     disks,
     update,
     screenContextEnabled: screenEnabled,

@@ -481,7 +481,7 @@ async function runDailyBriefing(): Promise<void> {
     useProactiveLogStore.getState().record(summary.spoken, summary.reason)
 
     if (!allowed()) return
-    await say({ text: summary.spoken, audio: null }, deviceLang(), speech.signal, allowed)
+    await say({ text: summary.spoken, audio: null, localOnly: true }, deviceLang(), speech.signal, allowed)
     if (!allowed()) return
 
     if (expected !== previous) {

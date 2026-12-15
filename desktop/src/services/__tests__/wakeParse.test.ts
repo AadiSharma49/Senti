@@ -55,6 +55,8 @@ describe('parseWake — bare commands need no wake word', () => {
     ['read my active file', 'read my active file'],
     ['Can you run my tests?', 'Can you run my tests?'],
     ['Hey Senti, list workspace files', 'list workspace files'],
+    ['give me my briefing', 'give me my briefing'],
+    ['Can you give me my daily briefing?', 'Can you give me my daily briefing?'],
   ]
 
   it.each(commands)('runs %j directly', (input, command) => {
@@ -137,6 +139,8 @@ describe('parseWake — must stay quiet', () => {
     'i think we should open a new office',
     'read my book',
     'run to the store',
+    'the briefing went well',
+    'give me a minute',
     '',
     '   ',
   ]

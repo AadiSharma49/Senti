@@ -46,7 +46,7 @@ until idle timeout or an explicit stop phrase ("stop", "never mind").
 actions (`open_app`, `focus_window`, `close_app`, `close_current`, `show_desktop`,
 `open_folder`, `open_file`, `reveal_in_explorer`, `clean_temp`, `empty_recycle_bin`, `screen_share`,
 `take_screenshot`, `look_at_screen`, `lock_workstation`, `power`, `set_volume`,
-`remember`, `set_reminder`, and `recent_changes`) plus **1 server-answered tool** (`ask_web`). Every client action
+`remember`, `set_reminder`, `recent_changes`, and `daily_briefing`) plus **1 server-answered tool** (`ask_web`). Every client action
 maps through `actionPermissions.ts`, and `actionPermissions.test.ts` parses both
 `actions.ts` and `dashboard/app/api/device/chat/route.ts` so no tool can ever
 drift out of sync or bypass its permission switch. Unknown actions fail shut,
@@ -238,10 +238,25 @@ Sentinel reflect every few hours without recording timestamped window titles.
 `services/recentChanges.ts` answers *"what have you learned about me lately"*
 and *"what did we set up this week"* (on the local fast path or through the
 `recent_changes` tool) as a read-only query over `memoryList` and
-`reminderList` scoped to `today` or a rolling 7-day `week` (passing `[]` for
-`macros`, since Sentinel has no macro store). Empty categories are omitted
-without fabrication, replies stay short unless `fullList` is requested, and
-results are treated as `localOnly` and redacted in `useActionLogStore`.
+`reminderList` scoped to `today`, `yesterday`, or a rolling 7-day `week`
+(passing `[]` for `macros`, since Sentinel has no macro store). Empty
+categories are omitted without fabrication, replies stay short unless
+`fullList` is requested, and results are treated as `localOnly` and redacted in
+`useActionLogStore`.
+
+**Daily briefing.** `services/dailyBriefing.ts` builds a bounded spoken and
+text/toast summary on device for both the opt-in morning schedule in
+`services/proactive.ts` and on-demand requests (*"give me my briefing"* via the
+`wakeParse.ts` + `localCommands.ts` fast path or the `daily_briefing` action).
+It pulls together pending reminders due today, a one-line recap of yesterday's
+additions via `summarizeYesterdayRecentChanges` in `services/recentChanges.ts`
+(reusing a single `reminderList` read via `readRecentChangesStores`),
+quiet-hours and Focus Mode state for the day ahead, plus low disk space,
+pending updates, and permitted screen context. Scheduled briefings skip
+silently when nothing needs attention and respect proactive consent, quiet
+hours, and Focus Mode; on-demand briefings answer explicitly even while
+proactive assistance is paused or offline, and all briefing replies use
+`localOnly` speech and redacted audit entries.
 
 ### Search, conversation history, and the privacy log
 
