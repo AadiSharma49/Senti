@@ -21,6 +21,7 @@ import { endControlSession, startRemoteHost, stopRemoteHost } from './services/r
 import { startProactive, stopProactive, withProactivePermission } from './services/proactive'
 import { startReminderAlerts, stopReminderAlerts } from './services/reminderAlerts'
 import { useReminderStore } from './state/reminderStore'
+import { useMacroStore } from './state/macroStore'
 import { startFileHost, stopFileHost } from './services/fileHost'
 import { startFocusMode } from './services/focusMode'
 import { isManualSpeechActive } from './services/greetingService'
@@ -101,6 +102,12 @@ function App() {
       off()
       stopReminderAlerts()
     }
+  }, [])
+
+  // Macros live in a local file owned by the main process; mirror them once so
+  // "run my …" can find a macro by name without Settings having been opened.
+  useEffect(() => {
+    void useMacroStore.getState().refresh()
   }, [])
 
   // Listen for "Senti" in the background — hands-free from anywhere.

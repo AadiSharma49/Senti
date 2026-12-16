@@ -96,7 +96,7 @@ export const POWER_MODES = ['sleep', 'restart', 'reboot', 'shutdown'] as const
 
 export type CommandAction = (typeof COMMAND_ACTIONS)[number]
 
-type CommandArgs = Record<string, string | boolean>
+export type CommandArgs = Record<string, string | boolean>
 
 function commandName(v: unknown): string | undefined {
   const name = typeof v === 'string' ? v.trim() : ''

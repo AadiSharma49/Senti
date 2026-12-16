@@ -13,9 +13,9 @@ import { deviceLang } from './greetingService'
  * memories, macros, and reminders, scoped to `today`, `yesterday`, or `this week`.
  *
  * This never duplicates data or creates a new store: on the desktop it queries
- * the existing `memoryList` and `reminderList` stores directly (passing `[]`
- * for `macros`, as Sentinel has no macro store on disk), while keeping all
- * three categories first-class in the pure filter and summarizer.
+ * the existing `memoryList`, `macroList` and `reminderList` stores directly,
+ * while keeping all three categories first-class in the pure filter and
+ * summarizer.
  */
 
 export type RecentTimeWindow = 'today' | 'yesterday' | 'week'
@@ -552,10 +552,17 @@ export async function readRecentChangesStores(
     reminders = useReminderStore.getState().pending
   }
 
+  // Macros are kept by main like memories and reminders; with no bridge to ask
+  // (a browser preview, a unit test) the honest answer is none, not a guess.
+  let macros: readonly RecentMacro[] = []
+  if (typeof bridge?.macroList === 'function') {
+    const list = await bridge.macroList()
+    if (Array.isArray(list)) macros = list
+  }
+
   return {
     memories: Array.isArray(memories) ? memories : [],
-    // Sentinel has no macro store; pass an empty list rather than fabricating one.
-    macros: [],
+    macros,
     reminders: Array.isArray(reminders) ? reminders : [],
   }
 }

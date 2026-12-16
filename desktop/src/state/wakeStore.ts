@@ -9,6 +9,8 @@ import { systemContextForRequest } from '../services/systemInfo'
 import { say, deviceLang } from '../services/greetingService'
 import { runAction } from '../services/actions'
 import { answerLocalCommand } from '../services/localCommands'
+import { isMacroCancelPhrase } from '../services/macros'
+import { useMacroStore } from './macroStore'
 import { answerOfflineAction } from '../services/offlineActions'
 import { connectivityMode, fullyOnline, stillOffline, unavailableLine } from '../services/connectivity'
 import { clipboardContext, clipboardForRequest, clipboardReply } from '../services/clipboardContext'
@@ -85,6 +87,25 @@ function cancelUtterance(): void {
   activeUtterance = null
   active.controller.abort()
   if (active.reporting) reportActivity('Idle', false)
+}
+
+/**
+ * A macro is the one thing a turn can be doing for a long time, so it is the
+ * one case where Senti keeps an ear open mid-turn: an utterance said while a
+ * macro runs is transcribed only to hear "stop" / "cancel". The macro's own
+ * controller is aborted — not the turn — so the turn ends by saying which step
+ * it stopped at. Anything else that was said is dropped, exactly as before.
+ */
+let cancelCheckInFlight = false
+function cancelMacroIfAsked(utterance: Utterance): void {
+  if (cancelCheckInFlight) return
+  cancelCheckInFlight = true
+  void transcribeRaw(utterance)
+    .then(heard => {
+      if (useMacroStore.getState().running && isMacroCancelPhrase(heard)) useMacroStore.getState().cancel()
+    })
+    .catch(() => { /* a transcription that failed cannot cancel anything */ })
+    .finally(() => { cancelCheckInFlight = false })
 }
 
 /**
@@ -471,6 +492,8 @@ export const useWakeStore = create<WakeStore>((set, get) => ({
   },
 
   stop: () => {
+    // A macro started by voice ends with its turn: cancelUtterance aborts the
+    // turn's signal, which the macro runner is linked to.
     cancelUtterance()
     releaseInvitation()
     stopScreenContext()
@@ -517,7 +540,11 @@ export const useWakeStore = create<WakeStore>((set, get) => ({
 }))
 
 async function onUtterance(utterance: Utterance): Promise<void> {
-  if (activeUtterance || useWakeStore.getState().state === 'off' || utterance.duration < 0.4) return
+  if (activeUtterance) {
+    if (useMacroStore.getState().running && utterance.duration >= 0.4) cancelMacroIfAsked(utterance)
+    return
+  }
+  if (useWakeStore.getState().state === 'off' || utterance.duration < 0.4) return
 
   const active: ActiveUtterance = { controller: new AbortController(), reporting: false }
   activeUtterance = active

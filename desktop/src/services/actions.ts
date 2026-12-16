@@ -3,6 +3,7 @@ import { useSettingsStore } from '../state/settingsStore'
 import { actionDisplayLabel, authorizeAction, logAttempt, recheckActionAuthorization, type ActionSource } from './actionConsent'
 import { ACTION_PERMISSIONS, SERVICE_ACTION_PERMISSIONS } from './actionPermissions'
 import { COMMAND_ACTIONS, validateCommand } from '../../../shared/validation'
+import { isValidTypeText } from '../../../shared/macroTypes'
 import type { ActionAttemptStatus } from '../state/actionLogStore'
 import { startScreenShare, stopManualScreenShare } from './screenShare'
 import { scheduleFromModel } from './reminders'
@@ -45,6 +46,7 @@ function summarizeActionTarget(actionName: string, args: Record<string, unknown>
     return win === 'today' ? 'Today' : win === 'yesterday' ? 'Yesterday' : 'This week'
   }
   if (actionName === 'daily_briefing') return 'Today'
+  if (actionName === 'type_text') return `${String(args.text ?? '').trim().length} characters`
   return ''
 }
 
@@ -62,6 +64,8 @@ function formatConfirmationSummary(actionName: string, label: string, target: st
   if (actionName === 'empty_recycle_bin') return 'Permanently empty the Recycle Bin'
   if (actionName === 'recent_changes') return `Summarize recent memories and reminders (${(target || 'this week').toLowerCase()})`
   if (actionName === 'daily_briefing') return "Deliver today's daily briefing"
+  // Typed text may be a password: the prompt counts the characters, nothing more.
+  if (actionName === 'type_text') return `Type ${target || 'text'} into the window in front`
   return target ? `${label}: ${target}` : label
 }
 
@@ -194,24 +198,67 @@ export function runRemoteAction(action: ActionRequest, signal?: AbortSignal): Pr
   return runActionOutcome(action, 'remote', signal)
 }
 
-async function runActionOutcome(action: ActionRequest, source: ActionSource, signal?: AbortSignal) {
+/** The same dispatch, also reporting how the action ended — what a macro step needs to decide whether to continue. */
+export function runActionWithStatus(action: ActionRequest, source: ActionSource = 'voice', signal?: AbortSignal, hooks?: ActionHooks): Promise<{ status: ActionAttemptStatus; text: string | null }> {
+  return runActionOutcome(action, source, signal, hooks)
+}
+
+/** Progress the caller may want to show while one action is in flight. */
+export interface ActionHooks {
+  /** A type-text step is waiting for the user to click the window to type into. */
+  onTypeTextWait?: (attempt: number) => void
+}
+
+/**
+ * How long to keep asking after Sentinel's own window turned out to have the
+ * focus (it does right after a confirmation prompt was clicked): the user
+ * needs a moment to click the window they meant. Checked before every write,
+ * so cancelling during the wait types nothing at all.
+ */
+export const TYPE_TEXT_RETRY_MS = 500
+export const TYPE_TEXT_ATTEMPTS = 10
+
+export async function typeTextWithRetry(
+  send: () => Promise<{ ok: boolean; error?: 'invalid' | 'own-window' | 'busy' | 'denied' }>,
+  signal?: AbortSignal,
+  options: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void>; onRetry?: (attempt: number) => void } = {},
+): Promise<{ ok: boolean; error?: 'invalid' | 'own-window' | 'busy' | 'denied' | 'cancelled' }> {
+  const attempts = options.attempts ?? TYPE_TEXT_ATTEMPTS
+  const delayMs = options.delayMs ?? TYPE_TEXT_RETRY_MS
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)))
+  for (let attempt = 1; ; attempt++) {
+    if (signal?.aborted) return { ok: false, error: 'cancelled' }
+    const res = await send()
+    if (res.ok) return res
+    if (res.error !== 'own-window' && res.error !== 'busy') return res
+    if (attempt >= attempts) return res
+    options.onRetry?.(attempt)
+    await sleep(delayMs)
+  }
+}
+
+async function runActionOutcome(action: ActionRequest, source: ActionSource, signal?: AbortSignal, hooks?: ActionHooks) {
   let status: ActionAttemptStatus = 'failed'
   const audit: typeof logAttempt = (name, target, origin, result, outcome, reason) => {
     status = result
     logAttempt(name, target, origin, result, outcome, reason)
   }
-  const text = await dispatchAction(action, source, audit, signal)
+  const text = await dispatchAction(action, source, audit, signal, hooks)
   return { text, status }
 }
 
 async function dispatchAction(
-  action: ActionRequest, source: ActionSource, logAttempt: typeof import('./actionConsent').logAttempt, signal?: AbortSignal,
+  action: ActionRequest, source: ActionSource, logAttempt: typeof import('./actionConsent').logAttempt, signal?: AbortSignal, hooks?: ActionHooks,
 ): Promise<string | null> {
   const actionName = typeof action?.name === 'string' ? action.name : ''
   // Capture the same primitive arguments for the prompt and the operation.
   let args = action?.args && typeof action.args === 'object' && !Array.isArray(action.args) ? { ...action.args } : {}
   const remoteCmd = (COMMAND_ACTIONS as readonly string[]).includes(actionName)
-  if (Object.prototype.hasOwnProperty.call(SERVICE_ACTION_PERMISSIONS, actionName) || (
+  // Service-owned requests are authorized by their own service and never
+  // dispatched as actions. The one exception is `type_text`: the macro runner
+  // is such a service, and it dispatches that step under the `macro` source.
+  const serviceOwned = Object.prototype.hasOwnProperty.call(SERVICE_ACTION_PERMISSIONS, actionName)
+  if ((serviceOwned && !(source === 'macro' && actionName === 'type_text')) || (
     source === 'remote' && !remoteCmd && Object.prototype.hasOwnProperty.call(ACTION_PERMISSIONS, actionName)
   )) {
     const text = isEditorAction(actionName)
@@ -230,7 +277,7 @@ async function dispatchAction(
     args = parsed.args
   }
   const summaryTarget = summarizeActionTarget(actionName, args)
-  const privateTarget = actionName === 'look_at_screen' || actionName === 'remember'
+  const privateTarget = actionName === 'look_at_screen' || actionName === 'remember' || actionName === 'type_text'
   if (actionName === 'close_current') return closeForeground(source, logAttempt, signal)
   // The local and model reminder paths both go through the same reminder gate.
   if (actionName === 'set_reminder') return (await scheduleFromModel(args, undefined, source, signal)).text
@@ -289,7 +336,7 @@ async function dispatchAction(
   }
 
   try {
-    return await performAction(actionName, args, source, summaryTarget, logAttempt, signal)
+    return await performAction(actionName, args, source, summaryTarget, logAttempt, signal, hooks)
   } catch {
     const text = "That didn't work just now."
     logAttempt(actionName, privateTarget ? '' : summaryTarget, source, 'failed', text)
@@ -342,7 +389,7 @@ async function closeForeground(source: ActionSource, audit: typeof logAttempt, s
 
 async function performAction(
   actionName: string, args: Record<string, unknown>, source: ActionSource, summaryTarget: string,
-  logAttempt: typeof import('./actionConsent').logAttempt, signal?: AbortSignal,
+  logAttempt: typeof import('./actionConsent').logAttempt, signal?: AbortSignal, hooks?: ActionHooks,
 ): Promise<string | null> {
   const senti = window.senti
   switch (actionName) {
@@ -560,6 +607,40 @@ async function performAction(
       const text = screenshotSavedReply()
       logAttempt(actionName, SCREENSHOTS_FOLDER_LABEL, source, 'executed', text)
       return text
+    }
+
+    case 'type_text': {
+      const text = typeof args.text === 'string' ? args.text.trim() : ''
+      if (!isValidTypeText(text)) {
+        const refused = 'That text is too long or empty, so nothing was typed.'
+        logAttempt(actionName, '', source, 'rejected', refused, 'invalid-args')
+        return refused
+      }
+      if (typeof senti?.typeText !== 'function') {
+        const missing = 'Typing into other windows is not available in this build.'
+        logAttempt(actionName, '', source, 'failed', missing)
+        return missing
+      }
+      const res = await typeTextWithRetry(() => senti.typeText!(text), signal, { onRetry: hooks?.onTypeTextWait })
+      if (res.ok) {
+        // What was typed stays out of the log: it may be a password.
+        const done = `Typed ${text.length} character${text.length === 1 ? '' : 's'}.`
+        logAttempt(actionName, '', source, 'executed', done)
+        return done
+      }
+      if (res.error === 'cancelled' || signal?.aborted) {
+        const stopped = 'Stopped before anything more was typed.'
+        logAttempt(actionName, '', source, 'rejected', stopped, 'user-cancelled')
+        return stopped
+      }
+      const outcome = res.error === 'own-window'
+        ? "Sentinel's own window is in front. Click the window to type into, then run it again."
+        : res.error === 'invalid'
+        ? 'That text could not be typed.'
+        : "I couldn't type just now — the keyboard was busy."
+      const reason = res.error === 'invalid' ? 'invalid-args' : undefined
+      logAttempt(actionName, '', source, reason ? 'rejected' : 'failed', outcome, reason)
+      return outcome
     }
 
     case 'look_at_screen': {

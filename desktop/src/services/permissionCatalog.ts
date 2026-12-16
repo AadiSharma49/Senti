@@ -137,6 +137,13 @@ export const PERMISSION_CATALOG: readonly PermissionInfo[] = [
     why: 'Drive your editor by voice while every write stays inside the one workspace you chose to pair.',
     osPrompt: null,
   },
+  {
+    key: 'typeText',
+    title: 'Type text into other windows',
+    what: 'A macro step can type up to 500 characters into whichever window is in front — exactly as if you typed it, newlines included. Never into Sentinel\'s own window. Off by default.',
+    why: 'Lets a recorded routine fill in a box or a line for you. Leave it off if you record anything private: typed text is kept on this PC only, but it is typed wherever the focus is.',
+    osPrompt: null,
+  },
 ]
 
 /** Look up one catalog entry. Throws for an unknown key — a typo must fail loudly. */

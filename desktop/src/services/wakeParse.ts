@@ -268,9 +268,14 @@ export function parseWake(textRaw: string): WakeMatch {
   }
   const briefingOrder =
     /^(?:(?:give|read|tell|deliver|play) me (?:my |the |a |todays )?(?:(?:daily|morning) )?briefing|(?:read|play|deliver) (?:my |todays )(?:(?:daily|morning) )?briefing|brief me(?: (?:on|for) (?:today|the day(?: ahead)?))?)$/
+  // A stored macro by name is an order too: "run my morning setup", "start the
+  // backup routine". Only the shape is decided here; whether a macro of that
+  // name exists is checked when the turn is answered, and otherwise the
+  // request carries on to the model untouched.
+  const macroOrder = /^(?:(?:run|start|do|execute) my .+|(?:run|start|do|execute) (?:my |the )?.+ (?:routine|macro))$/
   const isOrder = (from: number): boolean => {
     const rest = norm.slice(from).join(' ')
-    return editorOrder.test(rest) || screenshotOrder.test(rest) || briefingOrder.test(rest) || reminderOrder(from)
+    return editorOrder.test(rest) || screenshotOrder.test(rest) || briefingOrder.test(rest) || reminderOrder(from) || macroOrder.test(rest)
   }
   if (COMMAND_VERBS.includes(norm[i]) || COMMAND_VERBS.includes(norm[afterPolite]) || isOrder(i) || isOrder(afterPolite)) {
     return { woke: true, command }

@@ -48,6 +48,7 @@ export const BACKUP_PERMISSION_KEYS = [
   'closeApps',
   'cleanup',
   'codeBridge',
+  'typeText',
 ] as const
 
 export type BackupPermissionKey = (typeof BACKUP_PERMISSION_KEYS)[number]
@@ -68,6 +69,7 @@ export const BACKUP_PERMISSION_LABEL: Record<BackupPermissionKey, string> = {
   closeApps: 'Close running apps',
   cleanup: 'Delete temporary files',
   codeBridge: 'Use the VS Code bridge',
+  typeText: 'Type text into other windows',
 }
 
 export interface BackupSettings {

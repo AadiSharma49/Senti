@@ -124,6 +124,8 @@ export interface SettingsState {
     proactive: boolean
     systemControl: boolean
     alwaysListening: boolean
+    /** Type recorded text into other windows (macro steps). Off by default. */
+    typeText: boolean
   }
 
   showWork: boolean
@@ -248,6 +250,9 @@ export const DEFAULT_PERMISSIONS: SettingsState['permissions'] = {
   proactive: true,
   systemControl: true,
   alwaysListening: true,
+  // Keystrokes typed as you, into whichever window is focused. A macro step
+  // that needs this asks for the switch the first time it runs.
+  typeText: false,
 }
 
 function readLocalPolicy(): ProactivePolicy {

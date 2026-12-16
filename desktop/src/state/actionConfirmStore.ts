@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { ActionSource } from '../services/actionConsent'
 
 /**
  * Interactive confirmation queue for state-changing desktop actions.
@@ -16,7 +17,7 @@ export interface ActionConfirmationRequest {
   label: string
   target: string
   summary: string
-  source: 'voice' | 'remote'
+  source: ActionSource
   permissionKey: string | null
 }
 

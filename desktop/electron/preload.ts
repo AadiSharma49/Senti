@@ -245,6 +245,14 @@ contextBridge.exposeInMainWorld('senti', {
   reminderList: () => ipcRenderer.invoke('senti:reminder-list'),
   reminderAdd: (request: unknown) => ipcRenderer.invoke('senti:reminder-add', request),
   reminderCancel: (id: string) => ipcRenderer.invoke('senti:reminder-cancel', id),
+  // Macros: stored by main, run step by step through the normal action layer.
+  macroList: () => ipcRenderer.invoke('senti:macro-list'),
+  macroSave: (macro: unknown) => ipcRenderer.invoke('senti:macro-save', macro),
+  macroDelete: (id: string) => ipcRenderer.invoke('senti:macro-delete', id),
+  macroApprove: (id: string, stepsHash: string) => ipcRenderer.invoke('senti:macro-approve', id, stepsHash),
+  macroRecordRun: (id: string, run: unknown) => ipcRenderer.invoke('senti:macro-record-run', id, run),
+  /** Type text into the focused window. Refused while Sentinel itself has the focus. */
+  typeText: (text: string) => ipcRenderer.invoke('senti:type-text', text),
   /** Collect the ones that have fired since the last call — each is handed over once. */
   reminderTakeDue: () => ipcRenderer.invoke('senti:reminder-take-due'),
   onRemindersChanged: (cb: (pending: unknown) => void) => {

@@ -8,6 +8,7 @@ import type { FocusState } from '../../shared/focusTypes'
 import type { NetOutcome } from '../../shared/connectivityTypes'
 import type { ConversationTurn } from '../../shared/conversationTypes'
 import type { BackupApplyResult, BackupExportResult, BackupInspectResult, BackupSettings } from '../../shared/backupTypes'
+import type { Macro, MacroInput, MacroRunStatus, MacroSaveError, MacroSaveResult } from '../../shared/macroTypes'
 
 export interface ApiRequest {
   baseUrl?: string
@@ -219,6 +220,15 @@ interface SentinelAPI {
   /** Reminders and timers — stored and timed in the main process, so they outlive the window. */
   reminderList: () => Promise<Reminder[]>
   reminderAdd: (request: ReminderRequest) => Promise<ReminderAddResult>
+  /** Macros kept in a local file by main. `macroSave` validates the whole macro again there. */
+  macroList: () => Promise<Macro[] | { ok: false; error: MacroSaveError }>
+  macroSave: (macro: MacroInput) => Promise<MacroSaveResult>
+  macroDelete: (id: string) => Promise<boolean>
+  /** Bind "approved" to one exact step list; null when the id or hash does not match. */
+  macroApprove: (id: string, stepsHash: string) => Promise<Macro | null>
+  macroRecordRun: (id: string, run: { status: MacroRunStatus; stepIndex: number }) => Promise<Macro | null>
+  /** Type text into the focused window through the existing input injector. */
+  typeText: (text: string) => Promise<{ ok: boolean; error?: 'invalid' | 'own-window' | 'busy' | 'denied' }>
   /** Cancel one before it fires. False when there was no such reminder. */
   reminderCancel: (id: string) => Promise<boolean>
   /** Collect the ones that have fired since the last call; each is handed over once. */

@@ -295,9 +295,9 @@ activity journal (`activity.json` — app, day, rough time-of-day, minutes) lets
 Sentinel reflect every few hours without recording timestamped window titles.
 `services/recentChanges.ts` answers *"what have you learned about me lately"*
 and *"what did we set up this week"* (on the local fast path or through the
-`recent_changes` tool) as a read-only query over `memoryList` and
+`recent_changes` tool) as a read-only query over `memoryList`, `macroList` and
 `reminderList` scoped to `today`, `yesterday`, or a rolling 7-day `week`
-(passing `[]` for `macros`, since Sentinel has no macro store). Empty
+(passing the `macroList` result for `macros`). Empty
 categories are omitted without fabrication, replies stay short unless
 `fullList` is requested, and results are treated as `localOnly` and redacted in
 `useActionLogStore`.
@@ -315,6 +315,49 @@ silently when nothing needs attention and respect proactive consent, quiet
 hours, and Focus Mode; on-demand briefings answer explicitly even while
 proactive assistance is paused or offline, and all briefing replies use
 `localOnly` speech and redacted audit entries.
+
+**Macros.** A macro is an ordered list of desktop steps — `open_app`,
+`type_text`, `run_command` (any action on the shared `COMMAND_ACTIONS`
+allowlist, re-validated with `validateCommand` before dispatch), `wait`,
+`take_screenshot` — kept per Windows user in `userData/macros.json` by
+`electron/macros.ts` (`MacroStore`: whole-macro validation on save, atomic
+temp-file write, `approvedStepsHash`, `runCount`, `lastRun`). The file is
+main-owned like memories and reminders because typed text may be a password;
+it is never uploaded and never included in a backup. `shared/macroTypes.ts`
+holds the shape, bounds (≤ 40 steps, ≤ 500 characters per `type_text`, waits
+100 ms – 60 s) and `macroStepsHash`, a digest of the canonical step list that
+approval is bound to.
+
+Execution is renderer-side in `services/macros.ts` (`createMacroRunner`) and
+mirrored by `state/macroStore.ts`, which owns the single in-flight run. The
+runner has no way to act on the PC of its own: every step except `wait` is
+dispatched through `runAction` under the `macro` action source, so each step
+passes its own permission switch, its own `confirmActions` prompt and writes
+its own action-log entry. `type_text` is a service-owned action
+(`SERVICE_ACTION_PERMISSIONS`, permission `typeText`, off by default) that
+calls `senti:type-text`; main refuses it while Sentinel's own window has the
+focus (the renderer retries for ~5 s while the user clicks the target window),
+while a confirmation holds the input lease, or while the injector is draining,
+and otherwise writes one `'T'` line to the existing PowerShell injector — the
+same path remote control uses. Cancellation is checked before that write, so a
+stopped run never leaves half-typed text; nothing is ever backspaced. What was
+typed never reaches the action log or a prompt (only its length).
+
+The run as a whole is gated by `authorizeAction({ action: 'run_macro',
+requireConfirmation })`: the prompt is required when `approvedStepsHash` does
+not match the current steps (first run, or any later edit/reorder) or when a
+step is in `SENSITIVE_ACTIONS` (`actionPermissions.ts`: closing apps, deleting,
+power, screen sharing, typing — cross-checked in tests against the
+off-by-default permissions). Approval is recorded through `senti:macro-approve`
+immediately, and only for that exact hash. The trigger is the `run_macro`
+local command (`"run my <name>"`, matched only against stored macro names) and
+the **Run** button in `MacrosSection`; `wakeStore.onUtterance`, which otherwise
+drops speech during a turn, transcribes an utterance during a running macro
+only to hear a whole-utterance stop phrase and abort the macro's controller,
+so the turn still ends by saying which step it stopped at. A step that is not
+`executed` ends the run with a line naming the step number and description;
+the result (`completed | cancelled | failed | denied`, step index) is written
+back through `senti:macro-record-run`.
 
 ### Search, conversation history, and the privacy log
 

@@ -11,6 +11,7 @@ import {
 } from './recentChanges'
 import { parseReminderCommand, type ReminderCommand } from './reminderParse'
 import { answerReminderCommand } from './reminders'
+import { findMacroByName, useMacroStore } from '../state/macroStore'
 
 /**
  * localCommands — the fast path that never reaches the model.
@@ -47,6 +48,8 @@ export type LocalCommand =
   | { kind: 'casual'; mood: CasualMood }
   | { kind: 'open_app'; app: string }
   | { kind: 'close_app'; app: string }
+  /** Replay a stored macro by name — only ever one that exists, so "run my tests" stays unmatched. */
+  | { kind: 'run_macro'; name: string }
 
 export type CasualMood = 'thanks' | 'praise' | 'laugh'
 
@@ -108,7 +111,28 @@ const VOLUME_PATTERNS = [
   /^(?:my |the )?volume(?: level)?(?: now| please)?$/,
 ]
 
-const OPEN_RE = /^(?:open|launch|start|pull up|bring up) (?:up )?(?:the |my |a |an )?(.+)$/
+/**
+ * "run my morning setup", "start the backup routine", "do my macro". The name is only a
+ * proposal: it counts when a stored macro has that name, with or without a
+ * trailing "routine" / "macro", and never otherwise — so "run my tests" is still
+ * left to the model unless you happened to record a macro called "tests".
+ */
+const MACRO_TRIGGER_RE = /^(?:run|start|do|play|execute)(?: my| the)? (.+?)(?: routine| macro)?$/
+
+export function matchMacroTrigger(text: string, names: readonly string[]): string | null {
+  const match = MACRO_TRIGGER_RE.exec(text)
+  if (!match) return null
+  const base = match[1].trim()
+  const wanted = names.map(normalizeName)
+  const candidate = [base, `${base} routine`, `${base} macro`].find(name => wanted.includes(normalizeName(name)))
+  return candidate ?? null
+}
+
+function normalizeName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+const OPEN_RE = /^(?:open|launch|start|pull up|bring up) (?:up )?(?:the |my |a |an )?(.+)$/ 
 const CLOSE_RE = /^(?:close|quit|exit|kill) (?:down |out of |the |my |a |an )?(.+)$/
 
 /**
@@ -151,7 +175,7 @@ const CASUAL_LAUGH = /^(?:ha(?:ha)*|he(?:he)*|hee(?:hee)*|lol(?:z)?(?: lol)*|lma
  * Pure and synchronous on purpose: no IPC, no clock, no side effects, so the
  * whole table of accepts and rejects can be tested directly.
  */
-export function matchLocalCommand(raw: string): LocalCommand | null {
+export function matchLocalCommand(raw: string, macroNames: readonly string[] = []): LocalCommand | null {
   // "Well done" is a phrase of its own — not the filler "well" in front of
   // some other word, which the normalizer below would otherwise strip.
   if (/^[\s'"“]*well done[.!,;?]*$/i.test(raw)) return { kind: 'casual', mood: 'praise' }
@@ -175,6 +199,9 @@ export function matchLocalCommand(raw: string): LocalCommand | null {
   if (recent) return { kind: 'recent_changes', window: recent.window, fullList: recent.fullList }
 
   if (isDailyBriefingQuery(raw)) return { kind: 'daily_briefing' }
+
+  const macro = matchMacroTrigger(text, macroNames)
+  if (macro) return { kind: 'run_macro', name: macro }
 
   const casual = matchCasual(text)
   if (casual) return casual
@@ -273,7 +300,7 @@ function followUpRecentChanges(raw: string): LocalCommand | null {
 
 export async function answerLocalCommand(raw: string, signal?: AbortSignal): Promise<Reply | null> {
   if (signal?.aborted) return null
-  const command = matchLocalCommand(raw) ?? followUpRecentChanges(raw)
+  const command = matchLocalCommand(raw, useMacroStore.getState().macros.map((m) => m.name)) ?? followUpRecentChanges(raw)
   if (!command) return null
 
   switch (command.kind) {
@@ -344,5 +371,17 @@ export async function answerLocalCommand(raw: string, signal?: AbortSignal): Pro
     case 'open_app':
     case 'close_app':
       return appReply(command, signal)
+    case 'run_macro': {
+      // The real runner: the first-run / sensitive-step prompt, every step's own
+      // permission and confirmation, and the action log all apply as usual.
+      const macro = findMacroByName(command.name)
+      if (!macro) return null
+      try {
+        const result = await useMacroStore.getState().run(macro, signal)
+        return signal?.aborted ? null : localReply(result.text)
+      } catch {
+        return null
+      }
+    }
   }
 }

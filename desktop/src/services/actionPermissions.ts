@@ -19,6 +19,7 @@ export type PermissionKey =
   | 'screenShare'
   | 'seeScreen'
   | 'systemControl'
+  | 'typeText'
 
 /**
  * Service-owned requests are authorized directly, not callable as model tools.
@@ -34,6 +35,10 @@ export const SERVICE_ACTION_PERMISSIONS = {
   read_editor_context: 'codeBridge',
   remote_file_list: 'remoteFiles',
   remote_file_read: 'remoteFiles',
+  /** Typing into whatever window is focused — only the macro runner asks for this. */
+  type_text: 'typeText',
+  /** Replaying a stored macro. Each step is authorized on its own; this only gates the run as a whole. */
+  run_macro: null,
 } as const
 
 export const ACTION_PERMISSIONS: Record<string, PermissionKey | null> = {
@@ -85,6 +90,7 @@ export const DENIED_PHRASE: Record<string, string> = {
   remote_file_read: 'send your files to another device',
   read_editor_context: 'use the VS Code bridge',
   set_volume: 'change the volume',
+  type_text: 'type text into other windows',
 }
 
 export const ACTION_LABELS: Record<string, string> = {
@@ -119,6 +125,32 @@ export const ACTION_LABELS: Record<string, string> = {
   read_system_context: 'Check PC vitals',
   remote_file_list: 'List files on this PC',
   remote_file_read: 'Download file from this PC',
+  type_text: 'Type text',
+  run_macro: 'Run macro',
+}
+
+/**
+ * Actions a macro must ask about on EVERY run, not only the first one.
+ *
+ * These are the ones the confirmation system already treats as needing a
+ * deliberate opt-in (their permission ships off) or that change the whole
+ * machine in one step: closing what you are working in, deleting, powering
+ * off, showing your screen elsewhere, and typing keystrokes as you. The test
+ * cross-checks the list against the off-by-default permissions so a new
+ * gated action cannot quietly become "run without asking".
+ */
+export const SENSITIVE_ACTIONS: ReadonlySet<string> = new Set([
+  'clean_temp',
+  'empty_recycle_bin',
+  'power',
+  'close_app',
+  'close_current',
+  'screen_share',
+  'type_text',
+])
+
+export function isSensitiveAction(action: string): boolean {
+  return SENSITIVE_ACTIONS.has(action)
 }
 
 /** True when `action` is part of the explicit known-safe desktop action allowlist. */

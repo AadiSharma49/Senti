@@ -56,6 +56,8 @@ import { SCREENSHOTS_FOLDER_NAME } from '../../shared/screenshots'
 import type { ClipboardSnapshot } from '../../shared/clipboardTypes'
 import { ReminderScheduler } from './reminders'
 import { describeMoment, reminderAlert, reminderLabel, type DueReminder, type Reminder } from '../../shared/reminderTypes'
+import { MacroStore } from './macros'
+import { planTypeText, typeTextUnavailable, type TypeTextError } from './textTyping'
 import {
   createInitialUpdateSnapshot,
   DEFAULT_UPDATE_FEED_URL,
@@ -3165,6 +3167,44 @@ ipcMain.handle('senti:reminder-take-due', (): DueReminder[] => {
   let speak = false
   try { speak = proactiveAllowed() } catch { speak = false }
   return dueQueue.splice(0).map((due) => ({ ...due, speak }))
+})
+
+// --- Macros ---------------------------------------------------------------
+//
+// Stored in main like memories and reminders — typed text may be a password,
+// so the file never leaves this PC. Main only ever validates, stores and
+// records results; every step is executed by the renderer through the same
+// action layer a voice request uses, never by this channel.
+const macros = new MacroStore({ file: path.join(app.getPath('userData'), 'macros.json') })
+const macroBridgeRefused = { ok: false, error: 'denied' as const }
+
+ipcMain.handle('senti:macro-list', (e) => (trustedBridgeCaller(e) ? macros.list() : macroBridgeRefused))
+ipcMain.handle('senti:macro-save', (e, macro: unknown) =>
+  trustedBridgeCaller(e) ? macros.save(macro) : macroBridgeRefused)
+ipcMain.handle('senti:macro-delete', (e, id: unknown) => trustedBridgeCaller(e) && macros.delete(id))
+ipcMain.handle('senti:macro-approve', (e, id: unknown, stepsHash: unknown) =>
+  trustedBridgeCaller(e) ? macros.approve(id, stepsHash) : null)
+ipcMain.handle('senti:macro-record-run', (e, id: unknown, run: unknown) =>
+  trustedBridgeCaller(e) ? macros.recordRun(id, run) : null)
+
+/**
+ * Type text into the focused window, through the one existing input injector.
+ * Refused while Sentinel's own window has the focus (the renderer retries
+ * until the user clicks the target window), while a confirmation holds the
+ * input lease, and while the injector is unavailable — never forced.
+ */
+ipcMain.handle('senti:type-text', (e, text: unknown): { ok: boolean; error?: TypeTextError } => {
+  if (!trustedBridgeCaller(e)) return { ok: false, error: 'denied' }
+  const plan = planTypeText(text)
+  if (!plan.ok) return plan
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return { ok: false, error: 'own-window' }
+  if (typeTextUnavailable({
+    quitting, pairing: pairing !== null,
+    confirmationInput: confirmationInputGate.blocked,
+    draining: inputDrain !== null,
+    drainFailed: inputDrainFailed,
+  })) return { ok: false, error: 'busy' }
+  return injectInput([{ t: 'type', text: plan.text }]) ? { ok: true } : { ok: false, error: 'busy' }
 })
 
 // The clock runs from the moment the process starts, not from the first

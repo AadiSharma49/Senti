@@ -3,7 +3,14 @@ import { recordActionAttempt, type ActionAttemptStatus, type ActionRejectionReas
 import { useSettingsStore } from '../state/settingsStore'
 import { ACTION_LABELS, ACTION_PERMISSIONS, DENIED_PHRASE, isActionAllowed, isKnownSafeAction } from './actionPermissions'
 
-export type ActionSource = 'voice' | 'remote'
+/** Who asked: a voice turn, another device, or a macro replaying recorded steps. */
+export type ActionSource = 'voice' | 'remote' | 'macro'
+
+const ENDED_TEXT: Record<ActionSource, string> = {
+  remote: 'Remote access ended before this action could run.',
+  macro: 'The macro was stopped before this step could run.',
+  voice: 'The voice request ended before this action could finish.',
+}
 
 export function actionDisplayLabel(action: string): string {
   if (Object.prototype.hasOwnProperty.call(ACTION_LABELS, action)) return ACTION_LABELS[action]
@@ -39,7 +46,7 @@ export function recheckActionAuthorization({
   action, source, auditTarget = '', audit = logAttempt, signal,
 }: AuthorizationCheck): string | null {
   if (signal?.aborted) {
-    const text = source === 'remote' ? 'Remote access ended before this action could run.' : 'The voice request ended before this action could finish.'
+    const text = ENDED_TEXT[source]
     audit(action, auditTarget, source, 'rejected', text, source === 'remote' ? 'remote-restricted' : 'user-cancelled')
     return text
   }
