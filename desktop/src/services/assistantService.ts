@@ -1,6 +1,7 @@
 import { CODE_BRIDGE_VERSION } from '../../../shared/codeBridgeActions'
 import type { ClipboardContext } from '../../../shared/clipboardTypes'
 import type { EditorContext } from '../../../shared/editorTypes'
+import type { DocumentContext } from '../../../shared/documentTypes'
 import { netOutcomeOf, type ConnectivityCause } from '../../../shared/connectivityTypes'
 import { api } from './api'
 import { connectivityMode, noteBrain, serverReachable, stillOffline, unavailableNotice } from './connectivity'
@@ -135,7 +136,12 @@ export async function askSenti(
    */
   editor?: EditorContext | null,
   /** Cancellation of a direct turn must not turn it into a proactive request. */
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /**
+   * One capped part of a document the user approved for THIS question, read
+   * nowhere else. Capped again on the server.
+   */
+  document?: DocumentContext | null
 ): Promise<Reply> {
   const live = () => !signal?.aborted && (!allowed || allowed())
   // Rank against the newest user turn — that's what the reply must serve.
@@ -172,6 +178,7 @@ export async function askSenti(
       body: {
         messages, language: lang, system: system || undefined, memories, screenContext, clipboard: clipboard || undefined,
         editor: editor || undefined,
+        document: document || undefined,
         codeBridgeVersion,
       },
     }), signal)
@@ -223,7 +230,7 @@ export async function askSenti(
   const generated = typeof data.reply === 'string' ? data.reply.trim() : ''
   if (allowed && !generated) return emptyReply()
   const text = generated || 'Sorry, I did not catch that.'
-  const localOnly = !!(system || screenContext || clipboard)
+  const localOnly = !!(system || screenContext || clipboard || document)
   const audio = !localOnly && typeof data.audio === 'string' && data.audio.startsWith('data:audio') ? data.audio : null
   const action = data.action && typeof data.action.name === 'string' ? data.action : null
   return { text, audio, action, ...(localOnly ? { localOnly: true } : {}) }

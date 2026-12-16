@@ -185,9 +185,10 @@ an ID, timestamp, action, source (`voice`, `remote`, or
 where applicable. It is a recent activity view, not a complete native or
 background event ledger. Clipboard previews share the ID, timestamp, and
 status of the corresponding read audit but hold the request and short preview
-only in memory. They indicate preparation, not delivery. The durable audit
-does not persist clipboard text, reminder text, memory facts, or vision
-payloads. Proactive activity and screen summaries retain their separate
+only in memory. They indicate preparation, not delivery. Editor and document
+previews follow the same rule, linked to their read's audit row. The durable
+audit does not persist clipboard text, file contents, reminder text, memory
+facts, or vision payloads. Proactive activity and screen summaries retain their separate
 purposes and retention rules. The Control Center's **Privacy log** is a merged,
 chronological view of those existing records and keeps nothing of its own;
 there is no macro execution log.
@@ -251,6 +252,44 @@ for nothing else:
   preview appears under **Editor code used for answers** in the Control
   Center and in the **Privacy log**.
 
+**Reading a document to answer a question** (`services/documentContext.ts`,
+`electron/documentReader.ts`, `electron/documentText.ts`). "Summarize
+report.pdf", "what does my lease say", or a file dropped onto / picked in the
+Control Center's **Read a document** panel:
+- **One gate, one read.** Every path — the voice matcher, the `read_document`
+  model tool, the drop zone, the file picker — funnels into
+  `readDocumentForTurn`, which calls the shared consent gate with
+  `requireConfirmation: true`: each file is approved each time, regardless of
+  `confirmActions`. The `readDocuments` permission (on by default) can disable
+  the capability; remote dispatch is refused before any prompt. A refusal is
+  audited once by the gate and the in-memory history entry links to that same
+  log row.
+- **Containment is reused, not reimplemented.** Main resolves the target with
+  the same `resolveRevealTarget` / `verifyRealPathInside` rules as
+  `reveal_in_explorer`, inside the six shared roots. A dropped absolute path is
+  accepted only after proving it sits inside a shared root, then re-entering
+  the relative check. The renderer never sees bytes or full paths.
+- **Parsed on the PC, no new dependencies.** `documentText.ts` extracts PDF
+  text with `node:zlib` (stream dictionaries, FlateDecode, show-text operators;
+  `/Encrypt` → `encrypted`, no text layer → `no-text`, no OCR) and DOCX via a
+  real ZIP central-directory read of WordprocessingML `w:t` runs. Text,
+  Markdown and source files are read as text with a binary sniff.
+- **Capped twice, chunked on lines.** Files over `DOCUMENT_MAX_BYTES` (20 MB)
+  are refused as `too-large`. Extracted text is split by `chunkDocumentText`
+  on line boundaries; one part of at most `DOCUMENT_MAX_CHARS` (8000) travels
+  as a private `document` field on `/api/device/chat`, and `toDocumentContext`
+  re-applies the cap server-side. `documentPromptBlock` states "part N of M"
+  and tells the model never to assume the rest; "keep reading" / "next part"
+  continues the last chunked file, with fresh approval.
+- **Honest failures.** Thirteen stable error codes (`not-found`, `corrupt`,
+  `encrypted`, `no-text`, `too-large`, …) each map to one plain sentence in
+  `DOCUMENT_ERROR_REPLY`; nothing unreadable ever reaches the model.
+- **Same trail as clipboard and editor reads.** The durable action log keeps
+  the file name, counts and outcome — never contents; a capped single-line
+  preview lives in memory under **Documents read for answers**, appears in the
+  **Privacy log**, and answers that can quote the file are `localOnly` (no
+  cloud TTS), on the chat route's `privateContext` path too.
+
 **Knowing you.** Durable facts live in `userData/memories.json`. An aggregated
 activity journal (`activity.json` — app, day, rough time-of-day, minutes) lets
 Sentinel reflect every few hours without recording timestamped window titles.
@@ -292,15 +331,16 @@ ended. It is on by default and holds at most 300 turns. It is a history, not
 context: nothing in it is read back into a conversation, attached to a request,
 or uploaded. Only turns that already qualify as chat context are logged — the
 same `keep && !editorResult && !localOnly` line in `wakeStore.ts` — so
-clipboard answers, screen and reminder replies, editor results, failure
-notices, and anything over 4000 characters are never written. The switch and
+clipboard answers, screen and reminder replies, editor results, document
+answers, failure notices, and anything over 4000 characters are never written. The switch and
 **Clear history** are on the **Conversation history** card; turning it off
 stops new entries and leaves earlier ones until they are cleared.
 
 **Privacy log** (`services/privacyLog.ts`) merges records that already exist —
-the desktop action audit, clipboard reads, editor reads, screen summaries, and
-proactive entries — newest first, each keeping the retention it already had. It
-adds no storage. Entries are removed in the section that owns them.
+the desktop action audit, clipboard reads, editor reads, document reads, screen
+summaries, and proactive entries — newest first, each keeping the retention it
+already had. It adds no storage. Entries are removed in the section that owns
+them.
 
 **Search is local and indexed** (`services/unifiedSearch.ts`). It makes no
 network or bridge call. Each source has a token → documents index that is
@@ -440,26 +480,50 @@ aspirational:
   (`desktop/src/components/common/StatusMessage.tsx`) is that component;
   urgent failures stay on conditionally rendered `role="alert"` nodes
   (`RemindersSection`, `MemorySection`, `AuthCard`, `DevicesManager`,
-  `AccountDangerZone`, `RemoteControlWindow`'s error pane).
-- **Confirmations own focus.** `ActionConfirmationModal` and the Control
-  Center panel trap Tab inside themselves, start on the safe control, close on
-  Escape, and return focus to whatever opened them. The dashboard's
-  `DevicesManager` and `AccountDangerZone` expose `aria-expanded` /
-  `aria-controls`, move focus into the panel on open, and restore it on cancel
-  or Escape (listened for at the window, so it works wherever focus is).
+  `AccountDangerZone`, `RemoteControlWindow`'s error pane). The microphone
+  picker's live test, the update status pill, the screen-capture indicator and
+  the document reader's working/answered states use the same persistent-region
+  pattern. Decorative meters, pulsing dots and the orb's rings are
+  `aria-hidden`.
+- **Confirmations own focus.** `ActionConfirmationModal`, the Control Center
+  panel, the Update-ready prompt, the backup-restore preview, and the
+  per-device remote-command confirmation trap/reach the safe control, close on
+  Escape, and return focus to whatever opened them. `RemoteControlWindow` is a
+  proper `role="dialog" aria-modal="true"` layer with its own Tab trap while it
+  is on top of the Control Center. The dashboard's `DevicesManager` and
+  `AccountDangerZone` expose `aria-expanded` / `aria-controls`, move focus into
+  the panel on open, and restore it on cancel or Escape (listened for at the
+  window, so it works wherever focus is); the delete confirmation is a named
+  `<form>` rather than an invalid `role="group"` on a form element. Editing a
+  memory moves focus into the textarea and returns it to the re-mounted Edit
+  button afterwards.
 - **Landmarks and bypass.** The root layout renders a skip link to
-  `#main-content`; the landing, download, auth, and dashboard shells each
-  provide that `<main>`.
+  `#main-content`; the landing, download, auth (both the fallback card and the
+  Clerk page shell), and dashboard shells each provide that `<main>`. Header
+  and footer navigation carry `aria-label="Primary"` / `"Footer"`, and the
+  Setup Wizard step title is a real heading with `aria-current="step"` on the
+  step list.
 - **Contrast and motion are checked, not claimed.**
   `desktop/tests/designSystemContrast.test.ts` gates every token pair
   (muted text is AA, primary/secondary/accent are AAA) and bans
   low-contrast utilities; `dashboard/app/globals.css` documents the same
   numbers, uses a ≥3:1 scrollbar thumb, and honours
   `prefers-reduced-motion`.
+- **Automated axe-core scans.** `desktop/tests/accessibilityAudit.test.tsx` and
+  `desktop/tests/accessibilityControls.test.tsx` scan the main desktop screens
+  and confirmation dialogs in jsdom; `dashboard/tests/a11y/axeAudit.test.mjs`
+  scans the dashboard components, pages and destructive confirmations in
+  happy-dom. Both disable only `color-contrast` (no layout engine in those DOMs
+  — the token contrast suite above covers it) and `region` for isolated
+  component renders.
 
-Keyboard-only completion of a confirm-and-run action, and the announcement
-behaviour above, are covered by `desktop/tests/accessibility.test.tsx` (jsdom)
-and `dashboard/tests/a11y/accessibility.test.mjs` (`npm run test:a11y`).
+Keyboard-only completion of a confirm-and-run action, the focus/live-region
+behaviour above, and the axe-core audits are covered by
+`desktop/tests/accessibility.test.tsx`,
+`desktop/tests/accessibilityAudit.test.tsx`,
+`desktop/tests/accessibilityControls.test.tsx`, and
+`dashboard/tests/a11y/accessibility.test.mjs` +
+`dashboard/tests/a11y/axeAudit.test.mjs` (`npm run test:a11y`).
 
 ## The dashboard
 

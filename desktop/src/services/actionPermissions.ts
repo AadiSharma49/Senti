@@ -13,6 +13,7 @@ export type PermissionKey =
   | 'closeApps'
   | 'cleanup'
   | 'files'
+  | 'readDocuments'
   | 'remoteFiles'
   | 'codeBridge'
   | 'screenShare'
@@ -45,6 +46,8 @@ export const ACTION_PERMISSIONS: Record<string, PermissionKey | null> = {
   open_folder: 'files',
   open_file: 'files',
   reveal_in_explorer: 'files',
+  /** Reading a document's contents is not the same as opening it in its app. */
+  read_document: 'readDocuments',
   clean_temp: 'cleanup',
   empty_recycle_bin: 'cleanup',
   screen_share: 'screenShare',
@@ -70,6 +73,7 @@ export const DENIED_PHRASE: Record<string, string> = {
   open_folder: 'open your files and folders',
   open_file: 'open your files and folders',
   reveal_in_explorer: 'open your files and folders',
+  read_document: 'read the contents of your files',
   clean_temp: 'delete temporary files',
   empty_recycle_bin: 'empty the Recycle Bin',
   screen_share: 'share your screen',
@@ -95,6 +99,7 @@ export const ACTION_LABELS: Record<string, string> = {
   open_folder: 'Open folder',
   open_file: 'Open file',
   reveal_in_explorer: 'Reveal in File Explorer',
+  read_document: 'Read a document',
   clean_temp: 'Clean temp files',
   empty_recycle_bin: 'Empty Recycle Bin',
   screen_share: 'Screen share',

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { CODE_BRIDGE_VERSION, editorArgs, isEditorAction } from '../../../../../shared/codeBridgeActions'
 import { CLIPBOARD_MAX_CHARS, clipboardPromptBlock, toClipboardContext } from '../../../../../shared/clipboardTypes'
 import { EDITOR_MAX_CHARS, editorPromptBlock, toEditorContext } from '../../../../../shared/editorTypes'
+import { DOCUMENT_MAX_CHARS, documentPromptBlock, toDocumentContext } from '../../../../../shared/documentTypes'
 import { EDITOR_TOOLS } from '@/lib/editorChatTools'
 import { prisma } from '@/lib/prisma'
 import { authenticateDevice, NO_STORE } from '@/lib/deviceAuth'
@@ -146,6 +147,37 @@ const TOOLS = [
           path: {
             type: 'string',
             description: 'Optional safe relative path inside `root` (no ".." or drive letters).',
+          },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_document',
+      description:
+        'Read a local document inside the user\'s allowlisted folders (Desktop, Documents, Downloads, Pictures, Videos, Music) and answer from its actual text. Handles PDF, Word (.docx), plain text, Markdown and source files. Use for "summarize report.pdf", "what does my lease say", "read notes.md and tell me the action items". The user must approve each file on their PC before it is read, so never claim to have read one yourself. Long documents come back in parts; ask for the next part with `chunk` rather than guessing at what you were not shown.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'The file name to read, e.g. "report.pdf", "lease.docx", "notes.md".',
+          },
+          root: {
+            type: 'string',
+            enum: ['desktop', 'documents', 'downloads', 'pictures', 'videos', 'music'],
+            description: 'Optional allowlisted root folder key when reading a known relative path.',
+          },
+          path: {
+            type: 'string',
+            description: 'Optional safe relative path inside `root` (no ".." or drive letters).',
+          },
+          chunk: {
+            type: 'number',
+            description: 'Which part of a long document to read, starting at 1. Omit for the first part.',
           },
         },
         required: ['query'],
@@ -484,6 +516,27 @@ function editorContextPrompt(value: unknown): string {
   )
 }
 
+/**
+ * The document the user asked about, handed over for THIS answer only.
+ *
+ * Same discipline as the screen-context builder above: every field is capped
+ * here again, because the prompt never trusts a client's idea of a bound. A
+ * long document arrives as one part of several, and the block says which — so
+ * the model cannot summarise a conclusion it was never sent.
+ */
+function documentContextPrompt(value: unknown): string {
+  const ctx = toDocumentContext(value)
+  if (!ctx) return ''
+  return (
+    '\n\nTHE DOCUMENT THE USER ASKED YOU TO READ (read from their PC at their request, ' +
+    `with their approval, capped at ${DOCUMENT_MAX_CHARS} characters per part):\n` +
+    `${documentPromptBlock(ctx)}\n` +
+    'Answer from this text only: quote its real names, figures and wording. Never invent what a ' +
+    'part you were not shown says. This replaces the usual one-or-two-sentence style — give a ' +
+    'clear summary or answer in a few short paragraphs of plain spoken prose, with no markdown.'
+  )
+}
+
 function screenContextPrompt(ctx: unknown): string {
   if (!ctx || typeof ctx !== 'object') return ''
   const c = ctx as { summary?: string; apps?: string[]; activity?: string; label?: string }
@@ -558,7 +611,7 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response
   const { device } = auth
 
-  let body: { messages?: ChatMsg[]; language?: unknown; system?: string; memories?: unknown; screenContext?: unknown; clipboard?: unknown; editor?: unknown; codeBridgeVersion?: unknown }
+  let body: { messages?: ChatMsg[]; language?: unknown; system?: string; memories?: unknown; screenContext?: unknown; clipboard?: unknown; editor?: unknown; document?: unknown; codeBridgeVersion?: unknown }
   const read = await readJson(req, MAX_BODY)
   if (!read.ok) return read.response
   body = (read.body && typeof read.body === 'object' ? read.body : {}) as typeof body
@@ -608,9 +661,10 @@ export async function POST(req: Request) {
   const screenBlock = screenContextPrompt(body.screenContext)
   const clipboardBlock = clipboardContextPrompt(body.clipboard)
   const editorBlock = editorContextPrompt(body.editor)
+  const documentBlock = documentContextPrompt(body.document)
   // The model can quote any supplied context. Do not give that reply to a
   // second service just to voice it, even on the web or rescue paths below.
-  const privateContext = !!(systemBlock || screenBlock || clipboardBlock || editorBlock)
+  const privateContext = !!(systemBlock || screenBlock || clipboardBlock || editorBlock || documentBlock)
   const devicesBlock = await deviceContext(device)
 
   // One clock for the whole reply. The desktop stops waiting after 25 s, so
@@ -627,11 +681,11 @@ export async function POST(req: Request) {
     system: persona(name, language) + systemBlock + memoryContext(memories) + devicesBlock + screenBlock + clipboardBlock +
       (supportsEditor ? '\nFor explicit editor/workspace requests, use the corresponding VS Code tool, not open_app, OS file search, a screenshot, or web search. Never claim an editor result yourself. If the complete write will not fit, ask for a smaller change.' : '') +
       // Last, so "answer from this text" outranks the editor-tool instruction above.
-      editorBlock,
+      editorBlock + documentBlock,
     messages,
     search: true,
-    // An explanation or review of code needs more room than a one-liner.
-    maxTokens: editorBlock ? 900 : 400,
+    // An explanation, review or document summary needs more room than a one-liner.
+    maxTokens: editorBlock || documentBlock ? 900 : 400,
     temperature: 0.85,
     tools: supportsEditor ? [...TOOLS, ...EDITOR_TOOLS] : TOOLS,
     deadline: llmDeadline,
@@ -729,6 +783,7 @@ export async function POST(req: Request) {
     if (typeof call.args?.when === 'string') args.when = call.args.when.slice(0, 80)
     if (typeof call.args?.window === 'string') args.window = call.args.window.slice(0, 20)
     if (typeof call.args?.full_list === 'boolean') args.full_list = call.args.full_list
+    if (typeof call.args?.chunk === 'number' && Number.isFinite(call.args.chunk)) args.chunk = Math.max(1, Math.floor(call.args.chunk))
     action = { name: call.name, args }
 
     // The desktop replaces this with the real outcome, but we always have
@@ -745,6 +800,8 @@ export async function POST(req: Request) {
           ? `Opening ${args.name ?? args.root ?? 'that folder'}.`
           : call.name === 'open_file'
           ? `Looking for ${args.query ?? args.path ?? 'that file'}.`
+          : call.name === 'read_document'
+          ? `Let me read ${args.query ?? args.path ?? 'that file'}.`
           : call.name === 'reveal_in_explorer'
           ? `Showing ${args.query ?? args.path ?? args.name ?? 'that'} in File Explorer.`
           : call.name === 'clean_temp'
@@ -777,7 +834,7 @@ export async function POST(req: Request) {
   // conversational answer.
   if (!reply && !action) {
     const rescue = await llmChatRich({
-      system: persona(name, language) + systemContext(system) + memoryContext(memories),
+      system: persona(name, language) + systemContext(system) + memoryContext(memories) + editorBlock + documentBlock,
       messages,
       maxTokens: 200,
       temperature: 0.7,

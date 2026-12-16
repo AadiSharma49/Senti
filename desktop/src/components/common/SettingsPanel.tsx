@@ -26,6 +26,7 @@ import RemoteFiles from '../remote/RemoteFiles'
 import CodeBridgeSettings from './CodeBridgeSettings'
 import ScreenContextHistory from './ScreenContextHistory'
 import ClipboardContextHistory from './ClipboardContextHistory'
+import DocumentReaderPanel from './DocumentReaderPanel'
 import EditorContextHistory from './EditorContextHistory'
 import ScreenshotFolderLink from './ScreenshotFolderLink'
 import DesktopActionLog from './DesktopActionLog'
@@ -55,6 +56,34 @@ export default function SettingsPanel() {
   const settingsEpoch = useUiStore((s) => s.settingsEpoch)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const openerRef = useRef<HTMLElement | null>(null)
+  // Which device we're driving right now (opens the control window).
+  const [controlling, setControlling] = useState<{ id: string; name: string } | null>(null)
+  const controllingRef = useRef(false)
+  controllingRef.current = controlling !== null
+  // Peer-command confirmation, opened from a per-device action button.
+  const [pendingPeerCmd, setPendingPeerCmd] = useState<{
+    deviceId: string
+    label: string
+    action: string
+    args?: Record<string, string | boolean>
+  } | null>(null)
+  const pendingPeerOpenRef = useRef(false)
+  const pendingPeerTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const pendingPeerCancelRef = useRef<HTMLButtonElement | null>(null)
+
+  // Opening a peer-command confirmation lands on the safe choice (Cancel),
+  // matching the other destructive/remote confirmations.
+  useEffect(() => {
+    if (!pendingPeerCmd) return
+    pendingPeerOpenRef.current = true
+    pendingPeerCancelRef.current?.focus()
+  }, [pendingPeerCmd])
+
+  const cancelPeerCmd = () => {
+    pendingPeerOpenRef.current = false
+    setPendingPeerCmd(null)
+    pendingPeerTriggerRef.current?.focus()
+  }
 
   /**
    * The Control Center covers the whole window, so it behaves like a modal:
@@ -71,7 +100,19 @@ export default function SettingsPanel() {
     panelRef.current?.focus()
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // The remote-control window is a separate modal layer on top of the
+      // Control Center; it owns its own focus trap and Escape handling.
+      if (controllingRef.current) return
       if (e.key === 'Escape') {
+        // A pending remote-command confirmation is the innermost surface:
+        // Escape cancels it and returns focus before the panel can close.
+        if (pendingPeerOpenRef.current) {
+          e.preventDefault()
+          pendingPeerOpenRef.current = false
+          setPendingPeerCmd(null)
+          pendingPeerTriggerRef.current?.focus()
+          return
+        }
         // A control that handles Escape itself while in use — the search box
         // clearing its text — keeps the Control Center open.
         if (e.target instanceof HTMLElement && e.target.closest('[data-keep-open-on-escape]')) return
@@ -282,18 +323,9 @@ export default function SettingsPanel() {
     setTimeout(() => setTurnMsg(''), 6000)
   }
 
-  // Which device we're driving right now (opens the control window).
-  const [controlling, setControlling] = useState<{ id: string; name: string } | null>(null)
-
   // My Devices — every machine on this account, controllable from right here.
   const [peers, setPeers] = useState<PeerDevice[]>([])
   const [peerMsg, setPeerMsg] = useState<Record<string, string>>({})
-  const [pendingPeerCmd, setPendingPeerCmd] = useState<{
-    deviceId: string
-    label: string
-    action: string
-    args?: Record<string, string | boolean>
-  } | null>(null)
   const [watchingId, setWatchingId] = useState<string | null>(null)
   const [browsingId, setBrowsingId] = useState<string | null>(null)
   const [watchFrame, setWatchFrame] = useState<{ deviceId: string; frame: string } | null>(null)
@@ -552,6 +584,9 @@ export default function SettingsPanel() {
             updateSnapshot.status === 'ready' ||
             updateSnapshot.status === 'error') && (
             <span
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
               data-testid="settings-header-update-pill"
               className={`ds-badge hidden sm:inline-flex ${
                 stagedUpdateVersion !== null || updateSnapshot.status === 'up-to-date'
@@ -562,6 +597,7 @@ export default function SettingsPanel() {
               }`}
             >
               <span
+                aria-hidden="true"
                 className={`h-1.5 w-1.5 rounded-full ${
                   stagedUpdateVersion !== null || updateSnapshot.status === 'up-to-date'
                     ? 'bg-status-success'
@@ -646,6 +682,9 @@ export default function SettingsPanel() {
                     <div>
                       <span className="text-muted">Status: </span>
                       <span
+                        role="status"
+                        aria-live="polite"
+                        aria-atomic="true"
                         className={
                           wakeStatus === 'Listening.'
                             ? 'font-medium text-status-success-ink'
@@ -702,8 +741,11 @@ export default function SettingsPanel() {
 
                     {/* Talk and watch it move: separates a dead mic from a misheard name. */}
                     <div className="flex items-center gap-2.5">
-                      <span className="w-16 shrink-0 text-muted">Mic</span>
-                      <div className="relative h-2 flex-1 overflow-hidden rounded-full border border-line-subtle bg-bg-inset">
+                      <span className="w-16 shrink-0 text-muted" aria-hidden="true">Mic</span>
+                      <div
+                        aria-hidden="true"
+                        className="relative h-2 flex-1 overflow-hidden rounded-full border border-line-subtle bg-bg-inset"
+                      >
                         <div
                           className={`h-full rounded-full transition-[width] duration-100 ${
                             speaking ? 'bg-status-success' : 'bg-accent'
@@ -771,6 +813,10 @@ export default function SettingsPanel() {
               </>
             )}
           />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <DocumentReaderPanel />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
@@ -893,6 +939,7 @@ export default function SettingsPanel() {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span
+                              aria-hidden="true"
                               className={`h-2 w-2 shrink-0 rounded-full ${
                                 live ? (d.status === 'working' ? 'bg-accent' : 'bg-status-success') : 'bg-line-strong'
                               }`}
@@ -927,27 +974,40 @@ export default function SettingsPanel() {
                                 args: { on: true },
                               },
                             ] as { label: string; action: string; args?: Record<string, string | boolean> }[]).map(
-                              (s) => (
-                                <button
-                                  key={s.label}
-                                  onClick={() =>
-                                    setPendingPeerCmd({
-                                      deviceId: d.id,
-                                      label: s.label,
-                                      action: s.action,
-                                      args: s.args,
-                                    })
-                                  }
-                                  disabled={!live}
-                                  className="ds-btn ds-btn-secondary ds-btn-sm"
-                                >
-                                  {s.label}
-                                </button>
-                              )
+                              (s) => {
+                                const expanded =
+                                  pendingPeerCmd?.deviceId === d.id && pendingPeerCmd.label === s.label
+                                return (
+                                  <button
+                                    key={s.label}
+                                    type="button"
+                                    onClick={(e) => {
+                                      pendingPeerTriggerRef.current = e.currentTarget
+                                      pendingPeerOpenRef.current = true
+                                      setPendingPeerCmd({
+                                        deviceId: d.id,
+                                        label: s.label,
+                                        action: s.action,
+                                        args: s.args,
+                                      })
+                                    }}
+                                    disabled={!live}
+                                    aria-label={`${s.label} on ${d.name}`}
+                                    aria-expanded={expanded}
+                                    aria-controls={`peer-confirm-${d.id}`}
+                                    className="ds-btn ds-btn-secondary ds-btn-sm"
+                                  >
+                                    {s.label}
+                                  </button>
+                                )
+                              }
                             )}
                             <button
+                              type="button"
                               onClick={() => setWatchingId(watchingId === d.id ? null : d.id)}
                               disabled={!live}
+                              aria-label={`${watchingId === d.id ? 'Stop watching' : 'Watch screen'} on ${d.name}`}
+                              aria-pressed={watchingId === d.id}
                               className={`ds-btn ds-btn-sm ${
                                 !live
                                   ? 'ds-btn-secondary'
@@ -959,8 +1019,11 @@ export default function SettingsPanel() {
                               {watchingId === d.id ? 'Stop watching' : 'Watch screen'}
                             </button>
                             <button
+                              type="button"
                               onClick={() => setBrowsingId(browsingId === d.id ? null : d.id)}
                               disabled={!live}
+                              aria-label={`${browsingId === d.id ? 'Hide files on' : 'Browse files on'} ${d.name}`}
+                              aria-expanded={browsingId === d.id}
                               className={`ds-btn ds-btn-sm ${
                                 !live
                                   ? 'ds-btn-secondary'
@@ -972,8 +1035,10 @@ export default function SettingsPanel() {
                               {browsingId === d.id ? 'Hide files' : 'Files'}
                             </button>
                             <button
+                              type="button"
                               onClick={() => setControlling({ id: d.id, name: d.name })}
                               disabled={!live}
+                              aria-label={`Take control of ${d.name}`}
                               className="ds-btn ds-btn-primary ds-btn-sm"
                             >
                               Take control
@@ -981,6 +1046,7 @@ export default function SettingsPanel() {
                           </div>
                           {pendingPeerCmd?.deviceId === d.id && (
                             <div
+                              id={`peer-confirm-${d.id}`}
                               role="group"
                               aria-label={`Confirm ${pendingPeerCmd.label} on ${d.name}`}
                               className="ds-callout-accent mt-3 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
@@ -991,7 +1057,8 @@ export default function SettingsPanel() {
                               <div className="flex items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => setPendingPeerCmd(null)}
+                                  ref={pendingPeerCancelRef}
+                                  onClick={cancelPeerCmd}
                                   className="ds-btn ds-btn-secondary ds-btn-sm"
                                 >
                                   Cancel
@@ -1000,7 +1067,9 @@ export default function SettingsPanel() {
                                   type="button"
                                   onClick={() => {
                                     const cmd = pendingPeerCmd
+                                    pendingPeerOpenRef.current = false
                                     setPendingPeerCmd(null)
+                                    pendingPeerTriggerRef.current?.focus()
                                     void sendToPeer(d, cmd.label, cmd.action, cmd.args)
                                   }}
                                   className="ds-btn ds-btn-primary ds-btn-sm"
@@ -1085,8 +1154,10 @@ export default function SettingsPanel() {
                   {screens.map((s, i) => (
                     <button
                       key={s.id}
+                      type="button"
                       onClick={() => void chooseScreen(s.displayId)}
                       disabled={!s.displayId}
+                      aria-pressed={s.selected}
                       className={`ds-btn ds-btn-sm ${
                         s.selected ? 'ds-btn-primary' : 'ds-btn-secondary'
                       }`}

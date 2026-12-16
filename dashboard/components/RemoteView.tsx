@@ -150,6 +150,7 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
+                    aria-hidden="true"
                     className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot[state] ?? 'bg-line-strong'} ${
                       state === 'working' ? 'animate-pulse' : ''
                     }`}
@@ -186,6 +187,7 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
               <div className="mb-3 flex items-center justify-between">
                 <span className="ds-label">Live screen</span>
                 <button
+                  type="button"
                   onClick={() =>
                     send(
                       d.id,
@@ -195,6 +197,7 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
                     )
                   }
                   disabled={!live}
+                  aria-label={`${screens[d.id]?.sharing ? 'Stop sharing screen on' : 'Share screen on'} ${d.name}`}
                   className={`ds-btn ds-btn-sm ${
                     !live
                       ? 'ds-btn-secondary'
@@ -219,6 +222,7 @@ export default function RemoteView({ initial }: { initial: DeviceLive[] }) {
               )}
               <div
                 role="status"
+                aria-live="polite"
                 className={
                   sent[d.id] ? 'mt-2.5 font-mono text-xs text-accent' : 'sr-only font-mono text-xs'
                 }

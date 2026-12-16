@@ -10,13 +10,13 @@ A voice assistant that lives on your Windows PC and actually operates it. Not a 
 
 **First run, step by step.** The first time Sentinel opens, it walks you through short steps: link this device, the full permission list, optional features (screen awareness, the recent-changes recap, clipboard sync, the daily briefing), the reply language, the microphone, and quiet hours / focus mode. Every step can be skipped, nothing is switched on without you, and closing Sentinel part-way resumes on the same step next time. Nothing touches your PC before you agree to it in the step that explains it: the microphone is only opened after you consent in the microphone step (and stays off if you skip it), the screen is only looked at when you ask — or watched in the background if you switch that on — and the clipboard is never read or uploaded until clipboard sync is on. **Control Center → Redo onboarding** walks through it again later without losing the choices you already made.
 
-**Run your machine.** Sentinel has 16 desktop actions and server-side live web search. Pairing VS Code adds eight editor tools:
+**Run your machine.** Sentinel has 17 desktop actions and server-side live web search. Pairing VS Code adds eight editor tools:
 
 | Category | Actions |
 |---|---|
 | Apps | `open_app` (installed apps, games, websites; focuses if already open), `close_app`, `close_current` (active foreground app) |
 | Desktop & System | `show_desktop`, `set_volume` (up / down / mute), `lock_workstation`, `power` (sleep / restart / shutdown) |
-| Files | `open_folder` (Downloads, Documents, Desktop, etc.), `open_file` (search user folders by name) |
+| Files | `open_folder` (Downloads, Documents, Desktop, etc.), `open_file` (search user folders by name), `read_document` (read a PDF, Word, text, Markdown or source file and answer from it — see below) |
 | Cleanup | `clean_temp` (visibly in Explorer or silently), `empty_recycle_bin` |
 | Screen | `take_screenshot` (asked for in plain words — *"take a screenshot"*, *"grab my screen"* — and saved as `Pictures/Sentinel Screenshots/screenshot-<timestamp>.png`; needs *Look at my screen*, and Settings has an **Open screenshots folder** button), `look_at_screen` (one-shot vision Q&A), `screen_share` (stream to your devices) |
 | Knowledge & Memory | `ask_web` (live web lookup on the server), `remember` (durable facts saved locally), `recent_changes` (read-only plain-language summary of recent memories and reminders for today, yesterday, or this week), `daily_briefing` (on-demand spoken/text daily briefing) |
@@ -44,6 +44,13 @@ Delegated desktop actions use a shared permission and confirmation gate. If a pe
 - **When there is nothing to look at, it says so.** Nothing open in VS Code, an extension that isn't connected or is out of date, an empty file, or code too large to summarise each get their own plain sentence — never a confident generic answer about code Sentinel never saw.
 - **The code stays out of the logs.** **Recent desktop actions** records that the editor was read and how much, never the path or a single line of code, and an answer that can quote your code is spoken by an offline voice only.
 
+**Have a document read for you.** Ask *"summarize report.pdf"*, *"what does my lease say about the deposit"* or *"read notes.md and tell me the action items"* — or drop a file onto **Control Center → Read a document** (or choose one with the file picker) and type your question. PDF, Word (`.docx`), plain text, Markdown and source files are read out of the box, parsed on your PC.
+- **Your approval, every file, every time.** Each read asks first, naming the file — even with **Ask before running desktop actions** off. Declining reads nothing and sends nothing. A separate **Read & summarize my documents when I ask** switch can turn the capability off entirely. Remote commands can never read a file.
+- **Only your folders.** Reads stay inside Desktop, Documents, Downloads, Pictures, Videos and Music — the same folders Sentinel already shares. A path outside them, or one trying to climb out with `..`, is refused.
+- **Capped and chunked.** Files over 20 MB are refused as too big rather than opened. Long documents are split on line boundaries and at most 8000 characters (~2000 tokens) reach one prompt, re-capped on the server. The prompt says which part of how many it is, so the model says what it cannot see instead of inventing it; *"keep reading"* or *"next part"* fetches the next part, with fresh approval.
+- **Honest failures.** A missing file, a folder, an unsupported type, a damaged or password-protected PDF, a scanned PDF with no text layer, an empty file — each gets its own plain sentence, never a crash or a confident summary of text Sentinel never saw. No OCR yet: scanned pages are reported as unreadable, not guessed at.
+- **Same trail as clipboard and editor reads.** **Recent desktop actions** records the file name, counts and outcome — never the contents — and **Control Center → Documents read for answers** keeps a short in-memory preview with a **Forget it** button. Answers that can quote the file are spoken by an offline voice only.
+
 **Reminders and timers.** *"Remind me to take a break in 20 minutes"*, *"set a timer for 10 minutes"*, *"remind me at 3pm to call Xavier"*, *"set an alarm for 7am"*. Timers and reminders with a time on them need no wake word.
 - **When it's due** you get a Windows notification and, if Sentinel is allowed to talk to you first and it isn't quiet hours, one short spoken line. It waits for a gap rather than talking over a conversation. This works with the window closed to the tray or minimized, because the main process keeps the clock.
 - **They survive a restart.** Pending ones are saved to `reminders.json` in the app's data folder the moment they're confirmed. One that came due while Sentinel was closed or the PC was asleep fires as soon as it's back, marked as missed with the time it was for. Sentinel has to be running (the tray icon) to notify you; it does not wake a PC that is off.
@@ -65,7 +72,7 @@ Update the dashboard and **both** desktop apps together. Remote control JPEG fal
 
 **Find it again.** **Control Center → Search this PC** (`Ctrl+K`) searches three things at once and groups the results by type: past **conversations**, what Sentinel **remembers**, and the **privacy log**. Choosing a result takes you straight to it — the memory, the conversation turn, or the log entry is scrolled into view and highlighted. It only searches data already on this device and makes no network call.
 - **Conversation history** keeps what you said to Sentinel and what it answered, on this PC only, so you can search it later. It is a history, not something later conversations read, and it is never uploaded. It is on by default; turn it off or clear it on the **Conversation history** card. Private replies — things you copy, your screen, reminders and editor results — are never kept, and at most the last 300 turns are.
-- **Privacy log** lists, in time order, what Sentinel ran or blocked, when it read the clipboard or the screen, and what it did on its own. It is one view of records that already exist and adds none; each is removed in its own section (**Clipboard used for answers**, **Screen context history**, **Recent desktop actions**, **Recent proactive activity**).
+- **Privacy log** lists, in time order, what Sentinel ran or blocked, when it read the clipboard, a document or the screen, and what it did on its own. It is one view of records that already exist and adds none; each is removed in its own section (**Clipboard used for answers**, **Documents read for answers**, **Screen context history**, **Recent desktop actions**, **Recent proactive activity**).
 - **Fast on a long history.** The search builds an index once per source and then only updates what changed, so typing is a lookup rather than a rescan of everything, and it waits for a pause in typing before searching.
 
 **Back up and restore everything.** **Control Center → Backup & restore** saves what Sentinel keeps on this PC to one JSON file — memories, pending reminders, conversation history, the proactive settings and your preferences — and restores it here or on another PC.
@@ -142,7 +149,7 @@ cd desktop   && npm install && npm run dev   # Electron desktop app
 
 ```bash
 cd desktop && npm test                    # Vitest (permissions, bridge, voice, remote control)
-cd desktop && npm test -- accessibility   # Keyboard-only action flow + live-region announcements (jsdom)
+cd desktop && npm test -- accessibility   # Keyboard-only flows, live regions, axe-core audit (jsdom)
 cd desktop && npm test -- unifiedSearch  # Search across conversations, memories and the privacy log, incl. large-history speed
 cd vscode-extension && npm run test:host  # Installed VS Code, Node 24+, git; run npm ci in desktop and vscode-extension first
 cd desktop && npm run test:loopback       # Headless Edge two-peer WebRTC + input loopback
@@ -150,7 +157,7 @@ cd desktop && npm run build               # Type-check & bundle renderer + Elect
 cd desktop && npm run dist                # Build desktop/release/Sentinel-Setup.exe
 cd dashboard && npm test                  # Unit tests (node:test)
 cd dashboard && npm run test:security     # Route guards, rate limits, destructive confirmations
-cd dashboard && npm run test:a11y         # Announced dynamic content + keyboard confirmations
+cd dashboard && npm run test:a11y         # Announced content, keyboard confirmations, axe-core audit
 cd dashboard && npm run build             # Prisma generate + Next.js production build
 ```
 

@@ -24,7 +24,7 @@ export default function SiteHeader() {
           </span>
         </Link>
 
-        <nav className="hidden items-center gap-7 text-sm font-medium text-secondary md:flex">
+        <nav aria-label="Primary" className="hidden items-center gap-7 text-sm font-medium text-secondary md:flex">
           <a
             href="/#features"
             className="rounded-ds-md px-1.5 py-1 transition hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"

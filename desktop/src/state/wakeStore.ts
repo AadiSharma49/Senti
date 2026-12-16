@@ -13,6 +13,7 @@ import { answerOfflineAction } from '../services/offlineActions'
 import { connectivityMode, fullyOnline, stillOffline, unavailableLine } from '../services/connectivity'
 import { clipboardContext, clipboardForRequest, clipboardReply } from '../services/clipboardContext'
 import { editorContext, editorForRequest, editorReply } from '../services/editorContext'
+import { documentContext, documentForRequest, documentReply, readDocumentForTurn } from '../services/documentContext'
 import { parseWake, parseDismiss } from '../services/wakeParse'
 import { micCaptureAllowed } from '../services/permissionCatalog'
 import { reportActivity } from '../services/statusReporter'
@@ -720,6 +721,17 @@ async function handleTurn(text: string, active: ActiveUtterance): Promise<void> 
     return
   }
 
+  // A document the user named ("summarize report.pdf") is read HERE, once, and
+  // only after they approved that specific file. When it cannot be read, the
+  // reason is said plainly instead of the model guessing at a file it never saw.
+  const document = await documentForRequest(text, signal)
+  if (signal.aborted) return
+  const documentLine = documentReply(document)
+  if (documentLine !== null) {
+    await deliverReply(active, text, documentLine, null, { keep: false })
+    return
+  }
+
   // Everything past this point needs the model. When it can't be reached, two
   // things still hold: an action on the local allowlist that can be recognised
   // from the words alone is carried out, and anything else is answered at once
@@ -772,7 +784,8 @@ async function handleTurn(text: string, active: ActiveUtterance): Promise<void> 
     undefined,
     clipboardContext(clipboard),
     editorContext(editor),
-    signal
+    signal,
+    documentContext(document)
   )
   if (signal.aborted) return
   if (reply.failure) {
@@ -793,12 +806,42 @@ async function handleTurn(text: string, active: ActiveUtterance): Promise<void> 
     actionName === 'set_reminder' ||
     actionName === 'remember' ||
     actionName === 'recent_changes' ||
-    actionName === 'daily_briefing'
+    actionName === 'daily_briefing' ||
+    actionName === 'read_document'
   const editorResult = !!actionName && isEditorAction(actionName)
   const localOnly = editorResult || privateResult || !!(reply.localOnly || reply.private)
   if (reply.action) {
     useWakeStore.setState({ detail: 'Working…' })
     if (signal.aborted) return
+    // A document the model asked for is read here, then answered from — the
+    // file's text is context for a real answer, never something to read aloud
+    // verbatim. Same consent gate as the fast path, because it is the same call.
+    if (reply.action.name === 'read_document') {
+      const args = reply.action.args ?? {}
+      const target = typeof args.path === 'string' && args.path.trim()
+        ? args.path
+        : typeof args.query === 'string' ? args.query : ''
+      const use = await readDocumentForTurn({
+        request: text,
+        via: 'voice',
+        target: typeof args.root === 'string' && args.root.trim() ? { root: args.root, path: target } : target,
+        chunk: typeof args.chunk === 'number' ? args.chunk : 1,
+        signal,
+      })
+      if (signal.aborted) return
+      const line = documentReply(use)
+      if (line !== null) {
+        await deliverReply(active, text, line, null, { keep: false })
+        return
+      }
+      const grounded = await askSenti(
+        [...history, userTurn].slice(-HISTORY_TURNS),
+        lang, diagnostics.system ?? null, ctxForLlm, true, undefined, null, null, signal, documentContext(use)
+      )
+      if (signal.aborted) return
+      await deliverReply(active, text, grounded.text, null, { keep: false, localOnly: true })
+      return
+    }
     const outcome = await runAction(reply.action, 'voice', signal)
     if (outcome !== null) {
       spoken = outcome

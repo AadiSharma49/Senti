@@ -73,7 +73,10 @@ describe('action permissions', () => {
 
   it('covers every action runAction can handle, and vice versa', () => {
     const src = readFileSync(join(__dirname, '..', 'actions.ts'), 'utf8')
-    const handled = ['close_current', 'set_reminder', ...Object.keys(EDITOR_COMMANDS), ...[...src.matchAll(/case '([a-z_]+)':/g)].map((m) => m[1])].sort()
+    // Early returns before the switch: close_current, the reminder gate, and
+    // read_document (which owns its per-file consent and audit, so it must not
+    // also pass through the generic gate).
+    const handled = ['close_current', 'set_reminder', 'read_document', ...Object.keys(EDITOR_COMMANDS), ...[...src.matchAll(/case '([a-z_]+)':/g)].map((m) => m[1])].sort()
     const mapped = Object.keys(ACTION_PERMISSIONS).filter(name => !(name in SERVICE_ACTION_PERMISSIONS)).sort()
     expect(handled).toEqual(mapped)
   })

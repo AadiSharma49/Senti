@@ -15,6 +15,7 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 import { FILE_ROOT_KEYS } from './pathSafety'
 import { listRemoteFolder, readRemoteFile } from './remoteFiles'
+import { readDocument } from './documentReader'
 import { createWindowCloseController } from './windowClose'
 import {
   FOCUS_WINDOW_PS,
@@ -2476,6 +2477,37 @@ ipcMain.handle('senti:serve-read', (_e: unknown, root: unknown, rel: unknown) =>
   JSON.stringify(readRemoteFile(String(root ?? ''), String(rel ?? ''), allowedUserRoots()))
 )
 ipcMain.handle('senti:open-file', (_e: unknown, target: unknown) => openFile(target))
+// Reading ONE document the user asked about. The renderer has already asked
+// them about this specific file; main resolves it inside the shared roots,
+// parses it, and returns a single capped chunk — never the whole file.
+ipcMain.handle('senti:document-read', (e, request: unknown) => {
+  if (!trustedBridgeCaller(e)) return { ok: false, error: 'unreadable' }
+  const asked = request && typeof request === 'object' ? (request as Record<string, unknown>) : {}
+  return readDocument(
+    { target: asked.target, droppedPath: asked.droppedPath, chunk: asked.chunk },
+    allowedUserRoots(),
+  )
+})
+// Choosing a document with the native picker. Main owns the dialog so the
+// renderer never supplies an absolute path of its own accord.
+ipcMain.handle('senti:document-pick', async (e) => {
+  if (!trustedBridgeCaller(e) || !mainWindow) return { ok: false, canceled: true }
+  try {
+    const chosen = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose a document for Sentinel to read',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Documents', extensions: ['pdf', 'docx', 'txt', 'md', 'markdown', 'log', 'csv', 'json', 'yaml', 'yml', 'xml', 'html', 'css'] },
+        { name: 'Source files', extensions: ['ts', 'tsx', 'js', 'jsx', 'py', 'go', 'rs', 'java', 'c', 'cpp', 'cs', 'sh', 'sql'] },
+        { name: 'All files', extensions: ['*'] },
+      ],
+    })
+    const file = chosen.canceled ? null : chosen.filePaths?.[0]
+    return file ? { ok: true, path: file } : { ok: false, canceled: true }
+  } catch {
+    return { ok: false, canceled: true }
+  }
+})
 ipcMain.handle('senti:reveal-in-explorer', (_e: unknown, target: unknown) => revealInExplorer(target))
 ipcMain.handle('senti:lock-workstation', () => lockWorkstation())
 ipcMain.handle('senti:power', (_e: unknown, mode: unknown) => powerAction(mode))

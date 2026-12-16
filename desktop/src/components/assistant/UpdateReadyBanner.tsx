@@ -101,7 +101,7 @@ export default function UpdateReadyBanner() {
       >
         <div className="flex items-center justify-between gap-2">
           <span className="ds-badge ds-badge-success font-mono uppercase tracking-[0.14em]">
-            <span className="h-1.5 w-1.5 rounded-full bg-status-success" />
+            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-status-success" />
             Update ready
           </span>
           <span className="font-mono text-xs text-secondary">

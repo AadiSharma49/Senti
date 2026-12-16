@@ -1,4 +1,5 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { DocumentReadRequest, DocumentReadResult } from '../../shared/documentTypes'
 import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveTypes'
 import type { ConversationTurn } from '../../shared/conversationTypes'
 import type { BackupApplyResult, BackupExportResult, BackupInspectResult, BackupSettings } from '../../shared/backupTypes'
@@ -188,6 +189,22 @@ contextBridge.exposeInMainWorld('senti', {
   serveRead: (root: string, rel: string) => ipcRenderer.invoke('senti:serve-read', root, rel),
   openFile: (target: string | { root?: string; path?: string; query?: string; name?: string }) =>
     ipcRenderer.invoke('senti:open-file', target),
+  /** Read one document the user approved. Main returns a single capped chunk. */
+  documentRead: (request: DocumentReadRequest) =>
+    ipcRenderer.invoke('senti:document-read', request) as Promise<DocumentReadResult>,
+  /** Choose a document with the native picker; main owns the dialog. */
+  documentPick: () => ipcRenderer.invoke('senti:document-pick') as Promise<{ ok: boolean; path?: string; canceled?: boolean }>,
+  /**
+   * The real path of a dropped File. `webUtils` only exists in the preload
+   * world under context isolation, and `File.path` is gone in Electron 32.
+   */
+  documentPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) || ''
+    } catch {
+      return ''
+    }
+  },
   revealInExplorer: (target: string | { root?: string; path?: string; query?: string; name?: string }) =>
     ipcRenderer.invoke('senti:reveal-in-explorer', target),
   lockWorkstation: () => ipcRenderer.invoke('senti:lock-workstation'),

@@ -435,6 +435,22 @@ const STUBS = {
         },
       }
     }
+    export function UserButton() { return null }
+    export function SignIn() { return null }
+    export function SignUp() { return null }
+  `,
+  'stub:next-link': `
+    export default function Link({ href, children, ...rest }) {
+      const React = globalThis.__SENTI_TEST_REACT__
+      return React.createElement('a', { href: typeof href === 'string' ? href : '#', ...rest }, children)
+    }
+  `,
+  'stub:next-navigation': `
+    export function useRouter() {
+      return { push() {}, replace() {}, back() {}, prefetch() {} }
+    }
+    export function usePathname() { return '/dashboard' }
+    export function redirect() {}
   `,
   'stub:auth': `
     export const clerkEnabled = true
@@ -490,6 +506,8 @@ if (!globalThis.__SENTI_SECURITY_HOOKS_INSTALLED__) {
     resolve(specifier, context, nextResolve) {
       if (specifier === '@clerk/nextjs/server') return { url: 'stub:clerk-server', shortCircuit: true }
       if (specifier === '@clerk/nextjs') return { url: 'stub:clerk-client', shortCircuit: true }
+      if (specifier === 'next/link') return { url: 'stub:next-link', shortCircuit: true }
+      if (specifier === 'next/navigation') return { url: 'stub:next-navigation', shortCircuit: true }
       if (specifier === '@/lib/auth') return { url: 'stub:auth', shortCircuit: true }
       if (specifier === '@/lib/prisma') return { url: 'stub:prisma', shortCircuit: true }
       if (specifier === '@/lib/vision') return { url: 'stub:vision', shortCircuit: true }
@@ -616,6 +634,7 @@ export async function createDomHarness(url = 'http://127.0.0.1:3000/dashboard') 
   const React = (await import('react')).default
   const { act } = await import('react')
   const { createRoot } = await import('react-dom/client')
+  globalThis.__SENTI_TEST_REACT__ = React
 
   const container = win.document.createElement('div')
   win.document.body.appendChild(container)

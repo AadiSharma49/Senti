@@ -113,6 +113,7 @@ export interface SettingsState {
     closeApps: boolean
     cleanup: boolean
     files: boolean
+    readDocuments: boolean
     remoteFiles: boolean
     codeBridge: boolean
     seeScreen: boolean
@@ -234,6 +235,9 @@ export const DEFAULT_PERMISSIONS: SettingsState['permissions'] = {
   closeApps: false,
   cleanup: false,
   files: true,
+  // Every read still needs its own per-file approval; this switch only decides
+  // whether the capability exists at all.
+  readDocuments: true,
   remoteFiles: false,
   codeBridge: false,
   seeScreen: true,

@@ -105,6 +105,8 @@ export default function SetupWizard({ initialStep }: { initialStep?: OnboardingS
               </div>
               <div
                 role="status"
+                aria-live="polite"
+                aria-atomic="true"
                 className="ds-badge ds-badge-neutral shrink-0 font-mono uppercase tracking-[0.14em]"
               >
                 Step {index + 1} / {order.length}
@@ -132,8 +134,8 @@ export default function SetupWizard({ initialStep }: { initialStep?: OnboardingS
           </div>
 
           <div className="grid gap-6">
-            <div className="ds-card p-6">
-              <div className="ds-eyebrow mb-3">{current.title}</div>
+            <section aria-labelledby="setup-step-title" className="ds-card p-6">
+              <h2 id="setup-step-title" className="ds-eyebrow mb-3">{current.title}</h2>
               <AnimatePresence mode="wait">
                 {current.key === 'account' && (
                   <motion.div key="account" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -12 }} transition={{ duration: 0.28 }}>
@@ -260,21 +262,23 @@ export default function SetupWizard({ initialStep }: { initialStep?: OnboardingS
                   </motion.div>
                 )}
               </AnimatePresence>
-            </div>
+            </section>
 
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap items-center gap-1.5">
+              <ol aria-label="Setup steps" className="flex flex-wrap items-center gap-1.5">
                 {order.map((s, i) => (
-                  <span
-                    key={s.key}
-                    className={`ds-badge font-mono uppercase tracking-[0.12em] ${
-                      i === index ? 'ds-badge-accent' : 'ds-badge-neutral'
-                    }`}
-                  >
-                    {s.label}
-                  </span>
+                  <li key={s.key}>
+                    <span
+                      aria-current={i === index ? 'step' : undefined}
+                      className={`ds-badge font-mono uppercase tracking-[0.12em] ${
+                        i === index ? 'ds-badge-accent' : 'ds-badge-neutral'
+                      }`}
+                    >
+                      {s.label}
+                    </span>
+                  </li>
                 ))}
-              </div>
+              </ol>
               <div className="flex flex-wrap items-center gap-2.5">
                 {index > 0 && current.key !== 'finish' && (
                   <button onClick={handleBack} className="ds-btn ds-btn-secondary">

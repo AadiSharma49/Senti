@@ -9,7 +9,7 @@ export default function SiteFooter() {
           <span className="font-display font-semibold tracking-[-0.01em]">Sentinel</span>
         </div>
         <div>© {new Date().getFullYear()} Sentinel — the AI that lives on your PC.</div>
-        <div className="flex gap-6 text-secondary">
+        <nav aria-label="Footer" className="flex gap-6 text-secondary">
           <a href="/#features" className="transition hover:text-primary">
             Features
           </a>
@@ -19,7 +19,7 @@ export default function SiteFooter() {
           <a href="/login" className="transition hover:text-primary">
             Sign in
           </a>
-        </div>
+        </nav>
       </div>
     </footer>
   )

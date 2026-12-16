@@ -39,7 +39,10 @@ export default function LoginPage() {
   if (userId) redirect('/dashboard')
 
   return (
-    <div className="bg-ambient flex min-h-screen flex-col items-center justify-center gap-8 px-6 py-16">
+    <main
+      id="main-content"
+      className="bg-ambient flex min-h-screen flex-col items-center justify-center gap-8 px-6 py-16"
+    >
       <Link href="/" className="flex items-center gap-3">
         <SentinelMark size={40} />
         <span className="font-display text-xl font-semibold tracking-[-0.015em] text-primary">
@@ -47,6 +50,6 @@ export default function LoginPage() {
         </span>
       </Link>
       <SignIn signUpUrl="/signup" forceRedirectUrl="/dashboard" appearance={clerkDarkAppearance} />
-    </div>
+    </main>
   )
 }

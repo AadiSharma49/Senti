@@ -119,7 +119,10 @@ describe('keyboard operation of the confirmations', () => {
       assert.equal(openBtn.getAttribute('aria-expanded'), 'true')
       const panel = dom.container.querySelector('#danger-zone-delete-panel')
       assert.ok(panel)
-      assert.equal(panel.getAttribute('role'), 'group')
+      // A named <form> already exposes the role="form" landmark; an explicit
+      // role="group" is not allowed on <form> (axe: aria-allowed-role).
+      assert.equal(panel.tagName, 'FORM')
+      assert.equal(panel.getAttribute('aria-label'), 'Confirm account deletion')
       assert.equal(
         dom.document.activeElement?.textContent?.trim(),
         'Cancel',

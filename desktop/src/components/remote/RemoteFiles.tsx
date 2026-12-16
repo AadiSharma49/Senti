@@ -65,7 +65,12 @@ export default function RemoteFiles({ deviceId, deviceName }: { deviceId: string
           ))}
         </select>
         {rel && (
-          <button onClick={up} className="ds-btn ds-btn-secondary ds-btn-sm">
+          <button
+            type="button"
+            onClick={up}
+            aria-label={rel.includes('/') ? 'Back to parent folder' : `Back to ${root} root`}
+            className="ds-btn ds-btn-secondary ds-btn-sm"
+          >
             ← Back
           </button>
         )}
@@ -74,6 +79,7 @@ export default function RemoteFiles({ deviceId, deviceName }: { deviceId: string
 
       <div
         role="status"
+        aria-live="polite"
         className={msg ? 'mb-2 font-mono text-xs text-accent' : 'sr-only font-mono text-xs'}
       >
         {msg}
@@ -90,21 +96,28 @@ export default function RemoteFiles({ deviceId, deviceName }: { deviceId: string
               key={it.name}
               className="flex items-center justify-between gap-3 border-b border-line-subtle py-2 last:border-0"
             >
-              <button
-                onClick={() => it.dir && enter(it.name)}
-                disabled={!it.dir}
-                className={`min-w-0 flex-1 truncate text-left text-sm ${
-                  it.dir ? 'font-medium text-accent hover:underline' : 'cursor-default text-primary'
-                }`}
-              >
-                <span aria-hidden="true">{it.dir ? '📁 ' : ''}</span>
-                {it.name}
-              </button>
+              {it.dir ? (
+                <button
+                  type="button"
+                  onClick={() => enter(it.name)}
+                  aria-label={`Open folder ${it.name}`}
+                  className="min-w-0 flex-1 truncate text-left text-sm font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <span aria-hidden="true">📁 </span>
+                  {it.name}
+                </button>
+              ) : (
+                <span className="min-w-0 flex-1 truncate text-left text-sm text-primary">
+                  {it.name}
+                </span>
+              )}
               {!it.dir && (
                 <>
                   <span className="shrink-0 font-mono text-xs text-muted">{size(it.size)}</span>
                   <button
+                    type="button"
                     onClick={() => void get(it.name)}
+                    aria-label={`Download ${it.name} from ${deviceName}`}
                     className="ds-btn ds-btn-accent ds-btn-sm shrink-0"
                   >
                     Get

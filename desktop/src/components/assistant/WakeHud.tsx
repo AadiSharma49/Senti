@@ -89,6 +89,8 @@ export default function WakeHud() {
             width="112"
             height="112"
             viewBox="0 0 112 112"
+            aria-hidden="true"
+            focusable="false"
             className={`relative ${listening ? 'drop-shadow-[0_0_16px_rgba(240,164,41,0.28)]' : ''}`}
           >
             <motion.circle
@@ -114,6 +116,7 @@ export default function WakeHud() {
               less is spelled out underneath. */}
           <div
             role="status"
+            aria-live="polite"
             aria-label={`Sentinel is ${link.label.toLowerCase()}`}
             data-testid="hud-connectivity"
             data-connectivity={connectivity}
@@ -155,6 +158,8 @@ export default function WakeHud() {
               width="300"
               height="300"
               viewBox="0 0 300 300"
+              aria-hidden="true"
+              focusable="false"
               className="relative text-accent drop-shadow-[0_0_28px_rgba(240,164,41,0.3)]"
             >
               {/* Outer ring, turning slowly */}
@@ -228,6 +233,8 @@ export default function WakeHud() {
             <div className="flex items-center gap-1.5">
               <div
                 role="status"
+                aria-live="polite"
+                aria-atomic="true"
                 className="rounded-full border border-line-accent bg-bg-panel px-3 py-0.5 font-mono text-[0.65rem] font-semibold uppercase tracking-[0.28em] text-accent backdrop-blur-md"
               >
                 {STATUS[state] ?? 'Sentinel'}
@@ -237,6 +244,9 @@ export default function WakeHud() {
             {detail && (
               <motion.div
                 key={detail}
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
                 initial={{ opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0 }}
                 className="line-clamp-2 text-sm font-medium text-primary drop-shadow-[0_2px_12px_rgba(0,0,0,0.92)]"
@@ -246,13 +256,21 @@ export default function WakeHud() {
             )}
             {recentActions.length > 0 && (
               <div
+                role="list"
                 aria-label="Recent desktop actions"
                 data-testid="hud-recent-actions"
                 className="mt-1.5 flex w-full max-w-[320px] flex-col gap-1.5 rounded-ds-lg border border-line-strong bg-bg-panel px-3.5 py-2.5 text-left shadow-ds-elevated backdrop-blur-md"
               >
                 {recentActions.map((entry) => (
-                  <div key={entry.id} className="flex items-center gap-2 text-xs text-secondary">
-                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ACTION_DOT[entry.status]}`} />
+                  <div
+                    key={entry.id}
+                    role="listitem"
+                    className="flex items-center gap-2 text-xs text-secondary"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${ACTION_DOT[entry.status]}`}
+                    />
                     <span className="truncate font-medium text-primary">{entry.label}</span>
                     {entry.target && (
                       <span className="truncate font-mono text-accent">· {entry.target}</span>

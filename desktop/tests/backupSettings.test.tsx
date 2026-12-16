@@ -73,7 +73,7 @@ describe('collecting and applying preferences', () => {
   it('collects what this window holds, and nothing main owns', () => {
     expect(collectSettings()).toEqual(
       backupSettings({
-        permissions: on('openApps', 'files', 'seeScreen', 'screenShare', 'systemControl', 'alwaysListening'),
+        permissions: on('openApps', 'files', 'seeScreen', 'screenShare', 'systemControl', 'alwaysListening', 'readDocuments'),
         language: 'en-GB',
       }),
     )

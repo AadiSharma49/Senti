@@ -214,8 +214,8 @@ export default function AccountDangerZone({ clerkEnabled }: { clerkEnabled: bool
       {mode === 'confirm-delete' && (
         <form
           id="danger-zone-delete-panel"
-          role="group"
           aria-label="Confirm account deletion"
+          aria-busy={busy}
           onSubmit={(e) => void handleDeleteAccount(e)}
           className="ds-callout-danger mt-4 p-4"
         >

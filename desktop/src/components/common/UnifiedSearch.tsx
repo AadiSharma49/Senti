@@ -3,6 +3,7 @@ import type { SentinelMemory } from '../../vite-env'
 import { useActionLogStore } from '../../state/actionLogStore'
 import { useClipboardContextStore } from '../../state/clipboardContextStore'
 import { useEditorContextStore } from '../../state/editorContextStore'
+import { useDocumentContextStore } from '../../state/documentContextStore'
 import { useConversationLogStore } from '../../state/conversationLogStore'
 import { useProactiveLogStore } from '../../state/proactiveLogStore'
 import { useScreenContextStore } from '../../state/screenContextStore'
@@ -43,6 +44,7 @@ function UnifiedSearch({ memories }: { memories: SentinelMemory[] }) {
   const actions = useActionLogStore((state) => state.entries)
   const clipboard = useClipboardContextStore((state) => state.history)
   const editor = useEditorContextStore((state) => state.history)
+  const documents = useDocumentContextStore((state) => state.history)
   const screen = useScreenContextStore((state) => state.history)
   const proactive = useProactiveLogStore((state) => state.entries)
 
@@ -56,8 +58,8 @@ function UnifiedSearch({ memories }: { memories: SentinelMemory[] }) {
   const resultsRef = useRef<HTMLDivElement | null>(null)
 
   const privacyEntries = useMemo(
-    () => privacyLogEntries({ actions, clipboard, editor, screen, proactive }),
-    [actions, clipboard, editor, screen, proactive]
+    () => privacyLogEntries({ actions, clipboard, editor, documents, screen, proactive }),
+    [actions, clipboard, editor, documents, screen, proactive]
   )
 
   // One index for the life of this box. Each `set` is a no-op unless that

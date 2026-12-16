@@ -53,7 +53,27 @@ export default function RemoteControlWindow({
   const imgRef = useRef<HTMLImageElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
   const lastMove = useRef(0)
+
+  // This window covers the whole app: move focus in on open, and hand it back
+  // to the "Take control" button if this unmounts while that trigger still exists.
+  useEffect(() => {
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    rootRef.current?.focus()
+    return () => {
+      const opener = openerRef.current
+      if (opener?.isConnected) opener.focus()
+    }
+  }, [])
+
+  // If the session fails after the PIN pane is gone, keep focus on the Close
+  // button instead of letting it fall back to <body>.
+  useEffect(() => {
+    if (phase === 'error') closeButtonRef.current?.focus()
+  }, [phase])
 
   // Open the session as soon as the window appears.
   useEffect(() => {
@@ -160,13 +180,42 @@ export default function RemoteControlWindow({
   // Escape is handled by viewerKeyboard, which releases pointer lock first.)
   useEffect(() => {
     if (phase === 'live') return
-    const onEscape = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        closeRef.current()
+        return
+      }
+      if (e.key !== 'Tab') return
+      const root = rootRef.current
+      if (!root) return
+      const focusable = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => {
+        if (el.hasAttribute('hidden')) return false
+        if (el.getAttribute('aria-hidden') === 'true') return false
+        if (el.getClientRects().length > 0) return true
+        const style = window.getComputedStyle(el)
+        return style.display !== 'none' && style.visibility !== 'hidden'
+      })
+      if (focusable.length === 0) {
+        e.preventDefault()
+        root.focus()
+        return
+      }
+      const active = document.activeElement as HTMLElement | null
+      const index = active ? focusable.indexOf(active) : -1
+      let next: number
+      if (index === -1) next = e.shiftKey ? focusable.length - 1 : 0
+      else if (e.shiftKey) next = index === 0 ? focusable.length - 1 : index - 1
+      else next = index === focusable.length - 1 ? 0 : index + 1
       e.preventDefault()
-      closeRef.current()
+      focusable[next].focus()
     }
-    window.addEventListener('keydown', onEscape, true)
-    return () => window.removeEventListener('keydown', onEscape, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [phase])
   useEffect(() => {
     if (phase !== 'live') return
@@ -295,10 +344,18 @@ export default function RemoteControlWindow({
   }
 
   return (
-    <div className="fixed inset-0 z-[70] flex flex-col bg-bg-inset text-primary">
+    <div
+      ref={rootRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Remote control — ${deviceName}`}
+      tabIndex={-1}
+      className="fixed inset-0 z-[70] flex flex-col bg-bg-inset text-primary outline-none"
+    >
       <div className="flex items-center justify-between border-b border-line-subtle bg-bg-soft px-4 py-2.5">
         <div className="flex items-center gap-2.5 text-sm">
           <span
+            aria-hidden="true"
             className={`h-2 w-2 rounded-full ${
               phase === 'live' ? 'bg-status-success' : 'bg-status-warning'
             }`}
@@ -329,7 +386,9 @@ export default function RemoteControlWindow({
           )}
           {phase === 'live' && (
             <button
+              type="button"
               onClick={toggleLock}
+              aria-pressed={locked}
               title="Capture the mouse and send movement instead of position — needed for games"
               className={`ds-btn ds-btn-sm ${
                 locked ? 'ds-btn-primary' : 'ds-btn-secondary'
@@ -339,6 +398,7 @@ export default function RemoteControlWindow({
             </button>
           )}
           <button
+            type="button"
             onClick={onClose}
             className="ds-btn ds-btn-secondary ds-btn-sm"
           >
@@ -414,6 +474,7 @@ export default function RemoteControlWindow({
                   placeholder={viaEmail ? '000000' : '••••'}
                 />
                 <button
+                  type="button"
                   onClick={() => void submitPin()}
                   className="ds-btn ds-btn-primary ds-btn-lg mt-3.5 w-full"
                 >
@@ -431,6 +492,8 @@ export default function RemoteControlWindow({
                 </div>
                 <p role="alert" className="text-sm leading-relaxed text-secondary">{message}</p>
                 <button
+                  ref={closeButtonRef}
+                  type="button"
                   onClick={onClose}
                   className="ds-btn ds-btn-secondary mt-5"
                 >

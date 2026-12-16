@@ -167,7 +167,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
   return (
     <div className="grid gap-3">
       {missingSaved && (
-        <div role="status" className="ds-callout-warning p-3 text-xs text-status-warning-ink">
+        <div role="status" aria-live="polite" className="ds-callout-warning p-3 text-xs text-status-warning-ink">
           You picked &ldquo;{missingSaved}&rdquo;, but it isn&apos;t connected right now.
         </div>
       )}
@@ -182,6 +182,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
           return (
             <button
               key={m.id || 'windows-default'}
+              type="button"
               ref={(el) => {
                 radioRefs.current[i] = el
               }}
@@ -203,6 +204,9 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
                 else if (e.key === 'End') next = count - 1
                 if (next === null) return
                 e.preventDefault()
+                // A radio-group arrow both moves focus and selects, so the
+                // live test follows the keyboard without a separate Space.
+                setSelected(options[next].id)
                 radioRefs.current[next]?.focus()
               }}
               onClick={() => setSelected(m.id)}
@@ -232,7 +236,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
 
       {/* The proof: talk, and watch it move. */}
       <div className="ds-well p-3.5 text-xs">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5" aria-hidden="true">
           <span className="ds-label">Test</span>
           <div className="relative h-2 flex-1 overflow-hidden rounded-full border border-line-subtle bg-bg-panel">
             <div
@@ -243,7 +247,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
             />
           </div>
         </div>
-        <div className="mt-2.5" aria-live="polite">
+        <div className="mt-2.5" role="status" aria-live="polite" aria-atomic="true">
           {testError ? (
             <span className="text-status-danger-ink">{testError}</span>
           ) : heard ? (
@@ -261,6 +265,7 @@ export default function MicPicker({ onChosen, confirmLabel = 'Use this microphon
       </div>
 
       <button
+        type="button"
         onClick={confirm}
         disabled={!!testError}
         className="ds-btn ds-btn-primary ds-btn-lg justify-self-start"

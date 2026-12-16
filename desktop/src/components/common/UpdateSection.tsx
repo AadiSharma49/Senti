@@ -119,10 +119,13 @@ function UpdateSection() {
             </h4>
             <span
               role="status"
+              aria-live="polite"
+              aria-atomic="true"
               data-testid="update-status-indicator"
               className={`ds-badge ${display.badgeClass}`}
             >
               <span
+                aria-hidden="true"
                 className={`h-1.5 w-1.5 rounded-full ${display.dotClass} ${
                   display.pulse ? 'animate-pulse' : ''
                 }`}

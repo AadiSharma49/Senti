@@ -3,6 +3,7 @@ import type { UpdateApplyResult, UpdateSnapshot } from '../../shared/updateTypes
 import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveTypes'
 import type { DueReminder, Reminder, ReminderAddResult, ReminderRequest } from '../../shared/reminderTypes'
 import type { ClipboardSnapshot } from '../../shared/clipboardTypes'
+import type { DocumentReadRequest, DocumentReadResult } from '../../shared/documentTypes'
 import type { FocusState } from '../../shared/focusTypes'
 import type { NetOutcome } from '../../shared/connectivityTypes'
 import type { ConversationTurn } from '../../shared/conversationTypes'
@@ -129,6 +130,11 @@ interface SentinelAPI {
   openFile: (
     target: string | { root?: string; path?: string; query?: string; name?: string }
   ) => Promise<{ ok: boolean; label?: string; count?: number; error?: string }>
+  /** Read one document the user approved; the reply is a single capped chunk. */
+  documentRead: (request: DocumentReadRequest) => Promise<DocumentReadResult>
+  documentPick: () => Promise<{ ok: boolean; path?: string; canceled?: boolean }>
+  /** The real path of a dropped File, or '' when it has none. */
+  documentPathForFile: (file: File) => string
   revealInExplorer: (
     target: string | { root?: string; path?: string; query?: string; name?: string }
   ) => Promise<{ ok: boolean; label?: string; error?: string }>

@@ -53,6 +53,13 @@ export const PERMISSION_CATALOG: readonly PermissionInfo[] = [
     osPrompt: null,
   },
   {
+    key: 'readDocuments',
+    title: 'Read & summarize my documents when I ask',
+    what: '“Summarize report.pdf”, “what does my lease say”, or drop a file onto the Control Center. Reads PDF, Word (.docx), text, Markdown and source files from your Desktop, Documents, Downloads, Pictures, Videos and Music folders. Every file asks for your approval first, and only a bounded part of it is sent.',
+    why: 'Ask about a document instead of reading it yourself. Long files are split into parts, so you are told which part was read. Turn this off and no file contents are ever read or sent.',
+    osPrompt: null,
+  },
+  {
     key: 'remoteFiles',
     title: 'Let my other devices browse and download files',
     what: 'Your other devices can list files and download copies from this PC’s supported user folders. File names and contents are sent through the Sentinel server. Off by default.',

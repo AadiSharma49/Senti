@@ -10,6 +10,7 @@ import { collectDailyBriefing } from './dailyBriefing'
 import { collectRecentChangesSummary, hasRecentChangesBridge, normalizeRecentWindow } from './recentChanges'
 import { SCREENSHOTS_FOLDER_LABEL, screenshotSavedReply } from './screenshots'
 import { lookAtScreen } from './vision'
+import { documentReply, readDocumentForTurn } from './documentContext'
 
 function authorize(name: string, source: ActionSource, target: string, privateTarget = false, audit?: typeof logAttempt, signal?: AbortSignal) {
   return authorizeAction({
@@ -233,6 +234,23 @@ async function dispatchAction(
   if (actionName === 'close_current') return closeForeground(source, logAttempt, signal)
   // The local and model reminder paths both go through the same reminder gate.
   if (actionName === 'set_reminder') return (await scheduleFromModel(args, undefined, source, signal)).text
+  // A document read owns its own per-file consent and audit entry, so it must
+  // not also pass through the generic gate below and ask twice. The voice turn
+  // normally intercepts this to answer FROM the file; this is the fallback.
+  if (actionName === 'read_document') {
+    const target = typeof args.path === 'string' && args.path.trim()
+      ? args.path
+      : typeof args.query === 'string' ? args.query : ''
+    const use = await readDocumentForTurn({
+      request: target ? `Read ${target}` : 'Read the document',
+      via: 'voice',
+      target: typeof args.root === 'string' && args.root.trim() ? { root: args.root, path: target } : target,
+      chunk: typeof args.chunk === 'number' ? args.chunk : 1,
+      signal,
+      source,
+    })
+    return documentReply(use) ?? `I've read ${use.kind === 'prepared' ? use.context.name : 'the file'} — ask me about it.`
+  }
 
   const validatedArgs = isEditorAction(actionName) ? editorArgs(actionName, action?.args) : null
   if (isEditorAction(actionName) && !validatedArgs) {

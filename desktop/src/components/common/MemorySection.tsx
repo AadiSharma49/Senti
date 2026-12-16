@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useState } from 'react'
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { SentinelMemory } from '../../vite-env'
 import { useSearchNavStore } from '../../state/searchNavStore'
 import { searchHighlightClass, useSearchJump } from './useSearchJump'
@@ -70,6 +70,12 @@ function MemorySection({
   )
   const [saving, setSaving] = useState(false)
   const [editError, setEditError] = useState('')
+  const editInputRef = useRef<HTMLTextAreaElement | null>(null)
+  // The Edit button is unmounted while editing and remounted on close, so
+  // remember the row and re-find the live button rather than holding a stale node.
+  const editButtonsRef = useRef(new Map<string, HTMLButtonElement>())
+  const lastEditIdRef = useRef<string | null>(null)
+  const restoreEditFocus = useRef(false)
 
   const filtered = useMemo(() => filterMemories(memories, query), [memories, query])
   const searching = query.trim().length > 0
@@ -79,11 +85,29 @@ function MemorySection({
     setDraft(memory.text)
     setEditError('')
   }
-  const cancelEdit = () => {
+  const closeEdit = (restoreFocus: boolean) => {
+    restoreEditFocus.current = restoreFocus
     setEditingId(null)
     setDraft('')
     setEditError('')
   }
+  const cancelEdit = () => closeEdit(false)
+  const cancelEditWithFocus = () => closeEdit(true)
+
+  // Opening the editor puts the cursor in it; closing it (Cancel, Escape, or
+  // a successful save) hands focus back to the Edit button that opened it —
+  // otherwise focus drops to <body> when the textarea is unmounted.
+  useEffect(() => {
+    if (editingId) {
+      editInputRef.current?.focus()
+      return
+    }
+    if (restoreEditFocus.current) {
+      restoreEditFocus.current = false
+      const id = lastEditIdRef.current
+      if (id) editButtonsRef.current.get(id)?.focus()
+    }
+  }, [editingId])
 
   // A unified-search jump lands on one fact: drop this section's own filter
   // if it is hiding that fact, then scroll to it and highlight it.
@@ -106,6 +130,7 @@ function MemorySection({
     }
     setSaving(false)
     if (ok) {
+      restoreEditFocus.current = true
       setEditingId(null)
       setDraft('')
     } else {
@@ -233,12 +258,13 @@ function MemorySection({
                     {editingId === memory.id ? (
                       <div className="space-y-2.5">
                         <textarea
+                          ref={editInputRef}
                           value={draft}
                           onChange={(e) => setDraft(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === 'Escape') {
                               e.preventDefault()
-                              cancelEdit()
+                              cancelEditWithFocus()
                             }
                           }}
                           rows={2}
@@ -250,7 +276,7 @@ function MemorySection({
                         <div className="flex items-center justify-end gap-2">
                           <button
                             type="button"
-                            onClick={cancelEdit}
+                            onClick={cancelEditWithFocus}
                             data-testid="memory-edit-cancel"
                             className="ds-btn ds-btn-secondary ds-btn-sm"
                           >
@@ -285,7 +311,14 @@ function MemorySection({
                           <div className="flex shrink-0 gap-3 text-xs font-medium">
                             <button
                               type="button"
-                              onClick={() => startEdit(memory)}
+                              ref={(el) => {
+                                if (el) editButtonsRef.current.set(memory.id, el)
+                                else editButtonsRef.current.delete(memory.id)
+                              }}
+                              onClick={() => {
+                                lastEditIdRef.current = memory.id
+                                startEdit(memory)
+                              }}
                               data-testid="memory-edit"
                               aria-label={`Edit memory: ${memory.text}`}
                               className="text-secondary transition hover:text-accent"

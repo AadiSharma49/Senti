@@ -2,6 +2,7 @@ import { memo, useMemo } from 'react'
 import { useActionLogStore } from '../../state/actionLogStore'
 import { useClipboardContextStore } from '../../state/clipboardContextStore'
 import { useEditorContextStore } from '../../state/editorContextStore'
+import { useDocumentContextStore } from '../../state/documentContextStore'
 import { useProactiveLogStore } from '../../state/proactiveLogStore'
 import { useScreenContextStore } from '../../state/screenContextStore'
 import {
@@ -32,17 +33,18 @@ function PrivacyLog() {
   const actions = useActionLogStore((state) => state.entries)
   const clipboard = useClipboardContextStore((state) => state.history)
   const editor = useEditorContextStore((state) => state.history)
+  const documents = useDocumentContextStore((state) => state.history)
   const screen = useScreenContextStore((state) => state.history)
   const proactive = useProactiveLogStore((state) => state.entries)
   const { activeId, containerRef } = useSearchJump('privacy')
 
   const entries = useMemo(
-    () => privacyLogEntries({ actions, clipboard, editor, screen, proactive }),
-    [actions, clipboard, editor, screen, proactive]
+    () => privacyLogEntries({ actions, clipboard, editor, documents, screen, proactive }),
+    [actions, clipboard, editor, documents, screen, proactive]
   )
 
   const counts = useMemo(() => {
-    const tally: Record<PrivacyLogEntry['kind'], number> = { action: 0, clipboard: 0, editor: 0, screen: 0, proactive: 0 }
+    const tally: Record<PrivacyLogEntry['kind'], number> = { action: 0, clipboard: 0, editor: 0, document: 0, screen: 0, proactive: 0 }
     for (const entry of entries) tally[entry.kind]++
     return tally
   }, [entries])

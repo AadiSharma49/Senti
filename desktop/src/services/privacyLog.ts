@@ -1,6 +1,7 @@
 import type { DesktopActionLogEntry } from '../state/actionLogStore'
 import type { ClipboardUseEntry } from '../state/clipboardContextStore'
 import type { EditorUseEntry } from '../state/editorContextStore'
+import type { DocumentUseEntry } from '../state/documentContextStore'
 import type { ScreenContext } from '../state/screenContextStore'
 import { EDITOR_MAX_CHARS } from '../../../shared/editorTypes'
 import type { ProactiveLogEntry } from '../../../shared/proactiveTypes'
@@ -15,6 +16,7 @@ import type { ProactiveLogEntry } from '../../../shared/proactiveTypes'
  *   desktop actions  — the durable audit (25 entries, on disk)
  *   clipboard reads  — request, outcome and a short preview (10, memory only)
  *   editor reads     — the code behind "explain/review this" (10, memory only)
+ *   document reads   — files read to answer a question (10, memory only)
  *   screen summaries — what the background watcher saw (40, memory only)
  *   proactive        — automatic suggestions and learned facts (25, on disk)
  *
@@ -22,7 +24,7 @@ import type { ProactiveLogEntry } from '../../../shared/proactiveTypes'
  * detailed sections below keep their own controls.
  */
 
-export type PrivacyLogKind = 'action' | 'clipboard' | 'editor' | 'screen' | 'proactive'
+export type PrivacyLogKind = 'action' | 'clipboard' | 'editor' | 'document' | 'screen' | 'proactive'
 
 export type PrivacyLogTone = 'ok' | 'read' | 'blocked' | 'failed' | 'automatic'
 
@@ -43,6 +45,8 @@ export interface PrivacyLogSources {
   clipboard: ClipboardUseEntry[]
   /** Omitted by callers that have no editor history to show. */
   editor?: EditorUseEntry[]
+  /** Omitted by callers that have no document history to show. */
+  documents?: DocumentUseEntry[]
   screen: ScreenContext[]
   proactive: ProactiveLogEntry[]
 }
@@ -51,6 +55,7 @@ export const PRIVACY_LOG_KIND_LABEL: Record<PrivacyLogKind, string> = {
   action: 'Desktop action',
   clipboard: 'Clipboard read',
   editor: 'Editor read',
+  document: 'Document read',
   screen: 'Screen read',
   proactive: 'Automatic',
 }
@@ -77,7 +82,7 @@ const CLIPBOARD_OUTCOME: Record<ClipboardUseEntry['outcome'], string> = {
 const quote = (text: string) => `“${text.trim()}”`
 
 /** Merge every local record into one list, newest first. */
-export function privacyLogEntries({ actions, clipboard, editor = [], screen, proactive }: PrivacyLogSources): PrivacyLogEntry[] {
+export function privacyLogEntries({ actions, clipboard, editor = [], documents = [], screen, proactive }: PrivacyLogSources): PrivacyLogEntry[] {
   const entries: PrivacyLogEntry[] = []
 
   for (const entry of actions) {
@@ -118,6 +123,24 @@ export function privacyLogEntries({ actions, clipboard, editor = [], screen, pro
         ? `${entry.source === 'screen' ? 'Transcribed from one screenshot of the screen' : 'Read through the VS Code bridge'}; ${entry.truncated ? `the first ${EDITOR_MAX_CHARS} of ${entry.chars} characters were prepared` : `${entry.chars} character${entry.chars === 1 ? '' : 's'} were prepared`}. ${entry.preview ? `Preview: ${entry.preview}` : ''}`
         : 'Nothing was sent.',
       tone: entry.outcome === 'prepared' ? 'read' : entry.outcome === 'unavailable' ? 'failed' : 'automatic',
+    })
+  }
+
+  for (const entry of documents) {
+    const what = entry.outcome === 'prepared'
+      ? `Read ${entry.name || 'a document'} to answer a question`
+      : entry.outcome === 'declined'
+      ? `Did not read ${entry.name || 'a document'} — it was not approved`
+      : `Could not read ${entry.name || 'a document'}`
+    entries.push({
+      id: `document:${entry.id}`,
+      kind: 'document',
+      at: entry.ts,
+      title: `${what} — asked: “${entry.request}”`,
+      detail: entry.outcome === 'prepared'
+        ? `${entry.via === 'voice' ? 'Asked for by voice' : entry.via === 'drop' ? 'Dropped onto the Control Center' : 'Chosen with the file picker'}; ${entry.truncated ? `part ${entry.chunk} of ${entry.chunks} of ${entry.chars} characters` : `${entry.chars} characters, the whole file`}. ${entry.preview ? `Preview: ${entry.preview}` : ''}`
+        : 'Nothing was sent.',
+      tone: entry.outcome === 'prepared' ? 'read' : entry.outcome === 'declined' ? 'blocked' : 'failed',
     })
   }
 

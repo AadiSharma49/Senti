@@ -82,6 +82,7 @@
     "@types/ws": "^8.18.0",
     "@vitejs/plugin-react": "^4.3.0",
     "autoprefixer": "^10.4.19",
+    "axe-core": "^4.14.1",
     "concurrently": "^8.2.2",
     "electron": "^30.0.0",
     "electron-builder": "^24.13.0",
