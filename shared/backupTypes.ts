@@ -158,6 +158,11 @@ const MEMORY_ID = /^[\w:-]{1,80}$/
 const MEMORY_TEXT_MAX = 300
 const LANGUAGE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/
 
+/** A reply language as Settings stores it: a language tag, or '' for "follow the system". */
+export function isReplyLanguage(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 35 && (value === '' || LANGUAGE_TAG.test(value))
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -200,7 +205,7 @@ export function backupSettingsProblem(value: unknown): string | null {
     return 'the daily briefing schedule is not valid'
   }
   const language = value.language
-  if (typeof language !== 'string' || language.length > 35 || (language !== '' && !LANGUAGE_TAG.test(language))) {
+  if (!isReplyLanguage(language)) {
     return 'the reply language is not a language tag'
   }
   return null

@@ -56,6 +56,30 @@ export class MacroStore {
     return list.map(clone)
   }
 
+  /** Every macro, or a throw when the file cannot be fully understood — for callers that must not guess. */
+  readStrict(): Macro[] {
+    return this.read().map(clone)
+  }
+
+  /**
+   * Replace the whole list in one atomic write (a settings import). Throws
+   * rather than store a list the file could not be read back as, and never
+   * replaces a file that could not be read in the first place.
+   */
+  replaceAll(list: readonly Macro[]): void {
+    const ids = new Set<string>()
+    const names = new Set<string>()
+    if (list.length > MACRO_LIMITS.macros) throw new Error('Too many macros')
+    for (const macro of list) {
+      const name = isMacro(macro) ? macro.name.toLowerCase() : ''
+      if (!name || ids.has(macro.id) || names.has(name)) throw new Error('Invalid macro entry')
+      ids.add(macro.id)
+      names.add(name)
+    }
+    this.read()
+    this.write(list.map(clone))
+  }
+
   /**
    * Create or replace a macro. Replacing keeps the id, creation date and run
    * history, but an edited step list is a different macro as far as approval

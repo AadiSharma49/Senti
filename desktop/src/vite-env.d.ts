@@ -8,6 +8,7 @@ import type { FocusState } from '../../shared/focusTypes'
 import type { NetOutcome } from '../../shared/connectivityTypes'
 import type { ConversationTurn } from '../../shared/conversationTypes'
 import type { BackupApplyResult, BackupExportResult, BackupInspectResult, BackupSettings } from '../../shared/backupTypes'
+import type { SettingsExportResult, SettingsImportPreview, SettingsImportResult, TransferLocalState } from '../../shared/settingsBundleTypes'
 import type { Macro, MacroInput, MacroRunStatus, MacroSaveError, MacroSaveResult } from '../../shared/macroTypes'
 
 export interface ApiRequest {
@@ -203,6 +204,18 @@ interface SentinelAPI {
   /** Apply a previewed import by the token that preview returned. */
   backupApply: (token: string) => Promise<BackupApplyResult>
   backupCancel: (token: string) => Promise<boolean>
+
+  /**
+   * Settings export and import, for moving a setup to another PC. Main owns
+   * the dialogs, the device token and every check. `includeSecrets` is a
+   * request: main confirms it natively before anything sensitive is written.
+   */
+  settingsExport: (local: TransferLocalState, options: { includeSecrets: boolean }) => Promise<SettingsExportResult>
+  /** Choose a file, validate it, and get back exactly what importing it would change. */
+  settingsImportInspect: (local: TransferLocalState) => Promise<SettingsImportPreview>
+  /** Apply a previewed import. The file's credentials are applied only when `applySecrets` is true. */
+  settingsImportApply: (token: string, options: { applySecrets: boolean }) => Promise<SettingsImportResult>
+  settingsImportCancel: (token: string) => Promise<boolean>
 
   /** The local, aggregated activity journal Sentinel learns your habits from. */
   activityRecord: (process: string, title: string, minutes: number) => Promise<ActivityBucket[]>

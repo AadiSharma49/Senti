@@ -37,6 +37,7 @@ import DocumentReaderPanel from '../src/components/common/DocumentReaderPanel'
 import WakeHud from '../src/components/assistant/WakeHud'
 import UpdateReadyBanner from '../src/components/assistant/UpdateReadyBanner'
 import BackupSection from '../src/components/common/BackupSection'
+import SettingsTransferSection from '../src/components/common/SettingsTransferSection'
 import { NO_FOCUS } from '../../shared/focusTypes'
 import { createInitialUpdateSnapshot } from '../../shared/updateTypes'
 import { useSettingsStore } from '../src/state/settingsStore'
@@ -362,6 +363,79 @@ describe('axe-core scans: main desktop screens', () => {
       expect(preview).not.toBeNull()
       expect(document.activeElement).toBe(container.querySelector('[data-testid="backup-cancel"]'))
       await scan('BackupSection restore confirmation')
+    } finally {
+      ;(window as unknown as { senti: unknown }).senti = previous
+    }
+  })
+
+  it('settings export warning and import preview pass axe, with the warnings announced and Cancel focused', async () => {
+    const plan = (secrets: unknown[]) => ({
+      settings: [
+        { key: 'voice.language', section: 'voice', label: 'Reply language', from: 'follows the system', to: 'hi-IN', grants: false },
+        { key: 'quiet.quietHours.enabled', section: 'quiet', label: 'Quiet hours', from: 'off', to: 'on', grants: false },
+        { key: 'features.permissions.typeText', section: 'features', label: 'Type text into other windows', from: 'off', to: 'on', grants: true },
+      ],
+      macros: [
+        { name: 'Morning setup', action: 'add', steps: ['Open Chrome', 'lock workstation'], leftOut: 1, detail: 'New, with 2 steps. It will ask before its first run.' },
+        { name: 'Wind down', action: 'unchanged', steps: [], leftOut: 0, detail: 'Already on this PC with the same steps.' },
+      ],
+      secrets,
+      unchangedSettings: 18,
+      summary: 'This will change 3 settings and add 1 macro. Nothing will be deleted.',
+    })
+    const bridge = {
+      settingsImportInspect: vi.fn(async () => ({
+        ok: true,
+        token: 'tok-1',
+        fileName: 'sentinel-settings-with-credentials-2026-12-01.json',
+        exportedAt: Date.UTC(2026, 11, 1, 9, 30),
+        appVersion: '0.9.0',
+        formatVersion: 2,
+        compatibility: 'newer',
+        versionNote: 'Written by a newer version of Sentinel (format 2). 1 item this version does not understand is left out and listed below; everything else is used.',
+        skipped: [{ path: 'voice.voiceId', label: '“voice.voiceId”', reason: 'is not a setting this version of Sentinel knows' }],
+        notInFile: 2,
+        secretLabels: ['Device link', 'TURN relay'],
+        plan: plan([]),
+        planWithSecrets: plan([
+          { key: 'deviceLink', label: 'Device link', action: 'set', detail: 'Signs this PC in to your Sentinel account.' },
+          { key: 'turn', label: 'TURN relay', action: 'same', detail: 'This PC already uses this relay.' },
+        ]),
+        apply: { settings: {} },
+      })),
+      settingsImportCancel: vi.fn(async () => true),
+    }
+    const previous = window.senti
+    ;(window as unknown as { senti: unknown }).senti = bridge
+    const q = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+    try {
+      await render(<SettingsTransferSection />)
+      await scan('SettingsTransferSection')
+
+      // Opting in to credentials: the warning is announced, and tied to the checkbox that caused it.
+      await click(q('transfer-include-secrets'))
+      const warning = q('transfer-secrets-warning')
+      expect(warning?.getAttribute('role')).toBe('alert')
+      expect(q('transfer-include-secrets')?.getAttribute('aria-describedby')).toBe(warning?.id)
+      await scan('SettingsTransferSection export warning')
+      await click(q('transfer-include-secrets'))
+
+      await click(q('transfer-import'))
+      expect(q('transfer-preview')?.getAttribute('role')).toBe('group')
+      expect(q('transfer-import')?.getAttribute('aria-expanded')).toBe('true')
+      expect(document.activeElement).toBe(q('transfer-cancel'))
+      await scan('SettingsTransferSection import preview')
+
+      await click(q('transfer-apply-secrets'))
+      const importWarning = q('transfer-apply-secrets-warning')
+      expect(importWarning?.getAttribute('role')).toBe('alert')
+      expect(q('transfer-apply-secrets')?.getAttribute('aria-describedby')).toBe(importWarning?.id)
+      await scan('SettingsTransferSection import preview with credentials')
+
+      // Cancel hands the focus back to the button that opened the preview.
+      await click(q('transfer-cancel'))
+      expect(q('transfer-preview')).toBeNull()
+      expect(document.activeElement).toBe(q('transfer-import'))
     } finally {
       ;(window as unknown as { senti: unknown }).senti = previous
     }

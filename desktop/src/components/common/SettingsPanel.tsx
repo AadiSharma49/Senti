@@ -36,6 +36,7 @@ import UnifiedSearch from './UnifiedSearch'
 import ConversationHistory from './ConversationHistory'
 import PrivacyLog from './PrivacyLog'
 import BackupSection from './BackupSection'
+import SettingsTransferSection from './SettingsTransferSection'
 import MemorySection from './MemorySection'
 import RemindersSection from './RemindersSection'
 import MacrosSection from './MacrosSection'
@@ -236,6 +237,17 @@ export default function SettingsPanel() {
   }, [open])
   const micId = savedMic.id === 'default' ? '' : savedMic.id
   const micMissing = !!micId && micId !== 'communications' && !micInventory.inputs.some((m) => m.id === micId)
+  // A settings import can choose a microphone behind this panel's back: show
+  // it, and re-open the mic on it now rather than on the next restart.
+  const shownMicId = useRef(savedMic.id)
+  shownMicId.current = savedMic.id
+  useEffect(() => {
+    if (settingsEpoch === 0) return
+    const next = AudioCapture.savedMic()
+    if (next.id === shownMicId.current) return
+    setSavedMic(next)
+    void useWakeStore.getState().switchMic()
+  }, [settingsEpoch])
 
   const changeMic = async (id: string) => {
     AudioCapture.chooseMic(id, micInventory.inputs.find((m) => m.id === id)?.label ?? '')
@@ -310,6 +322,14 @@ export default function SettingsPanel() {
   const [turnUser, setTurnUser] = useState(getTurn()?.username ?? '')
   const [turnPass, setTurnPass] = useState(getTurn()?.credential ?? '')
   const [turnMsg, setTurnMsg] = useState('')
+  // A settings import can save a relay behind this panel's back.
+  useEffect(() => {
+    if (settingsEpoch === 0) return
+    const turn = getTurn()
+    setTurnUrls(turn?.urls ?? '')
+    setTurnUser(turn?.username ?? '')
+    setTurnPass(turn?.credential ?? '')
+  }, [settingsEpoch])
   const saveTurn = () => {
     setTurn(turnUrls ? { urls: turnUrls, username: turnUser, credential: turnPass } : null)
     setTurnMsg(turnUrls ? 'Relay saved — it will be used on the next connection.' : 'Relay cleared.')
@@ -1305,6 +1325,10 @@ export default function SettingsPanel() {
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <BackupSection />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <SettingsTransferSection />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible" className="ds-card p-5">

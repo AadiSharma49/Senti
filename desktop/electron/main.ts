@@ -47,6 +47,7 @@ import { AutoUpdater, launchUnattendedInstaller, type AuthenticodeResult } from 
 import { proactivePreferences } from './proactivePreferences'
 import { conversationLogStore } from './conversationLog'
 import { createBackupStore } from './backup'
+import { createSettingsTransfer } from './settingsTransfer'
 import { BACKUP_LIMITS } from '../../shared/backupTypes'
 import { fetchWithDeadline, type TransportResult } from './apiTransport'
 import { apiTimeoutFor } from '../../shared/connectivityTypes'
@@ -3272,3 +3273,105 @@ ipcMain.handle('senti:backup-apply', (e, token: unknown) =>
   trustedBridgeCaller(e) ? backup.apply(token) : backupOnlyFromSentinel)
 ipcMain.handle('senti:backup-cancel', (e, token: unknown) =>
   trustedBridgeCaller(e) && backup.cancel(token))
+
+// --- Settings export and import ------------------------------------------
+//
+// How a setup moves to another PC: voice, quiet hours, feature switches and
+// macro definitions in one file. Nothing sensitive is written unless it was
+// asked for, and then only after a NATIVE prompt owned by main — the renderer
+// can tick a box, but it cannot answer that prompt, read the device token, or
+// choose where the file goes. Importing follows the backup rules: validate,
+// preview, then apply exactly what was previewed.
+const settingsTransfer = createSettingsTransfer({
+  appVersion: () => { try { return app.getVersion() } catch { return '' } },
+  policyFile: () => path.join(app.getPath('userData'), 'proactive.json'),
+  policy: { save: saveProactivePolicy },
+  macros: {
+    readStrict: () => macros.readStrict(),
+    replaceAll: (list) => macros.replaceAll(list),
+  },
+  deviceLink: {
+    server: configuredServerOrigin,
+    present: () => !!loadToken(),
+    read: loadToken,
+    save: saveToken,
+    clear: clearToken,
+  },
+})
+
+const settingsOnlyFromSentinel = { ok: false, error: 'Settings can only be exported or imported from Sentinel.' }
+const settingsFilters = [{ name: 'Sentinel settings', extensions: ['json'] }]
+
+ipcMain.handle('senti:settings-export', async (e, local: unknown, options: unknown) => {
+  const owner = mainWindow
+  if (!trustedBridgeCaller(e) || !owner) return settingsOnlyFromSentinel
+  return settingsTransfer.exportWithPrompts(local, options, {
+    confirmSecrets: async (labels) => {
+      const { response } = await dialog.showMessageBox(owner, {
+        type: 'warning',
+        title: 'Sentinel — export credentials',
+        message: 'Write sign-in and credentials into this settings file?',
+        detail:
+          'The file will contain, unencrypted:\n\n' + labels.map((label) => `  •  ${label}`).join('\n') + '\n\n' +
+          'Anyone who gets the file can act as this PC and read what your macros type. ' +
+          'Keep it off shared drives, email and chat, and delete it once the other PC is set up.\n\n' +
+          'Choose “Leave them out” to export your settings without any of this.',
+        buttons: ['Leave them out', 'Include them'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      return response === 1
+    },
+    choosePath: async (suggestedName) => {
+      const chosen = await dialog.showSaveDialog(owner, {
+        title: 'Export Sentinel settings',
+        defaultPath: path.join(app.getPath('documents'), suggestedName),
+        filters: settingsFilters,
+      })
+      return chosen.canceled || !chosen.filePath ? null : chosen.filePath
+    },
+  })
+})
+
+ipcMain.handle('senti:settings-import-inspect', async (e, local: unknown) => {
+  if (!trustedBridgeCaller(e) || !mainWindow) return settingsOnlyFromSentinel
+  try {
+    const chosen = await dialog.showOpenDialog(mainWindow, {
+      title: 'Open a Sentinel settings file',
+      properties: ['openFile'],
+      filters: settingsFilters,
+    })
+    const file = chosen.canceled ? null : chosen.filePaths?.[0]
+    if (!file) return { ok: false, canceled: true, error: 'No file was chosen.' }
+    return settingsTransfer.inspectFile(file, local)
+  } catch (err) {
+    return { ok: false, error: `That file could not be opened: ${err instanceof Error ? err.message : String(err)}.` }
+  }
+})
+
+ipcMain.handle('senti:settings-import-apply', async (e, token: unknown, options: unknown) => {
+  const owner = mainWindow
+  if (!trustedBridgeCaller(e) || !owner) return settingsOnlyFromSentinel
+  return settingsTransfer.applyWithPrompts(token, options, {
+    confirmDeviceLink: async ({ server, replaces }) => {
+      const { response } = await dialog.showMessageBox(owner, {
+        type: 'warning',
+        title: 'Sentinel — import device link',
+        message: replaces ? 'Replace this PC’s sign-in with the one in the file?' : 'Sign this PC in with the device link in the file?',
+        detail:
+          `Server: ${server}\n\n` +
+          'This PC will act as the device that link belongs to. Only continue if the file is your own, ' +
+          'and unlink the PC it came from — two PCs sharing one link both answer remote commands.',
+        buttons: ['Cancel', replaces ? 'Replace sign-in' : 'Sign in'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      return response === 1
+    },
+  })
+})
+
+ipcMain.handle('senti:settings-import-cancel', (e, token: unknown) =>
+  trustedBridgeCaller(e) && settingsTransfer.cancel(token))

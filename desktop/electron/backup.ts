@@ -100,7 +100,7 @@ interface Changes {
 
 const onOff = (value: boolean) => (value ? 'on' : 'off')
 
-function readText(file: string): string | null {
+export function readText(file: string): string | null {
   try {
     return readFileSync(file, 'utf8')
   } catch (err) {
@@ -109,7 +109,7 @@ function readText(file: string): string | null {
   }
 }
 
-function writeAtomic(file: string, text: string): void {
+export function writeAtomic(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.tmp`
   try {
@@ -121,12 +121,31 @@ function writeAtomic(file: string, text: string): void {
   }
 }
 
-const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
+export const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
 
 const describeError = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 /** "this PC's memory file could not be read" → "This PC's memory file could not be read" */
 const asSentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
+
+/**
+ * The proactive policy as it is stored on this PC: null until the PC has one
+ * of its own, and a throw — never a guess — when the file cannot be understood.
+ */
+export function readPolicyStrict(file: string): ProactivePolicy | null {
+  const raw = readText(file)
+  if (raw === null) return null
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { parsed = undefined }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new BackupError("this PC's proactive settings could not be read")
+  }
+  const value = (parsed as Record<string, unknown>).policy
+  if (value !== null && !isProactivePolicy(value)) {
+    throw new BackupError("this PC's proactive settings could not be read")
+  }
+  return value as ProactivePolicy | null
+}
 
 export function createBackupStore(deps: BackupStoreDeps) {
   const now = deps.now ?? Date.now
@@ -170,22 +189,7 @@ export function createBackupStore(deps: BackupStoreDeps) {
       }
     }
 
-    const policyRaw = readText(files.proactive())
-    let policy: ProactivePolicy | null = null
-    if (policyRaw !== null) {
-      let parsed: unknown
-      try { parsed = JSON.parse(policyRaw) } catch { parsed = undefined }
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        throw new BackupError("this PC's proactive settings could not be read")
-      }
-      const value = (parsed as Record<string, unknown>).policy
-      if (value !== null && !isProactivePolicy(value)) {
-        throw new BackupError("this PC's proactive settings could not be read")
-      }
-      policy = value as ProactivePolicy | null
-    }
-
-    return { memories, conversations, reminders: deps.reminders.list(), policy }
+    return { memories, conversations, reminders: deps.reminders.list(), policy: readPolicyStrict(files.proactive()) }
   }
 
   /** What an import of `data` would do on top of `local`, and a fingerprint of exactly that. */

@@ -323,7 +323,10 @@ allowlist, re-validated with `validateCommand` before dispatch), `wait`,
 `electron/macros.ts` (`MacroStore`: whole-macro validation on save, atomic
 temp-file write, `approvedStepsHash`, `runCount`, `lastRun`). The file is
 main-owned like memories and reminders because typed text may be a password;
-it is never uploaded and never included in a backup. `shared/macroTypes.ts`
+it is never uploaded and never included in a backup. (Their definitions can
+travel in a settings file — see *Settings export and import* — where the text
+of a `type_text` step is a secret that is left out unless it is asked for.)
+`shared/macroTypes.ts`
 holds the shape, bounds (≤ 40 steps, ≤ 500 characters per `type_text`, waits
 100 ms – 60 s) and `macroStepsHash`, a digest of the canonical step list that
 approval is bound to.
@@ -511,6 +514,121 @@ channel registration and guard; `tests/backupSettings.test.tsx` the preferences
 apply/rollback and the preview → confirm, cancel and rejection flows in the
 card.
 
+### Settings export and import
+
+A settings file moves *how Sentinel is set up* to another PC. It is a separate
+feature from backup with a separate file format: a backup carries what Sentinel
+remembers and no macros; a settings file carries configuration and macro
+definitions and nothing Sentinel remembers. `shared/settingsBundleTypes.ts` is
+the contract (shape, reader, versioning, diff, plan types),
+`desktop/electron/settingsTransfer.ts` (`createSettingsTransfer`) is the main
+process's implementation, `desktop/src/services/settingsTransfer.ts` is the
+renderer's half, and `SettingsTransferSection` is the Control Center card.
+
+**The file.** `{ format: 'sentinel-settings', version, minReaderVersion,
+appVersion, exportedAt, includesSecrets, settings, secrets?, checksum }`.
+`settings` has four sections:
+
+| Section | Holds |
+|---|---|
+| `voice` | `language`, `alwaysListening` |
+| `quiet` | `proactive`, `quietHours { enabled, start, end }`, `dailyBriefing { enabled, time }` |
+| `features` | `permissions` (every other switch), `showWork`, `confirmActions`, `conversationHistory` |
+| `macros` | `[{ name, steps }]` — no ids, approvals or run history |
+
+Focus mode is detected, not configured; `quiet.proactive` is the switch that
+governs it. `checksum` is `sha256:<hex>` over the canonical JSON of every other
+top-level field, so it covers the version fields and `secrets` too. Files over
+1 MB are refused.
+
+**Secrets are structurally separate.** Sensitive values can only appear in
+`secrets`, and `settings` has no field that could hold one: a `type_text` step
+is written there as the bare placeholder `{ type: 'type_text' }` (not even its
+length), and its text goes to `secrets.macroText` as `{ macro, step, text }`.
+The other entries are `deviceLink { server, token }`, `turn` and
+`microphone { deviceId, label }`. Without the opt-in `secrets` is not written,
+`includesSecrets` is `false`, and the device token is not read from the vault.
+Never in the file under any option: the VS Code pairing key, the server
+address, first-run state, macro approvals and run history, logs, and anything a
+backup holds.
+
+**The opt-in is main's decision.** The renderer always hands main its whole
+local state (`TransferLocalState`: preferences, TURN config, microphone) and a
+flag; what reaches the file is decided in main. `includeSecrets` must be
+strictly `true`. When something sensitive would be written,
+`exportWithPrompts` shows a native warning listing it *before* a path is
+chosen — a prompt the renderer cannot answer — and declining writes nothing.
+The card shows its own `role="alert"` warning as soon as the box is ticked,
+tied to the checkbox with `aria-describedby`, and unticks the box after every
+export. Every bundle is read back with `readSettingsBundle` before it is
+written, so this build never produces a file it would refuse.
+
+**Versioning.** `version` is bumped by every change to the shape;
+`minReaderVersion` is the oldest reader that can use the file safely (an
+additive change leaves it, a change older readers would misread raises it).
+`readSettingsBundle` therefore meets three cases:
+
+| File is | Handling |
+|---|---|
+| older | converted one version at a time by `SETTINGS_BUNDLE_MIGRATIONS` (keyed by source version; each step works on a copy), then validated strictly. A missing or throwing step refuses the file. |
+| same version | strict: an unknown key, an invalid value, or a cross-field violation rejects the whole file. |
+| newer | refused if `minReaderVersion` is above this build's version, with a message to update. Otherwise lenient: each unknown or incompatible field is skipped and reported (`SkippedField`), a macro with a step this version does not know is skipped whole, and the rest is used. |
+
+A field that is absent always means "keep this PC's value", which is what makes
+skipping safe. The one cross-field rule — background watching requires
+on-demand looking — is enforced both inside the file and against the merged
+result (`resolvePortableState`). `currentVersion` and `migrations` are
+injectable so the conversion path is tested before the first real migration
+exists.
+
+**Import is inspect → preview → apply,** as in backup. `inspectFile` checks
+size, JSON, `format` (a backup file is recognised and redirected), the
+checksum, then reads the bundle; it returns a token and *two* plans — `plan`
+(the file's credentials left alone) and `planWithSecrets` (`null` when the file
+has none). A plan lists setting changes (section, label, from → to, and whether
+it grants access this PC lacks), macro changes and credential changes in
+words, never values. Main keeps one pending slot for ten minutes with a
+fingerprint of both plans; `apply` recomputes against the PC as it is now and
+refuses on any difference, and the card refuses likewise if the renderer's own
+state changed after the preview.
+
+**Macros merge by name** (case-insensitive) and nothing is deleted: `add` (new
+id, `approvedStepsHash: null`, no history), `replace` (steps replaced, approval
+dropped), `unchanged`, `kept` (the file's copy is missing typed text, so the
+local macro is not touched), `empty` (nothing left without its typed text) and
+`no-room` (the 50-macro limit). An imported macro therefore always goes through
+the first-run approval prompt on the new PC.
+
+**A file's credentials are never applied by default.** `applySecrets` must be
+strictly `true`, and the preview itself carries no credential: the two the
+renderer stores (`turn`, `microphone`) are returned in
+`SettingsImportResult.renderer` only by a successful import that asked for
+them, and the device token and macro text never leave main. Storing a device
+link needs a native confirmation (`confirmDeviceLink`; declining keeps the
+preview so the import can proceed without credentials) and is only possible
+when the link's `server` equals this PC's configured origin — otherwise it is
+reported as `rejected`. Import never changes the server address.
+
+**Applying is all-or-nothing.** The renderer applies preferences first through
+the backup path's `applySettings` (snapshotted, restored if main refuses or the
+prompt is declined); main then writes macros, the device token and finally the
+policy, putting earlier steps back if a later one fails; the renderer stores
+its credentials last, when nothing can fail after them.
+
+**The checksum is an integrity check, not a signature,** exactly as for
+backups — which is why every change is previewed, credentials need their own
+opt-in on both sides, and a device link is bound to the server already in use.
+
+The four IPC channels (`senti:settings-export`, `-import-inspect`,
+`-import-apply`, `-import-cancel`) are guarded by `trustedBridgeCaller(e)` and
+need a real window, because main owns every dialog.
+`electron/__tests__/settingsTransfer.test.ts` covers what an export contains
+and excludes, the opt-in and its prompt, schema validation, each version case,
+preview/apply, the stale-preview refusal and rollback;
+`electron/__tests__/settingsTransferIpc.test.ts` the channel registration and
+guard; `tests/settingsTransfer.test.tsx` drives the card against the real
+main-process logic with a real file in between.
+
 ### Accessibility
 
 Both apps follow the same rules, and the rules are test-enforced rather than
@@ -529,7 +647,8 @@ aspirational:
   pattern. Decorative meters, pulsing dots and the orb's rings are
   `aria-hidden`.
 - **Confirmations own focus.** `ActionConfirmationModal`, the Control Center
-  panel, the Update-ready prompt, the backup-restore preview, and the
+  panel, the Update-ready prompt, the backup-restore and settings-import
+  previews, and the
   per-device remote-command confirmation trap/reach the safe control, close on
   Escape, and return focus to whatever opened them. `RemoteControlWindow` is a
   proper `role="dialog" aria-modal="true"` layer with its own Tab trap while it

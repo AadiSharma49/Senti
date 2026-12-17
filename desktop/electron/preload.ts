@@ -3,6 +3,7 @@ import type { DocumentReadRequest, DocumentReadResult } from '../../shared/docum
 import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveTypes'
 import type { ConversationTurn } from '../../shared/conversationTypes'
 import type { BackupApplyResult, BackupExportResult, BackupInspectResult, BackupSettings } from '../../shared/backupTypes'
+import type { SettingsExportResult, SettingsImportPreview, SettingsImportResult, TransferLocalState } from '../../shared/settingsBundleTypes'
 
 /**
  * The renderer's entire view of the outside world.
@@ -158,6 +159,21 @@ contextBridge.exposeInMainWorld('senti', {
   /** Apply a previewed import by the token that preview returned. */
   backupApply: (token: string) => ipcRenderer.invoke('senti:backup-apply', token) as Promise<BackupApplyResult>,
   backupCancel: (token: string) => ipcRenderer.invoke('senti:backup-cancel', token) as Promise<boolean>,
+
+  /**
+   * Settings export and import, for moving a setup to another PC. Main owns
+   * the dialogs, the device token and every check; `includeSecrets` is a
+   * request, which main confirms natively before writing anything sensitive.
+   */
+  settingsExport: (local: TransferLocalState, options: { includeSecrets: boolean }) =>
+    ipcRenderer.invoke('senti:settings-export', local, options) as Promise<SettingsExportResult>,
+  /** Choose a file, validate it, and get back exactly what importing it would change. */
+  settingsImportInspect: (local: TransferLocalState) =>
+    ipcRenderer.invoke('senti:settings-import-inspect', local) as Promise<SettingsImportPreview>,
+  /** Apply a previewed import. The file's credentials are applied only when `applySecrets` is true. */
+  settingsImportApply: (token: string, options: { applySecrets: boolean }) =>
+    ipcRenderer.invoke('senti:settings-import-apply', token, options) as Promise<SettingsImportResult>,
+  settingsImportCancel: (token: string) => ipcRenderer.invoke('senti:settings-import-cancel', token) as Promise<boolean>,
 
   /** The local, aggregated activity journal Senti learns your habits from. */
   // Like a learned insert, commit this sample in order with consent changes.

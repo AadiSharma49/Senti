@@ -285,8 +285,9 @@ function BackupSection() {
 
       <p className="mt-3.5 text-xs leading-relaxed text-muted">
         Never included: the device token, the VS Code pairing key, TURN credentials, the server
-        address, your microphone choice, first-run setup, macros (they may hold typed text), and
-        this PC&apos;s action and proactive history.
+        address, your microphone choice, first-run setup, macros (they may hold typed text — move
+        them with “Move settings to another PC” instead), and this PC&apos;s action and proactive
+        history.
       </p>
     </section>
   )
