@@ -9,11 +9,12 @@ import { startScreenShare, stopManualScreenShare } from './screenShare'
 import { scheduleFromModel } from './reminders'
 import { collectDailyBriefing } from './dailyBriefing'
 import { collectRecentChangesSummary, hasRecentChangesBridge, normalizeRecentWindow } from './recentChanges'
+import { searchStoredConversations } from './conversationSearch'
 import { SCREENSHOTS_FOLDER_LABEL, screenshotSavedReply } from './screenshots'
 import { lookAtScreen } from './vision'
 import { documentReply, readDocumentForTurn } from './documentContext'
 
-function authorize(name: string, source: ActionSource, target: string, privateTarget = false, audit?: typeof logAttempt, signal?: AbortSignal) {
+function authorize(name: string, source: ActionSource, target: string, privateTarget = false, audit?: typeof logAttempt, signal?: AbortSignal, requireConfirmation = false) {
   return authorizeAction({
     action: name, source, target, signal,
     summary: formatConfirmationSummary(name, actionDisplayLabel(name), target),
@@ -21,7 +22,9 @@ function authorize(name: string, source: ActionSource, target: string, privateTa
     ...(audit ? { audit } : {}),
     // Starting a share from another device exposes this PC's screen. The
     // remote click is not approval from the person at the target desktop.
-    requireConfirmation: source === 'remote' && name === 'screen_share' && target === 'start',
+    // A caller may also insist on a prompt (the quick-command palette does,
+    // for every sensitive action), whatever "Ask before running" is set to.
+    requireConfirmation: requireConfirmation || (source === 'remote' && name === 'screen_share' && target === 'start'),
   })
 }
 
@@ -46,6 +49,7 @@ function summarizeActionTarget(actionName: string, args: Record<string, unknown>
     return win === 'today' ? 'Today' : win === 'yesterday' ? 'Yesterday' : 'This week'
   }
   if (actionName === 'daily_briefing') return 'Today'
+  if (actionName === 'search_conversations' && typeof args.query === 'string') return args.query.trim().slice(0, 80)
   if (actionName === 'type_text') return `${String(args.text ?? '').trim().length} characters`
   return ''
 }
@@ -64,6 +68,7 @@ function formatConfirmationSummary(actionName: string, label: string, target: st
   if (actionName === 'empty_recycle_bin') return 'Permanently empty the Recycle Bin'
   if (actionName === 'recent_changes') return `Summarize recent memories and reminders (${(target || 'this week').toLowerCase()})`
   if (actionName === 'daily_briefing') return "Deliver today's daily briefing"
+  if (actionName === 'search_conversations') return `Search past conversations for "${target || 'query'}"`
   // Typed text may be a password: the prompt counts the characters, nothing more.
   if (actionName === 'type_text') return `Type ${target || 'text'} into the window in front`
   return target ? `${label}: ${target}` : label
@@ -207,6 +212,12 @@ export function runActionWithStatus(action: ActionRequest, source: ActionSource 
 export interface ActionHooks {
   /** A type-text step is waiting for the user to click the window to type into. */
   onTypeTextWait?: (attempt: number) => void
+  /**
+   * Ask before this action even when "Ask before running desktop actions" is
+   * off. The permission check still comes first, and declining still runs
+   * nothing. It can only add a prompt, never remove one.
+   */
+  requireConfirmation?: boolean
 }
 
 /**
@@ -277,8 +288,8 @@ async function dispatchAction(
     args = parsed.args
   }
   const summaryTarget = summarizeActionTarget(actionName, args)
-  const privateTarget = actionName === 'look_at_screen' || actionName === 'remember' || actionName === 'type_text'
-  if (actionName === 'close_current') return closeForeground(source, logAttempt, signal)
+  const privateTarget = actionName === 'look_at_screen' || actionName === 'remember' || actionName === 'type_text' || actionName === 'search_conversations'
+  if (actionName === 'close_current') return closeForeground(source, logAttempt, signal, hooks?.requireConfirmation === true)
   // The local and model reminder paths both go through the same reminder gate.
   if (actionName === 'set_reminder') return (await scheduleFromModel(args, undefined, source, signal)).text
   // A document read owns its own per-file consent and audit entry, so it must
@@ -306,7 +317,7 @@ async function dispatchAction(
     return text
   }
   const target = actionName === 'remember' && typeof args.fact === 'string' ? args.fact.trim().slice(0, 300) : summaryTarget
-  const blocked = await authorize(actionName, source, target, privateTarget, logAttempt, signal)
+  const blocked = await authorize(actionName, source, target, privateTarget, logAttempt, signal, hooks?.requireConfirmation === true)
     ?? recheckActionAuthorization({ action: actionName, source, auditTarget: privateTarget ? '' : target, audit: logAttempt, signal })
   if (blocked) return blocked
 
@@ -344,7 +355,7 @@ async function dispatchAction(
   }
 }
 
-async function closeForeground(source: ActionSource, audit: typeof logAttempt, signal?: AbortSignal): Promise<string> {
+async function closeForeground(source: ActionSource, audit: typeof logAttempt, signal?: AbortSignal, requireConfirmation = false): Promise<string> {
   const name = 'close_current'
   const check = () => recheckActionAuthorization({ action: name, source, audit, signal })
   const notAllowed = check()
@@ -369,7 +380,7 @@ async function closeForeground(source: ActionSource, audit: typeof logAttempt, s
       audit(name, '', source, 'failed', text)
       return text
     }
-    const blocked = await authorize(name, source, target.label, true, audit, signal) ?? check()
+    const blocked = await authorize(name, source, target.label, true, audit, signal, requireConfirmation) ?? check()
     if (blocked) return blocked
     if (revoked) return rejectRevoked()
     const result = await senti?.closeCurrentApp?.(target.token)
@@ -704,6 +715,35 @@ async function performAction(
       } catch {
         const text = "I couldn't put together your daily briefing just now."
         logAttempt(actionName, summaryTarget, source, 'failed', text)
+        return text
+      }
+    }
+
+    case 'search_conversations': {
+      const query = typeof args.query === 'string' ? args.query.trim() : ''
+      const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : undefined
+      if (!query) {
+        const text = 'Tell me what topic or keyword you want to find in your past conversations.'
+        logAttempt(actionName, '', source, 'rejected', text, 'invalid-args')
+        return text
+      }
+      try {
+        const result = await searchStoredConversations(query, { limit, signal })
+        if (signal?.aborted) {
+          const text = 'The request ended before past conversations were searched.'
+          logAttempt(actionName, '', source, 'rejected', text, 'user-cancelled')
+          return text
+        }
+        // Keep personal query text and conversation snippets out of persisted audit logs.
+        const auditOutcome =
+          result.status === 'logging_disabled'
+            ? 'Conversation history is disabled.'
+            : `Searched past conversations (${result.hits.length} match${result.hits.length === 1 ? '' : 'es'}).`
+        logAttempt(actionName, '', source, 'executed', auditOutcome)
+        return result.spoken
+      } catch {
+        const text = "I couldn't search your past conversations just now."
+        logAttempt(actionName, '', source, 'failed', text)
         return text
       }
     }

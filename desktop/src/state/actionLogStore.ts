@@ -12,7 +12,7 @@ export const ACTION_LOG_LIMIT = 25
 const STORAGE_KEY = 'senti:actionLog'
 
 export type ActionAttemptStatus = 'executed' | 'rejected' | 'failed'
-export type DesktopActionSource = 'voice' | 'remote' | 'local' | 'macro'
+export type DesktopActionSource = 'voice' | 'remote' | 'local' | 'macro' | 'quick'
 
 export type ActionRejectionReason =
   | 'not-allowlisted'
@@ -99,7 +99,9 @@ export const useActionLogStore = create<ActionLogState>((set, get) => ({
       action: String(input.action || '(unknown)').slice(0, 80),
       label: String(input.label || 'Desktop action').slice(0, 80),
       target: String(input.target ?? '').trim().slice(0, 160),
-      source: input.source === 'remote' || input.source === 'local' || input.source === 'macro' ? input.source : 'voice',
+      // Every source is named, or it is not recorded as one: an action the
+      // palette ran must never read in this log as if it were asked for by voice.
+      source: input.source === 'remote' || input.source === 'local' || input.source === 'macro' || input.source === 'quick' ? input.source : 'voice',
       status: input.status,
       ...(input.reason ? { reason: input.reason } : {}),
       outcome: String(input.outcome || '').slice(0, 240),

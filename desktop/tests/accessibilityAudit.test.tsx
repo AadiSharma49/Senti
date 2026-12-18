@@ -38,6 +38,10 @@ import WakeHud from '../src/components/assistant/WakeHud'
 import UpdateReadyBanner from '../src/components/assistant/UpdateReadyBanner'
 import BackupSection from '../src/components/common/BackupSection'
 import SettingsTransferSection from '../src/components/common/SettingsTransferSection'
+import QuickCommandsSection from '../src/components/common/QuickCommandsSection'
+import QuickCommandPalette from '../src/components/assistant/QuickCommandPalette'
+import NotificationCenter from '../src/components/assistant/NotificationCenter'
+import NotificationCenterPanel from '../src/components/common/NotificationCenterPanel'
 import { NO_FOCUS } from '../../shared/focusTypes'
 import { createInitialUpdateSnapshot } from '../../shared/updateTypes'
 import { useSettingsStore } from '../src/state/settingsStore'
@@ -48,6 +52,8 @@ import { useActionLogStore } from '../src/state/actionLogStore'
 import { useWakeStore } from '../src/state/wakeStore'
 import { useDeviceStore } from '../src/state/deviceStore'
 import { useOnboardingStore } from '../src/state/onboardingStore'
+import { useQuickCommandStore } from '../src/state/quickCommandStore'
+import { useNotificationStore } from '../src/state/notificationStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -141,6 +147,7 @@ beforeEach(() => {
   useActionLogStore.setState({ entries: [] })
   useActionConfirmStore.setState({ pending: null })
   useUpdateStore.setState({ snapshot: createInitialUpdateSnapshot('0.2.0') })
+  useNotificationStore.getState().reset()
   useDeviceStore.setState({ linked: false })
   useOnboardingStore.setState({
     progress: {
@@ -332,6 +339,64 @@ describe('axe-core scans: main desktop screens', () => {
     await scan('BackupSection')
   })
 
+  it('Unified Notification Center passes axe across HUD trigger, expanded dialog, snoozed drawer, and suppressed section', async () => {
+    const store = useNotificationStore.getState()
+    const now = Date.now()
+    store.upsert({
+      sourceKey: 'reminder:a11y:1',
+      type: 'reminder',
+      title: 'Reminder',
+      body: 'Take a 5 minute stretch.',
+      createdAt: now,
+      meta: { reminderKind: 'reminder', reminderId: 'a11y' },
+    })
+    store.upsert({
+      sourceKey: 'update:0.3.0',
+      type: 'update',
+      title: 'Sentinel v0.3.0 is ready to install',
+      body: 'Downloaded and verified.',
+      createdAt: now + 1,
+      meta: { stage: 'ready', updateVersion: '0.3.0', updateReady: true },
+    })
+    store.upsert({
+      sourceKey: 'proactive:brief-1',
+      type: 'daily-briefing',
+      title: 'Daily briefing',
+      body: '1 reminder due today.',
+      createdAt: now + 2,
+      meta: { subtitle: 'Scheduled daily briefing (09:00).' },
+    })
+    store.upsert({
+      sourceKey: 'proactive:nudge-1',
+      type: 'proactive-nudge',
+      title: 'Proactive nudge',
+      body: 'Want help with that error?',
+      createdAt: now + 3,
+    })
+
+    await render(<NotificationCenter />)
+    await scan('NotificationCenter HUD trigger')
+
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="notification-center-trigger"]')!
+    await click(trigger)
+    expect(container.querySelector('[data-testid="notification-center-panel"]')?.getAttribute('role')).toBe('dialog')
+    expect(document.activeElement).toBe(container.querySelector('[data-testid="notification-center-close"]'))
+    await scan('NotificationCenter HUD expanded dialog')
+
+    await click(container.querySelector('[data-testid="notification-snooze"]'))
+    await click(container.querySelector('[data-testid="notification-snoozed-toggle"]'))
+    await scan('NotificationCenter HUD with snoozed drawer')
+
+    await press('Escape')
+    expect(container.querySelector('[data-testid="notification-center-panel"]')).toBeNull()
+
+    await act(async () => {
+      useSettingsStore.setState({ focusMode: { reason: 'call', app: 'zoom', since: Date.now() } })
+    })
+    await render(<NotificationCenterPanel variant="section" />)
+    await scan('NotificationCenterPanel suppressed section')
+  })
+
   it('backup restore confirmation passes axe and focuses the safe Cancel choice', async () => {
     const bridge = {
       backupInspect: vi.fn(async () => ({
@@ -439,6 +504,35 @@ describe('axe-core scans: main desktop screens', () => {
     } finally {
       ;(window as unknown as { senti: unknown }).senti = previous
     }
+  })
+
+  it('the quick-command palette and its Settings card pass axe, with focus in the search box', async () => {
+    const q = (testId: string) => container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)
+    const all = (testId: string) => [...container.querySelectorAll<HTMLElement>(`[data-testid="${testId}"]`)]
+    await render(<QuickCommandsSection />)
+    await scan('QuickCommandsSection')
+
+    await render(<QuickCommandPalette />)
+    expect(q('quick-command-palette')).toBeNull()
+
+    await act(async () => {
+      useQuickCommandStore.getState().setOpen(true)
+    })
+    await flush()
+
+    // It announces itself as a dialog, names its list, and puts the focus where typing goes.
+    expect(q('quick-command-palette')?.getAttribute('role')).toBe('dialog')
+    expect(document.activeElement).toBe(q('quick-command-input'))
+    expect(q('quick-command-input')?.getAttribute('aria-activedescendant')).toBe(all('quick-command-option')[0].id)
+    await scan('QuickCommandPalette')
+
+    await act(async () => {
+      useQuickCommandStore.getState().setOpen(false)
+      useQuickCommandStore.getState().showNotice('Microphone muted. Sentinel is no longer listening.')
+    })
+    await flush()
+    expect(q('quick-command-notice')?.querySelector('[role="status"]')).not.toBeNull()
+    await scan('QuickCommandPalette notice')
   })
 })
 

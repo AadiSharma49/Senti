@@ -396,6 +396,28 @@ const TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'search_conversations',
+      description:
+        'Search the owner\'s locally stored past conversations with Sentinel by keyword or rough meaning (e.g. "find when I asked about the auto-updater", "when did we talk about backups", "search my chat history for microphone"). Returns matching snippets with date and conversation context, or explains if conversation history is turned off.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'The keyword, phrase, or rough topic to search for in past conversations.',
+          },
+          limit: {
+            type: 'number',
+            description: 'Optional maximum number of matching snippets to return (1-8, default 5).',
+          },
+        },
+        required: ['query'],
+      },
+    },
+  },
 ]
 
 // Editor tools have a separately negotiated, stricter argument contract below.
@@ -770,7 +792,12 @@ export async function POST(req: Request) {
     if (typeof call.args?.name === 'string') args.name = call.args.name.slice(0, 60)
     if (typeof call.args?.title === 'string') args.title = call.args.title.slice(0, 120)
     if (typeof call.args?.direction === 'string') args.direction = call.args.direction.slice(0, 10)
-    if (typeof call.args?.query === 'string') args.query = call.args.query.slice(0, 80)
+    if (typeof call.args?.query === 'string') {
+      args.query = call.args.query.slice(0, call.name === 'search_conversations' ? 200 : 80)
+    }
+    if (typeof call.args?.limit === 'number' && Number.isFinite(call.args.limit)) {
+      args.limit = Math.max(1, Math.min(8, Math.floor(call.args.limit)))
+    }
     if (typeof call.args?.root === 'string') args.root = call.args.root.slice(0, 30)
     if (typeof call.args?.path === 'string') args.path = call.args.path.slice(0, 260)
     if (typeof call.args?.question === 'string') args.question = call.args.question.slice(0, 300)
@@ -824,6 +851,8 @@ export async function POST(req: Request) {
           ? 'Checking what changed recently.'
           : call.name === 'daily_briefing'
           ? 'Putting together your daily briefing.'
+          : call.name === 'search_conversations'
+          ? 'Searching your past conversations.'
           : 'Done.'
     }
   }

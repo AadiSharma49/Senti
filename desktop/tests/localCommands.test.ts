@@ -66,6 +66,13 @@ const ACCEPTS: [string, LocalCommand][] = [
   ['quit spotify', { kind: 'close_app', app: 'spotify' }],
   ['kill chrome', { kind: 'close_app', app: 'chrome' }],
   ['exit notepad', { kind: 'close_app', app: 'notepad' }],
+  // --- the quick-command palette, before "open …" can read "quick commands" as an app ---
+  ['quick command', { kind: 'quick_command' }],
+  ['quick commands', { kind: 'quick_command' }],
+  ['open quick commands', { kind: 'quick_command' }],
+  ['show the command palette', { kind: 'quick_command' }],
+  ['command palette', { kind: 'quick_command' }],
+  ['quick command, please', { kind: 'quick_command' }],
   // --- screenshot, in the phrasing people actually use ---
   ['take a screenshot', { kind: 'screenshot' }],
   ['take a screenshot of my screen', { kind: 'screenshot' }],

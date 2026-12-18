@@ -4,6 +4,7 @@ import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveT
 import type { ConversationTurn } from '../../shared/conversationTypes'
 import type { BackupApplyResult, BackupExportResult, BackupInspectResult, BackupSettings } from '../../shared/backupTypes'
 import type { SettingsExportResult, SettingsImportPreview, SettingsImportResult, TransferLocalState } from '../../shared/settingsBundleTypes'
+import type { LastOpenedFile } from './lastFile'
 
 /**
  * The renderer's entire view of the outside world.
@@ -66,6 +67,17 @@ contextBridge.exposeInMainWorld('senti', {
     ipcRenderer.on('senti:talk', handler)
     return () => ipcRenderer.removeListener('senti:talk', handler)
   },
+
+  /** Quick-command hotkey pressed — open the palette. Returns an unsubscribe function. */
+  onQuickCommand: (cb: () => void) => {
+    const handler = () => cb()
+    ipcRenderer.on('senti:quick-command', handler)
+    return () => ipcRenderer.removeListener('senti:quick-command', handler)
+  },
+  /** Switch the quick-command hotkey on or off. False when another program owns the key combination. */
+  setQuickCommandHotkey: (enable: boolean) => ipcRenderer.invoke('senti:quick-command-hotkey', enable) as Promise<boolean>,
+  /** The last file opened in its application, as a root plus a path relative to it. */
+  lastOpenedFile: () => ipcRenderer.invoke('senti:last-opened-file') as Promise<LastOpenedFile | null>,
 
   // Setup-completion flag, persisted to a FILE in main (origin-independent, so
   // it survives a local-server port change). Read synchronously at boot.

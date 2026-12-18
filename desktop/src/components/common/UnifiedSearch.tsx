@@ -8,7 +8,16 @@ import { useConversationLogStore } from '../../state/conversationLogStore'
 import { useProactiveLogStore } from '../../state/proactiveLogStore'
 import { useScreenContextStore } from '../../state/screenContextStore'
 import { useSearchNavStore } from '../../state/searchNavStore'
+import { useSettingsStore } from '../../state/settingsStore'
 import { privacyLogEntries } from '../../services/privacyLog'
+import {
+  searchConversations,
+  type ConversationSearchResult,
+} from '../../services/conversationSearch'
+import {
+  CONVERSATION_RANK_MAX_CANDIDATES,
+  CONVERSATION_SEARCH_SCAN_LIMIT,
+} from '../../../../shared/conversationSearchTypes'
 import {
   SEARCH_DEBOUNCE_MS,
   UnifiedSearchIndex,
@@ -41,6 +50,7 @@ const describe = (kind: SearchKind) =>
 
 function UnifiedSearch({ memories }: { memories: SentinelMemory[] }) {
   const turns = useConversationLogStore((state) => state.turns)
+  const conversationHistory = useSettingsStore((state) => state.conversationHistory)
   const actions = useActionLogStore((state) => state.entries)
   const clipboard = useClipboardContextStore((state) => state.history)
   const editor = useEditorContextStore((state) => state.history)
@@ -51,8 +61,22 @@ function UnifiedSearch({ memories }: { memories: SentinelMemory[] }) {
   const [query, setQuery] = useState('')
   /** The query actually searched — `query` once typing has paused. */
   const [settled, setSettled] = useState('')
+  const [meaningBusy, setMeaningBusy] = useState(false)
+  const [meaningResult, setMeaningResult] = useState<ConversationSearchResult | null>(null)
+  const meaningAbort = useRef<AbortController | null>(null)
+  const meaningSeq = useRef(0)
   const debounced = useMemo(() => createDebounced((value: string) => setSettled(value), SEARCH_DEBOUNCE_MS), [])
-  useEffect(() => () => debounced.cancel(), [debounced])
+  useEffect(() => () => {
+    debounced.cancel()
+    meaningAbort.current?.abort()
+  }, [debounced])
+
+  useEffect(() => {
+    meaningAbort.current?.abort()
+    meaningAbort.current = null
+    setMeaningBusy(false)
+    setMeaningResult(null)
+  }, [settled, conversationHistory])
 
   const inputRef = useRef<HTMLInputElement | null>(null)
   const resultsRef = useRef<HTMLDivElement | null>(null)
@@ -67,13 +91,38 @@ function UnifiedSearch({ memories }: { memories: SentinelMemory[] }) {
   const index = useRef<UnifiedSearchIndex | null>(null)
   if (index.current === null) index.current = new UnifiedSearchIndex()
 
+  const activeTurns = useMemo(() => (conversationHistory ? turns : []), [conversationHistory, turns])
+
   const result = useMemo(() => {
     const current = index.current!
-    current.setConversations(turns)
+    current.setConversations(activeTurns)
     current.setMemories(memories)
     current.setPrivacy(privacyEntries)
     return current.search(settled)
-  }, [turns, memories, privacyEntries, settled])
+  }, [activeTurns, memories, privacyEntries, settled])
+
+  const runMeaningSearch = async () => {
+    const q = settled.trim()
+    if (!q || !conversationHistory) return
+    meaningAbort.current?.abort()
+    const controller = new AbortController()
+    meaningAbort.current = controller
+    const seq = ++meaningSeq.current
+    setMeaningBusy(true)
+    try {
+      const res = await searchConversations(turns, q, {
+        enabled: conversationHistory,
+        allowLlmRanking: true,
+        forceLlmRanking: true,
+        signal: controller.signal,
+      })
+      if (meaningSeq.current === seq && !controller.signal.aborted) {
+        setMeaningResult(res)
+      }
+    } finally {
+      if (meaningSeq.current === seq) setMeaningBusy(false)
+    }
+  }
 
   const onChange = (value: string) => {
     setQuery(value)
@@ -128,7 +177,9 @@ function UnifiedSearch({ memories }: { memories: SentinelMemory[] }) {
   const status = !searching
     ? ''
     : result.total === 0
-    ? `No matches for “${settled.trim()}” on this PC.`
+    ? conversationHistory
+      ? `No matches for “${settled.trim()}” on this PC.`
+      : `No matches for “${settled.trim()}” on this PC. Conversation history is turned off in Settings, so past conversations are not being searched.`
     : `${result.total} match${result.total === 1 ? '' : 'es'}: ` +
       result.groups.map((group) => `${group.total} in ${describe(group.kind)}`).join(', ') +
       '.'
@@ -141,7 +192,8 @@ function UnifiedSearch({ memories }: { memories: SentinelMemory[] }) {
         </h4>
         <p className="section-sub mt-1">
           Past conversations, what Sentinel remembers, and the privacy log — all at once, and all
-          from data already on this device. Searching never sends anything anywhere.
+          from data already on this device. Typing stays local; you can also choose to rank past
+          conversations by rough meaning.
         </p>
       </div>
 
@@ -173,6 +225,82 @@ function UnifiedSearch({ memories }: { memories: SentinelMemory[] }) {
         {status}
         {searching && result.total > 0 ? ` Searched in ${result.elapsedMs < 1 ? '<1' : Math.round(result.elapsedMs)} ms.` : ''}
       </div>
+
+      {searching && !conversationHistory && (
+        <p
+          role="status"
+          data-testid="unified-search-history-off"
+          className="ds-well mt-2.5 border-dashed px-3.5 py-2.5 text-xs leading-relaxed text-secondary"
+        >
+          Conversation history is turned off in Settings, so past conversations aren&apos;t being
+          logged or searched. Turn it on in Conversation history below to search chats.
+        </p>
+      )}
+
+      {searching && conversationHistory && turns.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void runMeaningSearch()}
+            disabled={meaningBusy}
+            data-testid="unified-search-meaning-btn"
+            className="ds-btn ds-btn-secondary ds-btn-sm"
+          >
+            {meaningBusy ? 'Searching conversations by meaning…' : 'Search conversations by meaning'}
+          </button>
+          <span className="text-xs text-muted">
+            Scans up to {CONVERSATION_SEARCH_SCAN_LIMIT} recent turns; sends at most {CONVERSATION_RANK_MAX_CANDIDATES} short excerpts if online.
+          </span>
+        </div>
+      )}
+
+      {searching && meaningResult && (
+        <div data-testid="unified-search-meaning-results" className="mt-3">
+          <div className="mb-2 flex items-center gap-2">
+            <span className="ds-eyebrow">Conversations by meaning</span>
+            <span className="ds-badge ds-badge-neutral font-mono tabular-nums">
+              {meaningResult.hits.length}
+              {meaningResult.resultCapped ? ` of ${meaningResult.totalMatches}` : ''}
+            </span>
+          </div>
+          {meaningResult.hits.length === 0 ? (
+            <p className="ds-well px-3.5 py-2.5 text-xs text-secondary">{meaningResult.spoken}</p>
+          ) : (
+            <ul className="grid gap-2">
+              {meaningResult.hits.map((hit) => (
+                <li key={hit.id} className="list-none">
+                  <button
+                    type="button"
+                    data-search-hit
+                    data-kind="conversation"
+                    data-target={hit.id}
+                    data-testid="unified-search-meaning-hit"
+                    onClick={() => {
+                      useSearchNavStore.getState().jump('conversation', hit.id)
+                      debounced.flush('')
+                      setQuery('')
+                    }}
+                    className="ds-well w-full px-3.5 py-2.5 text-left transition hover:border-line-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <span className="block text-xs text-muted">
+                      {hit.role === 'user' ? 'You said' : 'Sentinel replied'} · {hit.dateLabel}
+                    </span>
+                    <span className="mt-1 block break-words text-sm leading-relaxed text-primary">
+                      {hit.snippet}
+                    </span>
+                    {hit.context && (
+                      <span className="mt-1 block break-words text-xs leading-relaxed text-muted">
+                        {hit.context.role === 'user' ? 'You: ' : 'Sentinel: '}
+                        {hit.context.text}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {searching && result.total > 0 && (
         <div

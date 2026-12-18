@@ -30,6 +30,19 @@ let startTimer: number | null = null
 let drainingRun = 0
 let generation = 0
 const queue: DueReminder[] = []
+const dueListeners = new Set<(due: DueReminder) => void>()
+
+/** Subscribe to due reminders collected from the main-process scheduler. */
+export function onDueReminder(listener: (due: DueReminder) => void): () => void {
+  dueListeners.add(listener)
+  return () => {
+    dueListeners.delete(listener)
+  }
+}
+
+export function isReminderAlertsActive(): boolean {
+  return stopListening !== null
+}
 
 /** The same rule as everything else Sentinel says first: opted in, not quiet hours, not in focus mode. */
 export function canSpeakUnprompted(state = useSettingsStore.getState()): boolean {
@@ -109,12 +122,23 @@ async function drain(run: number): Promise<void> {
 async function collect(run: number): Promise<void> {
   const take = window.senti?.reminderTakeDue
   if (typeof take !== 'function') return
+  let due: DueReminder[]
   try {
-    const due = await take()
-    if (run !== generation || !Array.isArray(due)) return
+    const taken = await take()
+    if (run !== generation || !Array.isArray(taken)) return
+    due = taken
     queue.push(...due)
   } catch {
     return
+  }
+  for (const item of due) {
+    for (const listener of dueListeners) {
+      try {
+        listener(item)
+      } catch {
+        // Never let a listener failure block spoken reminder alerts.
+      }
+    }
   }
   void drain(run)
 }

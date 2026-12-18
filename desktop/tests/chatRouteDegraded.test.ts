@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { POST } from '../../dashboard/app/api/device/chat/route'
+import { POST as conversationSearchPost } from '../../dashboard/app/api/device/conversation-search/route'
 import { POST as vision } from '../../dashboard/app/api/device/vision/route'
 
 /**
@@ -14,7 +15,7 @@ const { model, speech, web, describeImage } = vi.hoisted(() => ({
 vi.mock('next/server', () => ({ NextResponse: Response }))
 vi.mock('@/lib/deviceAuth', () => ({ authenticateDevice: async () => ({ ok: true, device: { id: 'pc', userId: 'u' } }), NO_STORE: {} }))
 vi.mock('@/lib/prisma', () => ({ prisma: { user: { findUnique: async () => null }, device: { findMany: async () => [] } } }))
-vi.mock('@/lib/llm', () => ({ llmChatRich: model }))
+vi.mock('@/lib/llm', () => ({ llmChatRich: model, llmEnabled: true }))
 vi.mock('@/lib/tts', () => ({ generateSpeech: speech }))
 vi.mock('@/lib/websearch', () => ({ webSearchEnabled: true, answerFromWeb: web }))
 vi.mock('@/lib/vision', () => ({ describeImage, describeScreenContext: vi.fn() }))
@@ -172,4 +173,65 @@ it('forwards daily_briefing tool calls and yesterday recent_changes windows to t
     name: 'recent_changes',
     args: { window: 'yesterday', full_list: false },
   })
+})
+
+it('forwards bounded search_conversations tool calls and caps conversation-search ranking requests', async () => {
+  model.mockResolvedValueOnce({
+    text: '',
+    toolCall: {
+      name: 'search_conversations',
+      args: { query: 'auto-updater', limit: 99, ignored: 'nope' },
+    },
+  })
+
+  const chatRes = await chat('when did I ask about the auto-updater?')
+  expect(chatRes.status).toBe(200)
+  expect(chatRes.body.reply).toBe('Searching your past conversations.')
+  expect(chatRes.body.action).toEqual({
+    name: 'search_conversations',
+    args: { query: 'auto-updater', limit: 8 },
+  })
+
+  model.mockResolvedValueOnce({
+    text: '{"ids":["c-2","hallucinated","c-1","c-2","c-3"]}',
+    toolCall: null,
+  })
+  const candidates = Array.from({ length: 25 }, (_, i) => ({
+    id: `c-${i + 1}`,
+    role: 'user',
+    date: 'Dec 12, 2026',
+    text: `Excerpt ${i + 1} ${'a'.repeat(300)}`,
+  }))
+  const rankRes = await conversationSearchPost(
+    new Request('http://localhost/api/device/conversation-search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'auto-updater', candidates, limit: 2 }),
+    }),
+  )
+  expect(rankRes.status).toBe(200)
+  expect(await rankRes.json()).toEqual({ ids: ['c-2', 'c-1'], usedLlm: true })
+  // Total character budget (3,600 chars) caps 240-char candidates at 15 items.
+  const sentPrompt = String(model.mock.calls.at(-1)?.[0]?.messages?.[0]?.content ?? '')
+  expect(sentPrompt).toContain('"c-15"')
+  expect(sentPrompt).not.toContain('"c-16"')
+
+  // Short candidates still hit the 16-candidate count cap.
+  model.mockResolvedValueOnce({ text: '{"ids":["s-16"]}', toolCall: null })
+  const shortCandidates = Array.from({ length: 20 }, (_, i) => ({
+    id: `s-${i + 1}`,
+    role: 'user',
+    date: 'Dec 12, 2026',
+    text: `Short excerpt ${i + 1}`,
+  }))
+  const shortRes = await conversationSearchPost(
+    new Request('http://localhost/api/device/conversation-search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'auto-updater', candidates: shortCandidates, limit: 5 }),
+    }),
+  )
+  expect(shortRes.status).toBe(200)
+  expect(await shortRes.json()).toEqual({ ids: ['s-16'], usedLlm: true })
+  const shortPrompt = String(model.mock.calls.at(-1)?.[0]?.messages?.[0]?.content ?? '')
+  expect(shortPrompt).toContain('"s-16"')
+  expect(shortPrompt).not.toContain('"s-17"')
 })

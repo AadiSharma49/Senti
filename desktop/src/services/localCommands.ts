@@ -1,5 +1,6 @@
 import { runAction, runLocalAppAction } from './actions'
 import type { Reply } from './assistantService'
+import { parseConversationSearchQuery } from './conversationSearch'
 import { isDailyBriefingQuery } from './dailyBriefing'
 import { deviceLang } from './greetingService'
 import {
@@ -12,6 +13,7 @@ import {
 import { parseReminderCommand, type ReminderCommand } from './reminderParse'
 import { answerReminderCommand } from './reminders'
 import { findMacroByName, useMacroStore } from '../state/macroStore'
+import { useQuickCommandStore } from '../state/quickCommandStore'
 
 /**
  * localCommands — the fast path that never reaches the model.
@@ -38,12 +40,16 @@ export type LocalCommand =
   | { kind: 'battery' }
   | { kind: 'volume' }
   | { kind: 'screenshot' }
+  /** Open the quick-command palette. The choosing and the running happen there, still without the model. */
+  | { kind: 'quick_command' }
   /** Set, list or cancel a reminder, timer or alarm — or one whose time was not understood. */
   | { kind: 'reminder'; command: ReminderCommand }
   /** Read-only plain-language summary of recent additions to memories, macros, and reminders. */
   | { kind: 'recent_changes'; window: RecentTimeWindow; fullList: boolean }
   /** On-demand spoken/text daily briefing ("give me my briefing"). */
   | { kind: 'daily_briefing' }
+  /** Search past conversations by keyword or rough meaning ("find when I asked about the auto-updater"). */
+  | { kind: 'search_conversations'; query: string }
   /** A one-line remark that needs a one-line answer, not a task. */
   | { kind: 'casual'; mood: CasualMood }
   | { kind: 'open_app'; app: string }
@@ -161,6 +167,18 @@ const withoutPoliteTail = (text: string) => text.replace(/[,.!?;]+$/, '').replac
 const hits = (patterns: RegExp[], text: string): boolean => patterns.some((p) => p.test(text))
 
 /**
+ * "quick command", "quick commands", "open the command palette". Anchored
+ * like everything here, and matched before the open/close app patterns, so
+ * "open quick commands" opens the palette rather than an app of that name.
+ */
+const QUICK_COMMAND_PATTERNS = [
+  /^(?:quick|quickly) commands?$/,
+  /^(?:open|show|bring up) (?:the |my )?(?:quick )?commands?$/,
+  /^(?:open|show|bring up) (?:the |my )?command palette$/,
+  /^command palette$/,
+]
+
+/**
  * One-line remarks that are conversation, not a task: thanks, a compliment, a
  * laugh. Each entry is the WHOLE utterance, so "thanks for the help, now open
  * Chrome" is still a real request and reaches the model.
@@ -186,6 +204,7 @@ export function matchLocalCommand(raw: string, macroNames: readonly string[] = [
   if (hits(DATE_PATTERNS, text)) return { kind: 'date' }
   if (hits(BATTERY_PATTERNS, text)) return { kind: 'battery' }
   if (hits(VOLUME_PATTERNS, text)) return { kind: 'volume' }
+  if (hits(QUICK_COMMAND_PATTERNS, withoutPoliteTail(text))) return { kind: 'quick_command' }
 
   const shot = withoutPoliteTail(text)
   if (hits(SCREENSHOT_PATTERNS, shot)) return { kind: 'screenshot' }
@@ -199,6 +218,9 @@ export function matchLocalCommand(raw: string, macroNames: readonly string[] = [
   if (recent) return { kind: 'recent_changes', window: recent.window, fullList: recent.fullList }
 
   if (isDailyBriefingQuery(raw)) return { kind: 'daily_briefing' }
+
+  const conversationSearch = parseConversationSearchQuery(raw)
+  if (conversationSearch) return { kind: 'search_conversations', query: conversationSearch.query }
 
   const macro = matchMacroTrigger(text, macroNames)
   if (macro) return { kind: 'run_macro', name: macro }
@@ -323,6 +345,11 @@ export async function answerLocalCommand(raw: string, signal?: AbortSignal): Pro
       return batteryReply()
     case 'volume':
       return volumeReply()
+    case 'quick_command':
+      // Private on purpose: "quick command" is a way of driving Sentinel,
+      // not something worth keeping in the conversation history.
+      useQuickCommandStore.getState().setOpen(true)
+      return { ...localReply('Quick commands are open.'), private: true }
     case 'casual': {
       const pool = CASUAL_REPLIES[command.mood]
       return localReply(pool[Math.floor(Math.random() * pool.length)])
@@ -363,6 +390,14 @@ export async function answerLocalCommand(raw: string, signal?: AbortSignal): Pro
     case 'daily_briefing': {
       try {
         const outcome = await runAction({ name: 'daily_briefing', args: {} }, 'voice', signal)
+        return outcome ? { ...localReply(outcome), private: true } : null
+      } catch {
+        return null
+      }
+    }
+    case 'search_conversations': {
+      try {
+        const outcome = await runAction({ name: 'search_conversations', args: { query: command.query } }, 'voice', signal)
         return outcome ? { ...localReply(outcome), private: true } : null
       } catch {
         return null

@@ -24,6 +24,7 @@ export { NO_STORE }
 /** Per-route budgets. Vision and chat hit paid external LLM/TTS APIs, so they are tight. */
 export const LIMITS = {
   chat: { limit: 20, windowMs: 60_000 },
+  conversationSearch: { limit: 20, windowMs: 60_000 },
   greeting: { limit: 20, windowMs: 60_000 },
   policy: { limit: 60, windowMs: 60_000 },
   /**

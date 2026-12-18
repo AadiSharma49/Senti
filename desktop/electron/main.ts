@@ -47,6 +47,8 @@ import { AutoUpdater, launchUnattendedInstaller, type AuthenticodeResult } from 
 import { proactivePreferences } from './proactivePreferences'
 import { conversationLogStore } from './conversationLog'
 import { createBackupStore } from './backup'
+import { LastFileStore } from './lastFile'
+import { createQuickCommandHotkey } from './quickCommandHotkey'
 import { createSettingsTransfer } from './settingsTransfer'
 import { BACKUP_LIMITS } from '../../shared/backupTypes'
 import { fetchWithDeadline, type TransportResult } from './apiTransport'
@@ -385,6 +387,9 @@ function virtualDesktopBounds(): { x: number; y: number; width: number; height: 
 }
 
 const setupFlagFile = () => path.join(app.getPath('userData'), 'setup.json')
+
+/** The last file opened in its application, for the "open last file" quick command. */
+const lastOpenedFile = new LastFileStore({ file: () => path.join(app.getPath('userData'), 'last-file.json') })
 
 function readSetupFlag(): boolean {
   try {
@@ -957,7 +962,8 @@ async function openFolder(inputRaw: unknown): Promise<{ ok: boolean; label?: str
  */
 async function openFile(inputRaw: unknown): Promise<{ ok: boolean; label?: string; count?: number; error?: string }> {
   if (!isSafeMainAction('open_file')) return { ok: false, error: 'denied' }
-  const resolved = resolveOpenFileTarget(inputRaw, allowedUserRoots())
+  const roots = allowedUserRoots()
+  const resolved = resolveOpenFileTarget(inputRaw, roots)
   if (!resolved.ok) {
     return resolved.error === 'not-found'
       ? { ok: false, error: 'not-found', count: 0 }
@@ -967,6 +973,8 @@ async function openFile(inputRaw: unknown): Promise<{ ok: boolean; label?: strin
   try {
     const openErr = await shell.openPath(resolved.fullPath)
     if (openErr) return { ok: false, error: 'launch-failed' }
+    // Now, and only now, it is the file the user last opened.
+    lastOpenedFile.remember(resolved.fullPath, resolved.root, roots)
     return { ok: true, label: resolved.label, count: resolved.count }
   } catch {
     return { ok: false, error: 'launch-failed' }
@@ -1769,6 +1777,28 @@ async function apiRequest(opts: {
 const TALK_SHORTCUT = 'CommandOrControl+Shift+Space'
 // Get back to the desktop without losing work; closing has its own target-bound approval flow.
 const DESKTOP_SHORTCUT = 'CommandOrControl+Shift+Q'
+// Quick commands from anywhere. "Ctrl+Shift+." is unbound in VS Code, the
+// browsers and Office, so taking it globally takes nothing away from them.
+const QUICK_COMMAND_SHORTCUT = 'CommandOrControl+Shift+Period'
+
+/**
+ * Registers the quick-command hotkey. Pressing it — or choosing "Quick
+ * commands" from the tray — only tells the window; the palette, and every
+ * check before an action runs, lives in the renderer.
+ */
+const quickCommandHotkey = createQuickCommandHotkey({
+  accelerator: QUICK_COMMAND_SHORTCUT,
+  register: (accelerator, onPressed) => globalShortcut.register(accelerator, onPressed),
+  unregister: (accelerator) => globalShortcut.unregister(accelerator),
+  onPressed: () => openQuickCommands(),
+})
+
+/** Tell the window to open the palette. Ignored there until first-run setup is complete. */
+function openQuickCommands(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (windowMode === 'setup') return
+  mainWindow.webContents.send('senti:quick-command')
+}
 
 function waitForVite(url: string, timeout = 15000): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -2011,6 +2041,10 @@ app.whenReady().then(async () => {
   } catch {
     // ignore if the accelerator is taken by another app
   }
+
+  // Quick commands from anywhere. On until the user switches it off in
+  // Settings; if another program owns the combination it simply stays off.
+  quickCommandHotkey.enable(true)
 
   // Start with Windows — but only for a real install. In development this
   // would register the Electron dev binary in the user's startup list.
@@ -2480,6 +2514,12 @@ ipcMain.handle('senti:serve-read', (_e: unknown, root: unknown, rel: unknown) =>
   JSON.stringify(readRemoteFile(String(root ?? ''), String(rel ?? ''), allowedUserRoots()))
 )
 ipcMain.handle('senti:open-file', (_e: unknown, target: unknown) => openFile(target))
+/** The last file opened in its application, for the "open last file" quick command. Refused reads as "none". */
+ipcMain.handle('senti:last-opened-file', (e) => (trustedBridgeCaller(e) ? lastOpenedFile.current() : null))
+/** Switch the quick-command hotkey on or off. False when the combination is taken by another program. */
+ipcMain.handle('senti:quick-command-hotkey', (e, enable: unknown) =>
+  trustedBridgeCaller(e) && typeof enable === 'boolean' ? quickCommandHotkey.enable(enable) : false,
+)
 // Reading ONE document the user asked about. The renderer has already asked
 // them about this specific file; main resolves it inside the shared roots,
 // parses it, and returns a single capped chunk — never the whole file.
@@ -2813,6 +2853,10 @@ function updateTrayMenu(): void {
       },
     },
     { type: 'separator' },
+    {
+      label: 'Quick commands',
+      click: () => openQuickCommands(),
+    },
     reminderItem,
     {
       label: 'Stop screen capture and remote control',
@@ -3098,6 +3142,7 @@ function showProactiveToast(title: unknown, body: unknown): boolean {
   const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 120) : ''
   const cleanBody = typeof body === 'string' ? body.trim().slice(0, 500) : ''
   if (!cleanTitle || !cleanBody) return false
+  if (mainWindow && !mainWindow.isDestroyed()) return true
   try {
     const ready = typeof app.isReady !== 'function' || app.isReady()
     if (ready && typeof Notification?.isSupported === 'function' && Notification.isSupported()) {
@@ -3121,6 +3166,7 @@ ipcMain.on('senti:notify-proactive', (event, title: unknown, body: unknown) => {
 })
 
 function showReminderToast(due: Omit<DueReminder, 'speak'>): void {
+  if (mainWindow && !mainWindow.isDestroyed()) return
   try {
     if (!Notification.isSupported()) return
     const { title, body } = reminderAlert(due)

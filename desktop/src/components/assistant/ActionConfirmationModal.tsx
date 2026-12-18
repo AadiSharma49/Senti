@@ -116,7 +116,7 @@ export default function ActionConfirmationModal() {
         <div className="flex items-center justify-between gap-2">
           <span className="ds-eyebrow">Confirm desktop action</span>
           <span className="ds-badge ds-badge-neutral font-mono uppercase tracking-[0.1em]">
-            {pending.source === 'remote' ? 'From remote' : pending.source === 'macro' ? 'Macro' : 'Voice'}
+            {pending.source === 'remote' ? 'From remote' : pending.source === 'macro' ? 'Macro' : pending.source === 'quick' ? 'Quick command' : 'Voice'}
           </span>
         </div>
 

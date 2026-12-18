@@ -122,6 +122,19 @@ let reopening = false
 let starting = false
 let deviceChangeTimer: number | null = null
 
+export const MIC_MUTED_KEY = 'senti:micMuted'
+
+const readMicMuted = (): boolean => {
+  try {
+    return localStorage.getItem(MIC_MUTED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** Module-level twin of the store's `muted`, so `start` can refuse without a store read. */
+let micMuted = readMicMuted()
+
 /** True while a conversation is open (every utterance is for Senti). */
 let inConversation = false
 /** Only unanswered automatic invitations are owned by the proactive caller. */
@@ -173,9 +186,17 @@ export interface WakeStore {
    * up", "go away", "close") hides it again.
    */
   hidden: boolean
+  /**
+   * The microphone is closed on purpose, from a quick command, until it is
+   * unmuted. Sentinel keeps running; it simply hears nothing. Kept across
+   * restarts, because a muted microphone should not come back on its own.
+   */
+  muted: boolean
 
   start: () => Promise<void>
   stop: () => void
+  /** Close or reopen the microphone. Returns one line saying what happened. */
+  setMicMuted: (muted: boolean) => Promise<string>
   /** Re-open the microphone after the user picks a different one. */
   switchMic: () => Promise<void>
   /** No signal for manual engagement; automatic invitations are revocable until answered. */
@@ -401,9 +422,13 @@ export const useWakeStore = create<WakeStore>((set, get) => ({
   micThreshold: 0,
   speaking: false,
   hidden: false,
+  muted: readMicMuted(),
 
   start: async () => {
     if (get().state !== 'off' || starting) return
+    // Muted is muted: nothing restarts the microphone — not a plug-in event,
+    // not a different microphone being chosen — until it is unmuted.
+    if (micMuted) return
     // The microphone is only ever opened for an explicitly granted voice
     // permission — never on a fresh install that hasn't been through the
     // permission flow, and never after the user declined it.
@@ -532,6 +557,37 @@ export const useWakeStore = create<WakeStore>((set, get) => ({
 
   dismiss: () => {
     dismissSenti()
+  },
+
+  setMicMuted: async (muted) => {
+    if (muted === micMuted) {
+      return muted ? 'The microphone is already muted.' : 'The microphone is not muted.'
+    }
+    micMuted = muted
+    try {
+      localStorage.setItem(MIC_MUTED_KEY, muted ? '1' : '0')
+    } catch {
+      // Muted for this session only.
+    }
+    if (muted) {
+      // The ordinary stop: it closes the capture, ends any conversation and
+      // reports the end of a turn to the dashboard, exactly as switching
+      // "Listen for its name" off would.
+      get().stop()
+      set({ muted: true, status: 'Microphone muted. Sentinel is not listening until you unmute it.' })
+      return 'Microphone muted. Sentinel is no longer listening.'
+    }
+    set({ muted: false })
+    // Reopening is held to the same condition as every other start: the
+    // permission must be on. Unmuting never switches a permission on.
+    if (!micCaptureAllowed(useSettingsStore.getState())) {
+      set({ status: 'Microphone unmuted, but listening is switched off in Settings.' })
+      return 'Microphone unmuted. Listening is switched off in Settings.'
+    }
+    await get().start()
+    return get().state === 'listening'
+      ? 'Microphone unmuted. Listening again.'
+      : get().status
   },
 
   restore: () => {
@@ -834,6 +890,7 @@ async function handleTurn(text: string, active: ActiveUtterance): Promise<void> 
     actionName === 'remember' ||
     actionName === 'recent_changes' ||
     actionName === 'daily_briefing' ||
+    actionName === 'search_conversations' ||
     actionName === 'read_document'
   const editorResult = !!actionName && isEditorAction(actionName)
   const localOnly = editorResult || privateResult || !!(reply.localOnly || reply.private)

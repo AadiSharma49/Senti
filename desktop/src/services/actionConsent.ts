@@ -3,12 +3,16 @@ import { recordActionAttempt, type ActionAttemptStatus, type ActionRejectionReas
 import { useSettingsStore } from '../state/settingsStore'
 import { ACTION_LABELS, ACTION_PERMISSIONS, DENIED_PHRASE, isActionAllowed, isKnownSafeAction } from './actionPermissions'
 
-/** Who asked: a voice turn, another device, or a macro replaying recorded steps. */
-export type ActionSource = 'voice' | 'remote' | 'macro'
+/**
+ * Who asked: a voice turn, another device, a macro replaying recorded steps,
+ * or the quick-command palette.
+ */
+export type ActionSource = 'voice' | 'remote' | 'macro' | 'quick'
 
 const ENDED_TEXT: Record<ActionSource, string> = {
   remote: 'Remote access ended before this action could run.',
   macro: 'The macro was stopped before this step could run.',
+  quick: 'The quick command was closed before this action could run.',
   voice: 'The voice request ended before this action could finish.',
 }
 

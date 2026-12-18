@@ -180,8 +180,8 @@ click-through.
 origin. A voice-turn stop or a remote unlink invalidates pending dispatch;
 receipts retry acknowledgements without rerunning a command in the same
 renderer and pairing. Receipts do not survive a process restart. Entries carry
-an ID, timestamp, action, source (`voice`, `remote`, or
-`local`), status (`executed`, `rejected`, or `failed`), outcome, and a reason
+an ID, timestamp, action, source (`voice`, `remote`, `local`,
+`macro`, or `quick`), status (`executed`, `rejected`, or `failed`), outcome, and a reason
 where applicable. It is a recent activity view, not a complete native or
 background event ledger. Clipboard previews share the ID, timestamp, and
 status of the corresponding read audit but hold the request and short preview
@@ -362,6 +362,87 @@ so the turn still ends by saying which step it stopped at. A step that is not
 the result (`completed | cancelled | failed | denied`, step index) is written
 back through `senti:macro-record-run`.
 
+### Quick commands
+
+The palette (`QuickCommandPalette.tsx`) offers a short list of things Sentinel
+can do at once, with no model involved. It is opened by a global hotkey
+(`Ctrl+Shift+.`, `QUICK_COMMAND_SHORTCUT` in `main.ts`), by **Quick commands**
+in the tray menu, or by saying "quick command" — one of the anchored local
+phrases in `localCommands.ts`. Opening it runs nothing.
+
+`services/quickCommands.ts` holds the catalog and the rules. An entry is one of
+two kinds:
+
+| Kind | What it is | How it runs |
+|---|---|---|
+| `action` | A desktop action that already exists | `runActionWithStatus(…, 'quick')`, the same dispatch a voice request uses |
+| `switch` | A Sentinel-side setting (microphone mute, focus mode, opening the Control Center) | Changes that setting and nothing else |
+
+The catalog can only name actions the sandboxed layer already allows.
+`isQuickCommandAction` is checked at run time, and a test cross-checks every
+entry against it: the action must be in `ACTION_PERMISSIONS`, must not be
+service-owned, and — if it is on the remote-command allowlist — its arguments
+must pass `validateCommand`. There is deliberately no power action.
+
+**The palette cannot loosen a gate.** An action meets the permission switch
+first, exactly as by voice. `ActionHooks.requireConfirmation` lets a caller ask
+for a prompt on top of the user's setting, never instead of it: the palette
+passes it for every entry in `SENSITIVE_ACTIONS`, so *Close the active window*,
+*Empty the Recycle Bin* and *Clean temporary files* always show the Allow /
+Deny prompt. Those three are also left out of the default list. The palette
+closes before the action starts, so the prompt is the only surface on screen.
+Every attempt is logged with the source `quick`, and the log store maps an
+unrecognised source to `voice`, so adding a source means adding it there too.
+
+**While another device is driving this PC, a quick command may restrict but
+not release.** Its injected keystrokes and clicks are the ones that reach the
+palette, so the switches follow the rule the Control Center already lives by
+(`remoteControlRefusal`): holding Sentinel and muting the microphone still
+work, while letting Sentinel act on its own again or unmuting it is refused
+until remote control ends. Actions need no extra rule — the Allow button
+cannot be pressed by remote input.
+
+**Open the last file.** Main remembers the last file it opened in
+`last-file.json` as `{ root, path, label }`: an allowlisted folder and a path
+relative to it, never a full path (`electron/lastFile.ts`). The command reads
+it over `senti:last-opened-file` and hands it back to the ordinary `open_file`
+action, where root, traversal, symlink and blocked-type checks all run again.
+A stored record that is not a plain file inside an allowlisted root reads as
+"none".
+
+**The microphone mute** lives in the wake store (`setMicMuted`). Muting is the
+ordinary stop; while muted, `start` returns at once, so no plug-in event or
+microphone change reopens it. The flag is kept in `localStorage` because a
+muted microphone should not come back on after a restart. Unmuting calls the
+normal `start`, which still requires the listening permission — it never
+switches one on.
+
+**"Toggle focus mode"** flips the proactive switch. Focus mode itself is
+detected, never configured (`shared/focusTypes.ts`); the switch is the one
+existing way to hold everything Sentinel does on its own until further notice.
+
+**The hotkey** is registered in main through `quickCommandHotkey.ts`, which
+keeps the registered/unregistered state straight and reports failure rather
+than throwing when another program owns the combination. The renderer asks for
+it to be registered or released over `senti:quick-command-hotkey` (a trusted
+caller only), on start-up and whenever the Settings switch changes; if the
+combination is taken, the **Quick commands** card says so.
+
+**The window.** In HUD mode the orb's window is a 132px click-through corner,
+so opening the palette calls `setHudInteractive(true)` — the same call the
+confirmation prompt relies on — and closing it calls `setHudInteractive(false)`,
+unless a confirmation prompt is now using the window, and shrinks a dormant orb
+back. The palette is ignored until first-run setup is complete.
+
+The choice of commands is saved in the renderer (`senti:quickCommands`) and
+normalised on read: unknown ids are dropped and the order is the catalog's.
+
+`tests/quickCommands.test.tsx` covers the hotkey, each kind of command, the
+permission refusal, the confirmation gate in both directions and the
+remote-control rule;
+`electron/__tests__` covers the last-file store, the hotkey registrar and the
+IPC guard.
+
 ### Search, conversation history, and the privacy log
 
 **Control Center → Search this PC** (`UnifiedSearch.tsx`) is one box over three
@@ -404,6 +485,25 @@ examines only the documents that can match), `tests/unifiedSearch.test.tsx`
 the box and the jumps, and `electron/__tests__/conversationLogIpc.test.ts`
 the file store.
 
+**Searching past conversations by keyword or rough meaning**
+(`shared/conversationSearchTypes.ts`, `desktop/src/services/conversationSearch.ts`,
+and `dashboard/app/api/device/conversation-search/route.ts`) reuses the exact
+same `conversations.json` log (`window.senti.conversationList()` /
+`useConversationLogStore`) rather than creating a second store. Users can ask
+by voice (anchored local parser in `localCommands.ts` or the model's
+`search_conversations` tool, both dispatched through `actions.ts` as a private
+result so search output is never re-logged or written to audit details) or click
+**Search conversations by meaning** in `UnifiedSearch.tsx` (typing in the box
+remains local-only). Consent comes from `useSettingsStore.conversationHistory`:
+when logging is disabled, search says so explicitly and neither scans turns nor
+calls the network. Scanning is capped to the newest 200 turns, results are
+capped (default 5, hard max 8), and when local keyword/stem/concept matching
+falls back to LLM-assisted ranking, both client and server enforce a hard cap of
+at most 16 candidate excerpts (240 chars each, 3,600 chars total) and filter
+returned IDs strictly to the sent shortlist. `tests/conversationSearch.test.ts`
+and `tests/conversationSearchUi.test.tsx` cover keyword matching, rough-meaning
+ranking, logging-disabled behaviour, and scan/LLM/result capping.
+
 **Proactive controls.** The desktop persists the master switch, local-time quiet
 hours, and the most recent 25 proactive actions in `userData/proactive.json`,
 independent of the renderer port. The renderer invalidates pending automatic
@@ -436,6 +536,28 @@ daily briefings and background screen watching. Proactive assistance resumes
 automatically when permitted, without replaying missed nudges. Safety prompts,
 requested reminder, alarm and timer notifications, and direct replies remain
 available.
+
+**Unified Notification Center (`shared/notificationTypes.ts`,
+`desktop/src/state/notificationStore.ts`,
+`desktop/src/services/notificationCenter.ts`,
+`desktop/src/components/assistant/NotificationCenter.tsx`,
+`desktop/src/components/common/NotificationCenterPanel.tsx`).** Replaces
+scattered HUD banners and live-window native toasts with a single notification
+panel surfaced both on the HUD (compact pill expanding to a dialog) and inside
+the Control Center. Rather than duplicating timers or polling,
+`startNotificationCenter()` subscribes directly to the four existing event
+sources: `onDueReminder` from `reminderAlerts.ts` (`senti:reminder-due` /
+`reminderTakeDue` formatted via `reminderAlert`), `useUpdateStore` snapshots
+(`available`, `downloading`, `ready`, upgrading versions in place and syncing
+deferrals via `deferUpdate`), and `useProactiveLogStore` entries classified into
+`daily-briefing` and `proactive-nudge` (excluding startup voice greetings and
+memory-learning audit rows). `isNotificationSuppressed({ quietHours, focusMode })`
+applies one consistent suppression gate across all four notification types —
+holding items whenever local quiet hours are active, focus mode has an active
+reason, or the initial foreground focus probe is still pending, and surfacing
+them once both clear. Each item supports independent read/unread toggling,
+individual snoozing with a single wakeup timer that resurfaces expired items as
+unread (held if suppression is active at expiry), and individual dismissal.
 
 ### Backup and restore
 
@@ -648,7 +770,7 @@ aspirational:
   `aria-hidden`.
 - **Confirmations own focus.** `ActionConfirmationModal`, the Control Center
   panel, the Update-ready prompt, the backup-restore and settings-import
-  previews, and the
+  previews, the quick-command palette, and the
   per-device remote-command confirmation trap/reach the safe control, close on
   Escape, and return focus to whatever opened them. `RemoteControlWindow` is a
   proper `role="dialog" aria-modal="true"` layer with its own Tab trap while it

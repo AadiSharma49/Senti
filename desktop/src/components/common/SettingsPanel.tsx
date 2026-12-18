@@ -40,10 +40,13 @@ import SettingsTransferSection from './SettingsTransferSection'
 import MemorySection from './MemorySection'
 import RemindersSection from './RemindersSection'
 import MacrosSection from './MacrosSection'
+import QuickCommandsSection from './QuickCommandsSection'
 import ProactiveControls from './ProactiveControls'
 import UpdateSection from './UpdateSection'
+import NotificationCenterPanel from './NotificationCenterPanel'
 import ConnectivityBadge, { ConnectivityNotice } from './ConnectivityBadge'
 import { useUpdateStore } from '../../state/updateStore'
+import { selectUnreadCount, useNotificationStore } from '../../state/notificationStore'
 import { useConversationLogStore } from '../../state/conversationLogStore'
 import type { SentinelMemory } from '../../vite-env'
 
@@ -129,6 +132,9 @@ export default function SettingsPanel() {
         return
       }
       if (e.key !== 'Tab') return
+      // A surface over the panel that manages its own keys — the quick-command
+      // palette — keeps the focus; the panel's Tab cycle is not its concern.
+      if (e.target instanceof HTMLElement && e.target.closest('[data-keep-open-on-escape]')) return
       const panel = panelRef.current
       if (!panel) return
       const focusable = Array.from(
@@ -167,6 +173,10 @@ export default function SettingsPanel() {
   const setShowWork = useSettingsStore((s) => s.setShowWork)
   const confirmActions = useSettingsStore((s) => s.confirmActions)
   const setConfirmActions = useSettingsStore((s) => s.setConfirmActions)
+  const quietHours = useSettingsStore((s) => s.quietHours)
+  const focusMode = useSettingsStore((s) => s.focusMode)
+  const notificationItems = useNotificationStore((s) => s.items)
+  const unreadNotifications = selectUnreadCount(notificationItems, { quietHours, focusMode })
   const updateSnapshot = useUpdateStore((s) => s.snapshot)
   const lastHeard = useWakeStore((s) => s.lastHeard)
   const wakeStatus = useWakeStore((s) => s.status)
@@ -511,6 +521,7 @@ export default function SettingsPanel() {
   const handleReset = () => {
     const ok = window.confirm('Reset this device? This re-runs first-time setup.')
     if (!ok) return
+    useNotificationStore.getState().reset()
     resetConfiguration()
     close()
   }
@@ -589,6 +600,22 @@ export default function SettingsPanel() {
         </div>
         <div className="flex items-center gap-2.5">
           <ConnectivityBadge />
+          <button
+            type="button"
+            data-testid="settings-header-notifications-pill"
+            onClick={() => document.getElementById('sentinel-notifications-title')?.scrollIntoView({ block: 'start' })}
+            className={`ds-badge transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              unreadNotifications > 0 ? 'ds-badge-accent' : 'ds-badge-neutral'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                unreadNotifications > 0 ? 'bg-accent' : 'bg-line-strong'
+              }`}
+            />
+            {unreadNotifications > 0 ? `Notifications (${unreadNotifications})` : 'Notifications'}
+          </button>
           {updateFeedUnavailable ? (
             <button
               type="button"
@@ -652,6 +679,10 @@ export default function SettingsPanel() {
         <ConnectivityNotice />
 
         <UnifiedSearch memories={memories} />
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <NotificationCenterPanel variant="section" />
+        </motion.section>
 
         {/* Never asked which mic to use (set up before Sentinel asked, or
             skipped it): ask here, first thing, rather than keep guessing. */}
@@ -860,6 +891,10 @@ export default function SettingsPanel() {
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <MacrosSection />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <QuickCommandsSection />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">

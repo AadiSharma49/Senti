@@ -2,7 +2,8 @@ import { useEffect } from 'react'
 import SetupWizard from './components/onboarding/SetupWizard'
 import WakeHud from './components/assistant/WakeHud'
 import ActionConfirmationModal from './components/assistant/ActionConfirmationModal'
-import UpdateReadyBanner from './components/assistant/UpdateReadyBanner'
+import QuickCommandPalette from './components/assistant/QuickCommandPalette'
+import NotificationCenter from './components/assistant/NotificationCenter'
 import ScreenShareIndicator from './components/assistant/ScreenShareIndicator'
 import ControlledBanner from './components/remote/ControlledBanner'
 import SettingsPanel from './components/common/SettingsPanel'
@@ -20,6 +21,7 @@ import { startClipboardSync, stopClipboardSync } from './services/clipboardSync'
 import { endControlSession, startRemoteHost, stopRemoteHost } from './services/remoteHost'
 import { startProactive, stopProactive, withProactivePermission } from './services/proactive'
 import { startReminderAlerts, stopReminderAlerts } from './services/reminderAlerts'
+import { startNotificationCenter } from './services/notificationCenter'
 import { useReminderStore } from './state/reminderStore'
 import { useMacroStore } from './state/macroStore'
 import { startFileHost, stopFileHost } from './services/fileHost'
@@ -98,7 +100,9 @@ function App() {
   useEffect(() => {
     const off = useReminderStore.getState().init()
     startReminderAlerts()
+    const stopNotifications = startNotificationCenter()
     return () => {
+      stopNotifications()
       off()
       stopReminderAlerts()
     }
@@ -248,8 +252,9 @@ function App() {
           Open Control Center
         </button>
       )}
+      <QuickCommandPalette />
       <ActionConfirmationModal />
-      <UpdateReadyBanner />
+      <NotificationCenter />
       <ScreenShareIndicator />
       <ControlledBanner />
       <SettingsPanel />

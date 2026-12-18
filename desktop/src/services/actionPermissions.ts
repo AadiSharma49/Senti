@@ -65,6 +65,7 @@ export const ACTION_PERMISSIONS: Record<string, PermissionKey | null> = {
   set_reminder: null,
   recent_changes: null,
   daily_briefing: null,
+  search_conversations: null,
   ...SERVICE_ACTION_PERMISSIONS,
 }
 
@@ -118,6 +119,7 @@ export const ACTION_LABELS: Record<string, string> = {
   set_reminder: 'Set reminder',
   recent_changes: 'Summarize recent changes',
   daily_briefing: 'Deliver daily briefing',
+  search_conversations: 'Search past conversations',
   list_reminders: 'List reminders',
   cancel_reminder: 'Cancel reminder',
   use_clipboard: 'Use clipboard',

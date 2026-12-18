@@ -116,6 +116,7 @@ describe('action permissions', () => {
       'remember',
       // Running a macro has no switch of its own: each step is authorized under its own permission.
       'run_macro',
+      'search_conversations',
       'set_reminder',
       'use_clipboard',
     ])

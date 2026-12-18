@@ -76,6 +76,15 @@ interface SentinelAPI {
   onOpenSettings: (cb: () => void) => () => void
   /** Tap-to-talk hotkey pressed — open a conversation. Returns unsubscribe. */
   onTalk: (cb: () => void) => () => void
+  /** Quick-command hotkey pressed — open the palette. Returns unsubscribe. */
+  onQuickCommand: (cb: () => void) => () => void
+  /** Switch the quick-command hotkey on or off. False when another program owns the key combination. */
+  setQuickCommandHotkey: (enable: boolean) => Promise<boolean>
+  /**
+   * The last file opened in its application: an allowlisted root plus a path
+   * relative to it. Opening it again goes through the normal `open_file` action.
+   */
+  lastOpenedFile: () => Promise<{ root: string; path: string; label: string } | null>
   /** Setup-completion flag read from a file at boot (survives port changes). */
   setupCompletedAtBoot: boolean
   persistSetupCompleted: (done: boolean) => Promise<boolean>
