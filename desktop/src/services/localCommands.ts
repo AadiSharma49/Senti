@@ -12,6 +12,9 @@ import {
 } from './recentChanges'
 import { parseReminderCommand, type ReminderCommand } from './reminderParse'
 import { answerReminderCommand } from './reminders'
+import { executeCustomShortcut } from './shortcutExecution'
+import { matchCustomShortcut, type CustomShortcut } from './shortcutMatcher'
+import { useCustomShortcutStore } from '../state/customShortcutStore'
 import { findMacroByName, useMacroStore } from '../state/macroStore'
 import { useQuickCommandStore } from '../state/quickCommandStore'
 
@@ -56,6 +59,8 @@ export type LocalCommand =
   | { kind: 'close_app'; app: string }
   /** Replay a stored macro by name — only ever one that exists, so "run my tests" stays unmatched. */
   | { kind: 'run_macro'; name: string }
+  /** User-defined custom voice/text trigger phrase mapped to an action or macro. */
+  | { kind: 'custom_shortcut'; shortcut: CustomShortcut }
 
 export type CasualMood = 'thanks' | 'praise' | 'laugh'
 
@@ -142,6 +147,42 @@ const OPEN_RE = /^(?:open|launch|start|pull up|bring up) (?:up )?(?:the |my |a |
 const CLOSE_RE = /^(?:close|quit|exit|kill) (?:down |out of |the |my |a |an )?(.+)$/
 
 /**
+ * Known built-in applications (mirroring main's `SAFE_APP_ALLOWLIST`, blocked
+ * shells, and Sentinel itself) so built-in "open Chrome" / "close Slack"
+ * phrases are recognized as reserved built-in app triggers while natural
+ * non-app phrases like "start my day" remain available for custom shortcuts.
+ */
+const BUILT_IN_KNOWN_APPS: ReadonlySet<string> = new Set([
+  'chrome', 'google chrome', 'edge', 'microsoft edge', 'firefox', 'brave',
+  'notepad', 'wordpad', 'calculator', 'calc', 'explorer', 'files', 'file explorer',
+  'task manager', 'settings', 'paint', 'snipping tool',
+  'spotify', 'discord', 'steam', 'code', 'vs code', 'vscode', 'visual studio code',
+  'slack', 'teams', 'zoom', 'vlc', 'obs', 'obs studio', 'notion', 'obsidian',
+  'figma', 'word', 'excel', 'powerpoint', 'outlook',
+  'youtube', 'google', 'gmail', 'github', 'chatgpt', 'whatsapp', 'maps',
+  'cmd', 'command prompt', 'powershell', 'windows powershell', 'pwsh',
+  'bash', 'git bash', 'sh', 'wsl', 'terminal', 'windows terminal', 'wt',
+  'regedit', 'registry editor', 'wscript', 'cscript', 'mshta', 'taskkill',
+  'senti', 'sentinel', 'control center',
+])
+
+function isBuiltInAppTarget(rawApp: string): boolean {
+  const cleaned = rawApp
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/ (?:app|application)$/, '')
+    .trim()
+  if (!cleaned) return false
+  if (BUILT_IN_KNOWN_APPS.has(cleaned)) return true
+  const compact = cleaned.replace(/[^a-z0-9]/g, '')
+  for (const known of BUILT_IN_KNOWN_APPS) {
+    if (known.replace(/[^a-z0-9]/g, '') === compact) return true
+  }
+  return false
+}
+
+/**
  * Screenshot requests, in the phrasing people actually use: "take a
  * screenshot", "grab my screen", "screenshot this". Like every pattern here
  * each one is anchored end to end, so "how do I take a screenshot", "my
@@ -188,12 +229,13 @@ const CASUAL_PRAISE = /^(?:(?:very |so |really )?(?:nice|good|great|cool|sweet|l
 const CASUAL_LAUGH = /^(?:ha(?:ha)*|he(?:he)*|hee(?:hee)*|lol(?:z)?(?: lol)*|lmao|lmfao|rofl)(?: (?:ha(?:ha)*|lol|thanks|thank you|nice|nice one|good job|great))*$/
 
 /**
- * Does this transcript ask for one of the local things — purely as text?
- *
- * Pure and synchronous on purpose: no IPC, no clock, no side effects, so the
- * whole table of accepts and rejects can be tested directly.
+ * Match only built-in exact local commands (excluding tentative open/close
+ * proposals for arbitrary unknown app names and excluding custom shortcuts).
  */
-export function matchLocalCommand(raw: string, macroNames: readonly string[] = []): LocalCommand | null {
+export function matchBuiltInExactCommand(
+  raw: string,
+  macroNames: readonly string[] = [],
+): Exclude<LocalCommand, { kind: 'open_app' | 'close_app' | 'custom_shortcut' }> | null {
   // "Well done" is a phrase of its own — not the filler "well" in front of
   // some other word, which the normalizer below would otherwise strip.
   if (/^[\s'"“]*well done[.!,;?]*$/i.test(raw)) return { kind: 'casual', mood: 'praise' }
@@ -228,6 +270,51 @@ export function matchLocalCommand(raw: string, macroNames: readonly string[] = [
   const casual = matchCasual(text)
   if (casual) return casual
 
+  return null
+}
+
+/** Match built-in open/close commands targeting a known allowlisted or reserved application. */
+export function matchBuiltInKnownAppCommand(
+  raw: string,
+): Extract<LocalCommand, { kind: 'open_app' | 'close_app' }> | null {
+  const text = withoutPoliteTail(normalize(raw))
+  if (!text) return null
+  const open = OPEN_RE.exec(text)
+  if (open) {
+    const app = open[1].trim()
+    if (isBuiltInAppTarget(app)) return { kind: 'open_app', app }
+  }
+  const close = CLOSE_RE.exec(text)
+  if (close) {
+    const app = close[1].trim()
+    if (isBuiltInAppTarget(app)) return { kind: 'close_app', app }
+  }
+  return null
+}
+
+/**
+ * Does this transcript ask for one of the local things — purely as text?
+ *
+ * Pure and synchronous on purpose: no IPC, no clock, no side effects, so the
+ * whole table of accepts and rejects can be tested directly.
+ */
+export function matchLocalCommand(
+  raw: string,
+  macroNames: readonly string[] = [],
+  customShortcuts: readonly CustomShortcut[] = useCustomShortcutStore.getState().shortcuts,
+): LocalCommand | null {
+  const exact = matchBuiltInExactCommand(raw, macroNames)
+  if (exact) return exact
+
+  const knownApp = matchBuiltInKnownAppCommand(raw)
+  if (knownApp) return knownApp
+
+  const shortcut = matchCustomShortcut(raw, customShortcuts)
+  if (shortcut) return { kind: 'custom_shortcut', shortcut }
+
+  const text = normalize(raw)
+  if (!text) return null
+
   // App commands are only ever a PROPOSAL: execution goes through the real
   // permission dial and the real OS resolver, and an app this machine doesn't
   // know (or isn't running) turns into null so the normal flow takes over.
@@ -250,7 +337,7 @@ export const CASUAL_REPLIES: Record<CasualMood, readonly string[]> = {
   laugh: ['Haha.', 'Ha!', 'Heh.'],
 }
 
-function matchCasual(text: string): LocalCommand | null {
+function matchCasual(text: string): Extract<LocalCommand, { kind: 'casual' }> | null {
   if (CASUAL_THANKS.test(text)) return { kind: 'casual', mood: 'thanks' }
   if (CASUAL_PRAISE.test(text)) return { kind: 'casual', mood: 'praise' }
   if (CASUAL_LAUGH.test(text)) return { kind: 'casual', mood: 'laugh' }
@@ -322,7 +409,12 @@ function followUpRecentChanges(raw: string): LocalCommand | null {
 
 export async function answerLocalCommand(raw: string, signal?: AbortSignal): Promise<Reply | null> {
   if (signal?.aborted) return null
-  const command = matchLocalCommand(raw, useMacroStore.getState().macros.map((m) => m.name)) ?? followUpRecentChanges(raw)
+  const command =
+    matchLocalCommand(
+      raw,
+      useMacroStore.getState().macros.map((m) => m.name),
+      useCustomShortcutStore.getState().shortcuts,
+    ) ?? followUpRecentChanges(raw)
   if (!command) return null
 
   switch (command.kind) {
@@ -414,6 +506,15 @@ export async function answerLocalCommand(raw: string, signal?: AbortSignal): Pro
       try {
         const result = await useMacroStore.getState().run(macro, signal)
         return signal?.aborted ? null : localReply(result.text)
+      } catch {
+        return null
+      }
+    }
+    case 'custom_shortcut': {
+      try {
+        const outcome = await executeCustomShortcut(command.shortcut, 'voice', signal)
+        if (signal?.aborted) return null
+        return { ...localReply(outcome.text), ...(outcome.private ? { private: true } : {}) }
       } catch {
         return null
       }

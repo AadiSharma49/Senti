@@ -1,8 +1,16 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useActionConfirmStore } from '../../state/actionConfirmStore'
+import { useCustomShortcutStore } from '../../state/customShortcutStore'
+import { useMacroStore } from '../../state/macroStore'
 import { useQuickCommandStore } from '../../state/quickCommandStore'
 import { useSettingsStore } from '../../state/settingsStore'
 import { useWakeStore } from '../../state/wakeStore'
+import {
+  describeShortcutTarget,
+  executeCustomShortcut,
+  filterCustomShortcutsForPalette,
+  type CustomShortcut,
+} from '../../services/customShortcuts'
 import { filterQuickCommands, loadQuickCommandConfig, quickCommandLabel, runQuickCommand, syncQuickCommandHotkey, type QuickCommand } from '../../services/quickCommands'
 
 /**
@@ -31,14 +39,47 @@ export function useQuickCommandTriggers(): void {
     const off = window.senti?.onQuickCommand?.(() => {
       if (useSettingsStore.getState().setupCompleted) useQuickCommandStore.getState().setOpen(true)
     })
+    // Outside Electron (e.g. Vite browser preview), let Ctrl+Shift+. open the palette directly.
+    const onBrowserKeyDown = (event: KeyboardEvent) => {
+      if (typeof window.senti?.onQuickCommand === 'function') return
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return
+      if (event.code !== 'Period' && event.key !== '.' && event.key !== '>') return
+      if (!useQuickCommandStore.getState().config.hotkey) return
+      if (!useSettingsStore.getState().setupCompleted) return
+      event.preventDefault()
+      useQuickCommandStore.getState().setOpen(true)
+    }
+    window.addEventListener('keydown', onBrowserKeyDown)
     // Which commands are offered is saved here in the window; the main
     // process is told which key combinations it should own.
     const config = loadQuickCommandConfig()
     useQuickCommandStore.getState().setConfig(config)
+    useCustomShortcutStore.getState().refresh()
     void syncQuickCommandHotkey(config.hotkey)
-    return () => off?.()
+    return () => {
+      window.removeEventListener('keydown', onBrowserKeyDown)
+      off?.()
+    }
   }, [])
 }
+
+type PaletteEntry =
+  | {
+      kind: 'quick'
+      key: string
+      dataCommand: string
+      label: string
+      detail: string
+      command: QuickCommand
+    }
+  | {
+      kind: 'shortcut'
+      key: string
+      dataCommand: string
+      label: string
+      detail: string
+      shortcut: CustomShortcut
+    }
 
 export default function QuickCommandPalette() {
   useQuickCommandTriggers()
@@ -46,6 +87,8 @@ export default function QuickCommandPalette() {
   const notice = useQuickCommandStore((s) => s.notice)
   const noticeSeq = useQuickCommandStore((s) => s.noticeSeq)
   const config = useQuickCommandStore((s) => s.config)
+  const shortcuts = useCustomShortcutStore((s) => s.shortcuts)
+  const macros = useMacroStore((s) => s.macros)
   const confirmQueue = useActionConfirmStore((s) => s.queueLength)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
@@ -56,7 +99,40 @@ export default function QuickCommandPalette() {
   const listId = useId()
   const titleId = useId()
 
-  const commands = useMemo(() => filterQuickCommands(config, query), [config, query])
+  const entries = useMemo<PaletteEntry[]>(() => {
+    const builtIn: PaletteEntry[] = filterQuickCommands(config, query).map((command) => ({
+      kind: 'quick',
+      key: command.id,
+      dataCommand: command.id,
+      label: quickCommandLabel(command),
+      detail: command.detail,
+      command,
+    }))
+    if (shortcuts.length === 0) return builtIn
+
+    const { shortcuts: matchedShortcuts, exactMatchId } = filterCustomShortcutsForPalette(shortcuts, query, macros)
+    const customEntries: PaletteEntry[] = matchedShortcuts.map((shortcut) => {
+      const desc = describeShortcutTarget(shortcut.target, macros)
+      const suffix = desc.missingMacro
+        ? ' · Macro missing'
+        : desc.sensitive
+          ? ' · Always asks first'
+          : ''
+      return {
+        kind: 'shortcut',
+        key: `shortcut:${shortcut.id}`,
+        dataCommand: `shortcut:${shortcut.id}`,
+        label: shortcut.phrase,
+        detail: `Custom shortcut · ${desc.label}${suffix}`,
+        shortcut,
+      }
+    })
+
+    if (!exactMatchId) return [...builtIn, ...customEntries]
+    const exactEntry = customEntries.find((item) => item.kind === 'shortcut' && item.shortcut.id === exactMatchId)
+    if (!exactEntry) return [...builtIn, ...customEntries]
+    return [exactEntry, ...builtIn, ...customEntries.filter((item) => item !== exactEntry)]
+  }, [config, query, shortcuts, macros])
 
   // Opening: show the window if it was hidden, and make the orb's window big
   // enough and clickable, because in HUD mode it is normally a 132px
@@ -103,14 +179,17 @@ export default function QuickCommandPalette() {
     return () => window.clearTimeout(timer)
   }, [notice, noticeSeq])
 
-  const choose = (command: QuickCommand) => {
+  const choose = (entry: PaletteEntry) => {
     if (running.current) return
     running.current = true
     // Close first, then run: a prompt that follows must not sit under the
     // palette, and a second Enter must not start a second action.
     useQuickCommandStore.getState().setOpen(false)
-    const current = useQuickCommandStore.getState().config
-    void runQuickCommand(command.id, current)
+    const runPromise =
+      entry.kind === 'quick'
+        ? runQuickCommand(entry.command.id, useQuickCommandStore.getState().config)
+        : executeCustomShortcut(entry.shortcut, 'quick')
+    void runPromise
       .then((outcome) => useQuickCommandStore.getState().showNotice(outcome.text))
       .catch(() => useQuickCommandStore.getState().showNotice('That command did not run.'))
       .finally(() => {
@@ -127,15 +206,15 @@ export default function QuickCommandPalette() {
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      if (commands.length === 0) return
+      if (entries.length === 0) return
       const step = event.key === 'ArrowDown' ? 1 : -1
-      setActive((index) => (index + step + commands.length) % commands.length)
+      setActive((index) => (index + step + entries.length) % entries.length)
       return
     }
     if (event.key === 'Enter') {
       event.preventDefault()
-      const command = commands[active]
-      if (command) choose(command)
+      const entry = entries[active]
+      if (entry) choose(entry)
       return
     }
     // One control, so Tab has nowhere useful to go: not into the Control
@@ -177,10 +256,10 @@ export default function QuickCommandPalette() {
           ref={inputRef}
           type="text"
           role="combobox"
-          aria-expanded={commands.length > 0}
+          aria-expanded={entries.length > 0}
           aria-controls={listId}
           aria-autocomplete="list"
-          aria-activedescendant={commands[active] ? `${listId}-${active}` : undefined}
+          aria-activedescendant={entries[active] ? `${listId}-${active}` : undefined}
           aria-label="Search quick commands"
           placeholder="Type a command…"
           value={query}
@@ -195,27 +274,26 @@ export default function QuickCommandPalette() {
           className="w-full rounded-ds-md border border-line-strong bg-bg-ambient px-3 py-2 text-sm text-primary placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent"
         />
         <ul role="listbox" id={listId} aria-label="Commands" className="mt-2 max-h-[268px] overflow-y-auto">
-          {commands.map((command, index) => {
-            const label = quickCommandLabel(command)
+          {entries.map((entry, index) => {
             const selected = index === active
             return (
               <li
-                key={command.id}
+                key={entry.key}
                 id={`${listId}-${index}`}
                 role="option"
                 aria-selected={selected}
                 data-testid="quick-command-option"
-                data-command={command.id}
+                data-command={entry.dataCommand}
                 onPointerDown={(event) => event.preventDefault()}
-                onClick={() => choose(command)}
+                onClick={() => choose(entry)}
                 className={`cursor-pointer rounded-ds-md px-3 py-1.5 ${selected ? 'bg-bg-elevated' : ''}`}
               >
-                <span className="block text-sm font-medium">{label}</span>
-                <span className="block truncate text-xs text-muted">{command.detail}</span>
+                <span className="block text-sm font-medium">{entry.label}</span>
+                <span className="block truncate text-xs text-muted">{entry.detail}</span>
               </li>
             )
           })}
-          {commands.length === 0 && (
+          {entries.length === 0 && (
             <li className="px-3 py-3 text-xs text-secondary">
               {query.trim() ? 'No quick command matches.' : 'No quick commands are switched on. Add some in Settings.'}
             </li>

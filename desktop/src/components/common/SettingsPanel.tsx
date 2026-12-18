@@ -40,6 +40,7 @@ import SettingsTransferSection from './SettingsTransferSection'
 import MemorySection from './MemorySection'
 import RemindersSection from './RemindersSection'
 import MacrosSection from './MacrosSection'
+import CustomShortcutsSection from './CustomShortcutsSection'
 import QuickCommandsSection from './QuickCommandsSection'
 import ProactiveControls from './ProactiveControls'
 import UpdateSection from './UpdateSection'
@@ -891,6 +892,10 @@ export default function SettingsPanel() {
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <MacrosSection />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <CustomShortcutsSection />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">

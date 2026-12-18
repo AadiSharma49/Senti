@@ -16,9 +16,10 @@ import { connectivityMode, fullyOnline, stillOffline, unavailableLine } from '..
 import { clipboardContext, clipboardForRequest, clipboardReply } from '../services/clipboardContext'
 import { editorContext, editorForRequest, editorReply } from '../services/editorContext'
 import { documentContext, documentForRequest, documentReply, readDocumentForTurn } from '../services/documentContext'
-import { parseWake, parseDismiss } from '../services/wakeParse'
+import { isConversationEndPhrase, parseWake, parseDismiss } from '../services/wakeParse'
 import { micCaptureAllowed } from '../services/permissionCatalog'
 import { reportActivity } from '../services/statusReporter'
+import { useCustomShortcutStore } from './customShortcutStore'
 import { useSettingsStore } from './settingsStore'
 import { useConversationLogStore } from './conversationLogStore'
 import { useUiStore } from './uiStore'
@@ -250,13 +251,11 @@ function setHud(visible: boolean) {
 
 /** "stop", "that's all", "never mind" — ways to end the conversation by voice. */
 function isEndPhrase(textRaw: string): boolean {
-  const t = textRaw.toLowerCase().replace(/[^a-z\s]/g, '').replace(/\s+/g, ' ').trim()
-  const enders = [
-    'stop', 'stop listening', 'thats all', 'that is all', 'nevermind', 'never mind',
-    'go to sleep', 'goodbye', 'bye', 'bye senti', 'thanks thats all', 'were done',
-    'we are done', 'that will be all', 'dismiss', 'shut up', 'be quiet', 'quiet',
-  ]
-  return enders.includes(t)
+  return isConversationEndPhrase(textRaw)
+}
+
+function activeCustomTriggers(): string[] {
+  return useCustomShortcutStore.getState().shortcuts.map((s) => s.phrase)
 }
 
 /** Keep the conversation open; slide the idle timeout forward. */
@@ -625,8 +624,9 @@ async function onUtterance(utterance: Utterance): Promise<void> {
       // An in-flight transcript belongs to its original invitation, even if a
       // new conversation opened meanwhile. A hotkey can adopt that invitation;
       // an explicit spoken wake can always engage the new conversation itself.
+      const customTriggers = activeCustomTriggers()
       const stale = invitation !== invitationAtCapture && (invitation !== null || !invitationAtCapture?.adopted)
-      if (stale && !parseWake(heard).woke) return
+      if (stale && !parseWake(heard, customTriggers).woke) return
       if (isEndPhrase(heard)) {
         endConversation(true)
         return
@@ -638,9 +638,10 @@ async function onUtterance(utterance: Utterance): Promise<void> {
       return
     }
 
+    const customTriggers = activeCustomTriggers()
     const storeNow = useWakeStore.getState()
     if (storeNow.hidden) {
-      const { woke, command } = parseWake(heard)
+      const { woke, command } = parseWake(heard, customTriggers)
       if (!woke) return
       restoreSenti(signal)
       if (signal.aborted) return
@@ -657,7 +658,7 @@ async function onUtterance(utterance: Utterance): Promise<void> {
       return
     }
 
-    const { woke, command } = parseWake(heard)
+    const { woke, command } = parseWake(heard, customTriggers)
     if (!woke) return
 
     beginConversation()

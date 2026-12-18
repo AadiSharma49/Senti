@@ -130,6 +130,59 @@ const RESTORE_PHRASES = [
   'hey', 'hi', 'hello', 'yo', 'you there', 'listen up',
 ]
 
+/**
+ * Phrases that end an active voice conversation ("stop", "that's all",
+ * "never mind", etc.). Shared with wakeStore and trigger collision checks.
+ */
+const CONVERSATION_END_PHRASES = [
+  'stop', 'stop listening', 'thats all', 'that is all', 'nevermind', 'never mind',
+  'go to sleep', 'goodbye', 'bye', 'bye senti', 'thanks thats all', 'were done',
+  'we are done', 'that will be all', 'dismiss', 'shut up', 'be quiet', 'quiet',
+]
+
+export function isConversationEndPhrase(textRaw: string): boolean {
+  const t = textRaw.toLowerCase().replace(/[^a-z\s]/g, '').replace(/\s+/g, ' ').trim()
+  return CONVERSATION_END_PHRASES.includes(t)
+}
+
+/**
+ * Normalize a trigger phrase or spoken segment to lowercase alphanumeric words
+ * so punctuation, apostrophes, and hyphens compare consistently.
+ */
+export function normalizeTriggerKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[’‘']/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+function withoutTrailingPlease(key: string): string {
+  return key.replace(/ (?:please|pls)$/, '').trim()
+}
+
+// Match editor-specific objects, not broad verbs like "read" or "run" —
+// "read my book" and "run to the store" are not addressed to this machine.
+const EDITOR_ORDER_RE =
+  /^(?:read (?:my |the )?(?:active|current) file|run (?:my |the |workspace |project )?tests|list (?:my |the )?(?:workspace|project) files|(?:show|get) (?:my |the )?(?:git status|editor diagnostics))$/
+
+// Likewise a screenshot is only ever asked of a machine: "take a screenshot",
+// "grab my screen", "screenshot this". "My screen is frozen" is not a request.
+const SCREENSHOT_ORDER_RE =
+  /^(?:(?:take|grab|snap|capture|save|get|shoot|make) (?:a |an |the |my |this |that )?(?:quick |quickly )?(?:screenshots?|screen ?shots?|screen ?captures?|screen ?grabs?|snapshots?|snaps?|pics?|pictures?|photos?)(?: of (?:the |my |this |that )?(?:screens?|displays?|monitors?|desktop))?|(?:take|grab|snap|capture|shoot|save) (?:a |an |the |my |this |that )?(?:current |entire |whole |full )?(?:screens?|displays?|monitors?|desktop)|(?:screenshots?|screen ?shots?|screen ?captures?)(?: (?:this|it|that|everything))?(?: (?:the |my |this |that )?(?:screens?|displays?|monitors?|desktop))?)$/
+
+const BRIEFING_ORDER_RE =
+  /^(?:(?:give|read|tell|deliver|play) me (?:my |the |a |todays )?(?:(?:daily|morning) )?briefing|(?:read|play|deliver) (?:my |todays )(?:(?:daily|morning) )?briefing|brief me(?: (?:on|for) (?:today|the day(?: ahead)?))?)$/
+
+// A stored macro by name is an order too: "run my morning setup", "start the
+// backup routine". Only the shape is decided here; whether a macro of that
+// name exists is checked when the turn is answered, and otherwise the
+// request carries on to the model untouched.
+const MACRO_ORDER_RE = /^(?:(?:run|start|do|execute) my .+|(?:run|start|do|execute) (?:my |the )?.+ (?:routine|macro))$/
+
+const EXPLICIT_MACRO_TRIGGER_RE =
+  /^(?:run|start|do|play|execute) (?:my |the )?(?:.+ )?(?:routine|macro)$/
+
 export interface DismissMatch {
   dismissed: boolean
 }
@@ -165,11 +218,15 @@ export function parseDismiss(textRaw: string): DismissMatch {
   return { dismissed: false }
 }
 
-export function parseWake(textRaw: string): WakeMatch {
+export function parseWake(textRaw: string, customTriggers: readonly string[] = []): WakeMatch {
   let words = textRaw.trim().split(/\s+/).filter(Boolean)
   if (words.length === 0) return { woke: false, command: '' }
 
   let norm = words.map(normalize)
+  const customKeys =
+    customTriggers.length > 0
+      ? new Set(customTriggers.map(normalizeTriggerKey).filter(Boolean))
+      : null
 
   /**
    * The name at the END counts too: "open Chrome, Sentinel" is how people
@@ -190,6 +247,16 @@ export function parseWake(textRaw: string): WakeMatch {
    */
   const whole = norm.join(' ')
   if (DIRECT_ADDRESS.includes(whole)) return { woke: true, command: textRaw.trim() }
+
+  // Full-string bare custom trigger phrase ("good morning", "lock it down"):
+  // checked before filler stripping so a custom phrase that begins with a
+  // filler word is preserved intact rather than having its first word eaten.
+  if (!namedAtEnd && customKeys) {
+    const wholeKey = normalizeTriggerKey(textRaw)
+    if (customKeys.has(wholeKey) || customKeys.has(withoutTrailingPlease(wholeKey))) {
+      return { woke: true, command: textRaw.trim() }
+    }
+  }
 
   /** How many words of an address phrase start at `at`, or 0 for none. */
   const addressAt = (at: number): number => {
@@ -250,12 +317,6 @@ export function parseWake(textRaw: string): WakeMatch {
   // the assistant reads "can you open Chrome" perfectly well, and trimming it
   // only risks mangling a sentence that wasn't an order at all.
   const afterPolite = i + politeAt(i)
-  // Match editor-specific objects, not broad verbs like "read" or "run" —
-  // "read my book" and "run to the store" are not addressed to this machine.
-  const editorOrder = /^(?:read (?:my |the )?(?:active|current) file|run (?:my |the |workspace |project )?tests|list (?:my |the )?(?:workspace|project) files|(?:show|get) (?:my |the )?(?:git status|editor diagnostics))$/
-  // Likewise a screenshot is only ever asked of a machine: "take a screenshot",
-  // "grab my screen", "screenshot this". "My screen is frozen" is not a request.
-  const screenshotOrder = /^(?:(?:take|grab|snap|capture|save|get|shoot|make) (?:a |an |the |my |this |that )?(?:quick |quickly )?(?:screenshots?|screen ?shots?|screen ?captures?|screen ?grabs?|snapshots?|snaps?|pics?|pictures?|photos?)(?: of (?:the |my |this |that )?(?:screens?|displays?|monitors?|desktop))?|(?:take|grab|snap|capture|shoot|save) (?:a |an |the |my |this |that )?(?:current |entire |whole |full )?(?:screens?|displays?|monitors?|desktop)|(?:screenshots?|screen ?shots?|screen ?captures?)(?: (?:this|it|that|everything))?(?: (?:the |my |this |that )?(?:screens?|displays?|monitors?|desktop))?)$/
   // A timer, or a reminder with a time on it, is likewise an order: "set a
   // timer for 10 minutes", "remind me in 20 minutes to stretch", "cancel the
   // timer". "Remind me to call Sam" with no time is something you also say to
@@ -266,20 +327,107 @@ export function parseWake(textRaw: string): WakeMatch {
     const order = parseReminderCommand(words.slice(from).join(' '))
     return !!order && (order.type === 'set' || order.type === 'cancel' || (order.type === 'unclear' && order.kind !== 'reminder'))
   }
-  const briefingOrder =
-    /^(?:(?:give|read|tell|deliver|play) me (?:my |the |a |todays )?(?:(?:daily|morning) )?briefing|(?:read|play|deliver) (?:my |todays )(?:(?:daily|morning) )?briefing|brief me(?: (?:on|for) (?:today|the day(?: ahead)?))?)$/
-  // A stored macro by name is an order too: "run my morning setup", "start the
-  // backup routine". Only the shape is decided here; whether a macro of that
-  // name exists is checked when the turn is answered, and otherwise the
-  // request carries on to the model untouched.
-  const macroOrder = /^(?:(?:run|start|do|execute) my .+|(?:run|start|do|execute) (?:my |the )?.+ (?:routine|macro))$/
+  const customOrder = (from: number): boolean => {
+    if (!customKeys || from >= words.length) return false
+    const restKey = normalizeTriggerKey(words.slice(from).join(' '))
+    return customKeys.has(restKey) || customKeys.has(withoutTrailingPlease(restKey))
+  }
   const isOrder = (from: number): boolean => {
     const rest = norm.slice(from).join(' ')
-    return editorOrder.test(rest) || screenshotOrder.test(rest) || briefingOrder.test(rest) || reminderOrder(from) || macroOrder.test(rest)
+    return (
+      EDITOR_ORDER_RE.test(rest) ||
+      SCREENSHOT_ORDER_RE.test(rest) ||
+      BRIEFING_ORDER_RE.test(rest) ||
+      reminderOrder(from) ||
+      MACRO_ORDER_RE.test(rest) ||
+      customOrder(from)
+    )
   }
   if (COMMAND_VERBS.includes(norm[i]) || COMMAND_VERBS.includes(norm[afterPolite]) || isOrder(i) || isOrder(afterPolite)) {
     return { woke: true, command }
   }
 
   return { woke: false, command: '' }
+}
+
+/**
+ * Inspect whether a candidate custom trigger phrase collides with a built-in
+ * wake word, greeting, dismiss phrase, conversation-end phrase, or wake-only
+ * bare order, or wraps the phrase in Sentinel's wake address.
+ *
+ * Returns a plain-language built-in category label on collision, or null.
+ */
+export function detectBuiltInWakeCollision(textRaw: string): { label: string; reason?: string } | null {
+  const words = textRaw.trim().split(/\s+/).filter(Boolean)
+  const norm = words.map(normalize).filter(Boolean)
+  if (norm.length === 0) return null
+  const whole = norm.join(' ')
+
+  if (isConversationEndPhrase(textRaw)) {
+    return { label: 'Stop or end conversation' }
+  }
+  if (parseDismiss(textRaw).dismissed) {
+    return { label: 'Dismiss Sentinel' }
+  }
+  if (DIRECT_ADDRESS.includes(whole)) {
+    return { label: 'Wake check phrase' }
+  }
+  if (
+    NAME_PATTERNS.includes(whole) ||
+    ADDRESS_PATTERNS.includes(whole) ||
+    BARE_ONLY_PATTERNS.includes(whole) ||
+    RESTORE_PHRASES.includes(whole) ||
+    GREETINGS.includes(whole) ||
+    FILLERS.includes(whole)
+  ) {
+    return { label: 'Wake word or greeting' }
+  }
+
+  const wake = parseWake(textRaw, [])
+  if (wake.woke && wake.command === '') {
+    return { label: 'Wake word or greeting' }
+  }
+
+  // Check if the candidate embeds a leading or trailing Sentinel address
+  // ("hey sentinel good morning", "buddy lock it down", "good morning sentinel"),
+  // which parseWake strips before passing the command to the turn handler.
+  if (norm.length > 1 && norm.length <= 8 && NAME_PATTERNS.includes(norm[norm.length - 1])) {
+    return {
+      label: 'Sentinel wake address',
+      reason: 'Enter just the trigger phrase without "Sentinel" — it already works with or without addressing Sentinel.',
+    }
+  }
+  let idx = 0
+  while (idx < norm.length) {
+    let matchedAddress = 0
+    for (const len of [3, 2, 1]) {
+      const phrase = norm.slice(idx, idx + len).join(' ')
+      if (phrase && (NAME_PATTERNS.includes(phrase) || ADDRESS_PATTERNS.includes(phrase))) {
+        matchedAddress = len
+        break
+      }
+    }
+    if (matchedAddress > 0) {
+      return {
+        label: 'Sentinel wake address',
+        reason: 'Enter just the trigger phrase without a wake address like "Hey Sentinel" or "Buddy".',
+      }
+    }
+    if (FILLERS.includes(norm[idx])) {
+      idx++
+      continue
+    }
+    break
+  }
+
+  const strippedRest = withoutTrailingPlease(norm.slice(idx).join(' '))
+  for (const candidate of [withoutTrailingPlease(whole), strippedRest]) {
+    if (!candidate) continue
+    if (EDITOR_ORDER_RE.test(candidate)) return { label: 'VS Code editor command' }
+    if (SCREENSHOT_ORDER_RE.test(candidate)) return { label: 'Take screenshot' }
+    if (BRIEFING_ORDER_RE.test(candidate)) return { label: 'Deliver daily briefing' }
+    if (EXPLICIT_MACRO_TRIGGER_RE.test(candidate)) return { label: 'Run macro voice trigger' }
+  }
+
+  return null
 }

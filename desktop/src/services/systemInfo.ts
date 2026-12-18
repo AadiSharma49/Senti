@@ -3,9 +3,16 @@ import { habitsContext } from './reflection'
 import { authorizeAction, logAttempt, recheckActionAuthorization } from './actionConsent'
 import { normalizeCommand } from './localCommands'
 
+const SYSTEM_VITALS_RE =
+  /^(?:why is (?:my |this )(?:computer|pc|laptop) (?:so )?slow|(?:check|show me|tell me) (?:my |the |this )?(?:pc vitals|system vitals|system performance|memory usage|disk usage))$/
+
+export function isSystemContextQuery(text: string): boolean {
+  return SYSTEM_VITALS_RE.test(normalizeCommand(text))
+}
+
 /** Cloud diagnostics are purpose-bound; a general chat must not collect activity history or foreground titles. */
 export async function systemContextForRequest(text: string, signal?: AbortSignal): Promise<{ system?: string; denied?: string }> {
-  if (!/^(?:why is (?:my |this )(?:computer|pc|laptop) (?:so )?slow|(?:check|show me|tell me) (?:my |the |this )?(?:pc vitals|system vitals|system performance|memory usage|disk usage))$/.test(normalizeCommand(text))) return {}
+  if (!isSystemContextQuery(text)) return {}
   const action = 'read_system_context'
   const check = () => recheckActionAuthorization({ action, source: 'voice', auditTarget: 'PC vitals', signal })
   const denied = await authorizeAction({
