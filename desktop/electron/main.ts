@@ -55,6 +55,8 @@ import { SCREENSHOTS_FOLDER_NAME } from '../../shared/screenshots'
 import type { ClipboardSnapshot } from '../../shared/clipboardTypes'
 import { ReminderScheduler } from './reminders'
 import { describeMoment, reminderAlert, reminderLabel, type DueReminder, type Reminder } from '../../shared/reminderTypes'
+import { CrashReportStore, buildCrashSendPrompt, CRASH_SEND_CONFIRM_INDEX, installMainProcessCrashHooks } from './crashReports'
+import { sanitizeCrashReport, toCrashSubmission, type CrashReportSubmission } from '../../shared/crashReportTypes'
 import {
   createInitialUpdateSnapshot,
   DEFAULT_UPDATE_FEED_URL,
@@ -1855,6 +1857,13 @@ function createWindow(): void {
   contents.on('render-process-gone', (_event: any, details: any) => {
     clearConfirmationInput()
     console.error('[Electron] Renderer process gone:', details)
+    // The window cannot report its own death, so main writes the report:
+    // the reason and exit code only — never the page's state or anything on screen.
+    const reason = typeof details?.reason === 'string' ? details.reason : 'unknown'
+    const exitCode = typeof details?.exitCode === 'number' ? details.exitCode : null
+    try {
+      crashReports.record('renderer-crash', `Renderer process gone: ${reason}${exitCode !== null ? ` (${exitCode})` : ''}`)
+    } catch { /* the crash reporter must never be the next crash */ }
   })
 
   mainWindow.webContents.on('unresponsive', () => {
@@ -3178,3 +3187,63 @@ ipcMain.handle('senti:backup-apply', (e, token: unknown) =>
   trustedBridgeCaller(e) ? backup.apply(token) : backupOnlyFromSentinel)
 ipcMain.handle('senti:backup-cancel', (e, token: unknown) =>
   trustedBridgeCaller(e) && backup.cancel(token))
+
+// --- Crash reports ---------------------------------------------------------
+//
+// A report is written when the main process throws, when a Promise it owns is
+// rejected with no handler, when the window's process dies, and when the
+// React tree catches an error (the renderer hands the error over through
+// `senti:crash-record`). Every one of those is scrubbed before it touches
+// disk and is kept locally regardless of the Send setting.
+//
+// Sending is the one thing that needs a person: the renderer may only NAME a
+// stored report (by id), main re-reads that stored copy, re-scrubs it, and
+// asks with a native dialog that the page cannot answer. Nothing here can be
+// reached by an automatic path, and there is no "send on crash" anywhere.
+const crashReports = new CrashReportStore({
+  file: () => path.join(app.getPath('userData'), 'crash-reports.json'),
+  appVersion: () => app.getVersion(),
+  environment: () => ({ platform: process.platform, arch: process.arch, runtime: `Electron ${process.versions.electron ?? ''}`.trim() }),
+  submit: async (report: CrashReportSubmission) => {
+    // Re-validate one last time: only a well-formed, scrubbed report is ever serialised for the wire.
+    const clean = sanitizeCrashReport({ ...report, sent: false, sentAt: null })
+    if (!clean) return null
+    const result = await apiRequest({
+      path: '/api/device/crash',
+      method: 'POST',
+      body: toCrashSubmission(clean),
+      // A user's click, not an automatic action: never held back by focus mode or quiet hours.
+      proactive: false,
+    })
+    return typeof result.status === 'number' ? result.status : null
+  },
+  onNew: (report) => tellRenderer('senti:crash-recorded', report),
+})
+const crashOnlyFromSentinel = { ok: false as const, reason: 'unknown' as const, report: null }
+
+ipcMain.handle('senti:crash-list', (e) => (trustedBridgeCaller(e) ? crashReports.list() : []))
+/** Record an error the renderer's error boundary caught. Only its words and frames cross. */
+ipcMain.handle('senti:crash-record', (e, kind: unknown, error: unknown, frames: unknown) => {
+  if (!trustedBridgeCaller(e)) return null
+  if (kind !== 'renderer-error' && kind !== 'renderer-crash') return null
+  return crashReports.record(kind, error, Array.isArray(frames) ? frames.filter((f) => typeof f === 'string') : [])
+})
+ipcMain.handle('senti:crash-delete', (e, id: unknown) => trustedBridgeCaller(e) && crashReports.remove(id))
+ipcMain.handle('senti:crash-clear', (e) => trustedBridgeCaller(e) && crashReports.clear())
+
+/**
+ * Send one reviewed report. The consent is a native dialog owned by main, so
+ * a compromised or scripted renderer cannot answer it, and it names the
+ * report it is about to send so a stale click cannot send a different one.
+ */
+ipcMain.handle('senti:crash-send', async (e, id: unknown) => {
+  if (!trustedBridgeCaller(e) || !mainWindow) return crashOnlyFromSentinel
+  const report = crashReports.get(id)
+  if (!report) return crashOnlyFromSentinel
+  // The safe answer is the default: Enter, Esc and closing the dialog all send nothing.
+  const { response } = await dialog.showMessageBox(mainWindow, buildCrashSendPrompt(report))
+  if (response !== CRASH_SEND_CONFIRM_INDEX || !trustedBridgeCaller(e)) return { ok: false, reason: 'not-sent' as const, report }
+  return crashReports.send(id)
+})
+
+if (isPrimaryInstance) installMainProcessCrashHooks(crashReports)

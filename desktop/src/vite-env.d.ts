@@ -7,6 +7,7 @@ import type { FocusState } from '../../shared/focusTypes'
 import type { NetOutcome } from '../../shared/connectivityTypes'
 import type { ConversationTurn } from '../../shared/conversationTypes'
 import type { BackupApplyResult, BackupExportResult, BackupInspectResult, BackupSettings } from '../../shared/backupTypes'
+import type { CrashReport, CrashSendResult } from '../../shared/crashReportTypes'
 
 export interface ApiRequest {
   baseUrl?: string
@@ -221,6 +222,19 @@ interface SentinelAPI {
   onTrayStopCapture: (cb: () => void) => () => void
   onTrayReminderCancelled: (cb: (ok: boolean) => void) => () => void
   onReminderDue: (cb: () => void) => () => void
+
+  /**
+   * Crash reports — kept locally by main whether or not sending is on.
+   * The window hands over errors the React tree caught, and may NAME a
+   * stored report to send; main asks the person at the PC with a dialog
+   * the page cannot answer. Nothing here sends anything on its own.
+   */
+  crashReportList: () => Promise<CrashReport[]>
+  crashReportRecord: (error: unknown, frames?: string[]) => Promise<CrashReport | null>
+  crashReportDelete: (id: string) => Promise<boolean>
+  crashReportClear: () => Promise<boolean>
+  crashReportSend: (id: string) => Promise<CrashSendResult>
+  onCrashReportRecorded: (cb: (report: CrashReport) => void) => () => void
 }
 
 export interface SentinelMemory {

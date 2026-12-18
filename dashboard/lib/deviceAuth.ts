@@ -52,6 +52,8 @@ export const LIMITS = {
   frameStop: { limit: 60, windowMs: 60_000 }, // Frame traffic cannot spend the stop budget.
   /** Screen vision: paid multimodal LLM (Groq/Gemini). */
   vision: { limit: 15, windowMs: 60_000 },
+  /** Crash reports: a human-confirmed, occasional event — never an automatic feed. */
+  crashReport: { limit: 5, windowMs: 60_000 },
   /** Unauthenticated attempts (bad/absent token) — brute-force defence. */
   reject: { limit: 30, windowMs: 60_000 },
 } satisfies Record<string, RateLimit>

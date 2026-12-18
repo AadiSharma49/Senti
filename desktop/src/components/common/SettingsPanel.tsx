@@ -37,6 +37,7 @@ import MemorySection from './MemorySection'
 import RemindersSection from './RemindersSection'
 import ProactiveControls from './ProactiveControls'
 import UpdateSection from './UpdateSection'
+import CrashReportsSection from './CrashReportsSection'
 import ConnectivityBadge, { ConnectivityNotice } from './ConnectivityBadge'
 import { useUpdateStore } from '../../state/updateStore'
 import { useConversationLogStore } from '../../state/conversationLogStore'
@@ -1204,6 +1205,10 @@ export default function SettingsPanel() {
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">
           <UpdateSection />
+        </motion.section>
+
+        <motion.section variants={sectionVariant} initial="hidden" animate="visible">
+          <CrashReportsSection />
         </motion.section>
 
         <motion.section variants={sectionVariant} initial="hidden" animate="visible">

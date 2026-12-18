@@ -21,6 +21,7 @@ import { endControlSession, startRemoteHost, stopRemoteHost } from './services/r
 import { startProactive, stopProactive, withProactivePermission } from './services/proactive'
 import { startReminderAlerts, stopReminderAlerts } from './services/reminderAlerts'
 import { useReminderStore } from './state/reminderStore'
+import { useCrashReportStore } from './state/crashReportStore'
 import { startFileHost, stopFileHost } from './services/fileHost'
 import { startFocusMode } from './services/focusMode'
 import { startConnectivity } from './services/connectivity'
@@ -80,6 +81,10 @@ function App() {
   // again on its own the moment the connection comes back. Local commands,
   // reminders and timers never depend on this.
   useEffect(() => startConnectivity(), [])
+
+  // Crash reports are written by main; this mirrors the list so Settings can
+  // show what was kept, and hands over errors the React tree catches.
+  useEffect(() => useCrashReportStore.getState().init(), [])
 
   // Subscribe to background auto-updater state from main.
   useEffect(() => {

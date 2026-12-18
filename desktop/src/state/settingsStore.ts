@@ -131,6 +131,13 @@ export interface SettingsState {
    */
   conversationHistory: boolean
 
+  /**
+   * Offer to send a crash report after it has been reviewed. Off by
+   * default, and no report is ever sent without the review step even when
+   * on. Reports are still kept locally when this is off.
+   */
+  crashReporting: boolean
+
   quietHours: QuietHours
   proactivePolicySaveFailed: boolean
   dailyBriefing: DailyBriefingSettings
@@ -150,6 +157,7 @@ export interface SettingsState {
   setShowWork: (on: boolean) => void
   setConfirmActions: (on: boolean) => void
   setConversationHistory: (on: boolean) => void
+  setCrashReporting: (on: boolean) => void
   /** Re-read the policy main owns, after main changed it (a restore). */
   refreshFromMain: () => void
   setSetupCompleted: (completed: boolean) => void
@@ -189,6 +197,12 @@ export const DAILY_BRIEFING_KEY = 'senti:dailyBriefing'
 export const SHOW_WORK_KEY = 'senti:showWork'
 export const CONFIRM_ACTIONS_KEY = 'senti:confirmActions'
 export const CONVERSATION_HISTORY_KEY = 'senti:conversationHistory'
+/**
+ * Whether the Send button appears on crash reports at all. Off by default;
+ * the local list of reports is kept either way. Only an explicit `true`
+ * ever counts — anything else (missing, damaged, a legacy value) is off.
+ */
+export const CRASH_REPORTING_KEY = 'senti:crashReporting'
 const CLOSED_POLICY: ProactivePolicy = { enabled: false, quietHours: DEFAULT_QUIET_HOURS }
 
 const isDateKey = (value: unknown): value is string =>
@@ -335,6 +349,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   showWork: safe<boolean>(SHOW_WORK_KEY, true),
   confirmActions: safe<boolean>(CONFIRM_ACTIONS_KEY, false),
   conversationHistory: safe<boolean>(CONVERSATION_HISTORY_KEY, true),
+  crashReporting: safe<boolean>(CRASH_REPORTING_KEY, false) === true,
 
   quietHours: initialPolicy.policy.quietHours,
   proactivePolicySaveFailed: initialPolicy.saveFailed,
@@ -417,6 +432,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setConversationHistory: (on) => {
     persist(CONVERSATION_HISTORY_KEY, on)
     set({ conversationHistory: on })
+  },
+
+  setCrashReporting: (on) => {
+    persist(CRASH_REPORTING_KEY, on === true)
+    set({ crashReporting: on === true })
   },
 
   // The proactive switch and quiet hours live in main, so a restore (which

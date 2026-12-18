@@ -92,6 +92,7 @@ Update the dashboard and **both** desktop apps together. Remote control JPEG fal
 - **Search is local:** Searching from the Control Center covers conversations, memories and the privacy log using only data already on the device. It makes no network call.
 - **Backups carry no credentials:** A backup file holds memories, pending reminders, conversation history, the proactive policy and preferences, and nothing else. The device token, VS Code pairing key, TURN credentials, server URL, microphone choice and first-run state are never written into one, so a restore cannot change where the app sends data or let a file act as this device.
 - **No camera access and no arbitrary shell execution.** The editor can run only a test task that you select and approve in VS Code, not a command supplied by the model. Sentinel uses the standard OS cursor and never hides it.
+- **Crash reports are yours to review and never sent on their own.** When Sentinel crashes or hits an error — in its main process, in the window, or in a part of the window — it writes a short report to `crash-reports.json` on this PC: the error message and stack, the app version, and the operating system. Before it is written, every path, user folder, email address, IP address, phone number, URL and secret is stripped from that text; what is left names the fault, never the person. **Control Center → Crash reports** lists every report kept on this PC whether or not sending is switched on, so you can read each one in full (exactly as it would be sent) or delete it. Sending is **off by default** and nothing is ever sent automatically: with the switch on, a report still has to be opened, **Send this report** pressed, confirmed with a second click, and then approved in a native Sentinel dialog whose default is **Cancel**. The server scrubs the report again and keeps nothing but an operator log line; no report is ever attached to an account or device.
 
 ---
 
@@ -131,13 +132,15 @@ cd desktop   && npm install && npm run dev   # Electron desktop app
 ```bash
 cd desktop && npm test                    # Vitest (permissions, bridge, voice, remote control)
 cd desktop && npm test -- accessibility   # Keyboard-only action flow + live-region announcements (jsdom)
+cd desktop && npm test -- crashReports   # Crash reports: PII scrubbing, the review → confirm → native-dialog send gate, opt-out by default
+cd desktop && npm test -- electron/__tests__/crashReports   # Crash reports in Electron main: the local store, the consent prompt, uncaught-exception hooks, IPC refusal
 cd desktop && npm test -- unifiedSearch  # Search across conversations, memories and the privacy log, incl. large-history speed
 cd vscode-extension && npm run test:host  # Installed VS Code, Node 24+, git; run npm ci in desktop and vscode-extension first
 cd desktop && npm run test:loopback       # Headless Edge two-peer WebRTC + input loopback
 cd desktop && npm run build               # Type-check & bundle renderer + Electron main/preload
 cd desktop && npm run dist                # Build desktop/release/Sentinel-Setup.exe
 cd dashboard && npm test                  # Unit tests (node:test)
-cd dashboard && npm run test:security     # Route guards, rate limits, destructive confirmations
+cd dashboard && npm run test:security     # Route guards, rate limits, destructive confirmations, crash-report inbox (re-scrub, no browser, nothing stored)
 cd dashboard && npm run test:a11y         # Announced dynamic content + keyboard confirmations
 cd dashboard && npm run build             # Prisma generate + Next.js production build
 ```

@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { ProactiveLogEntry, ProactivePolicy } from '../../shared/proactiveTypes'
 import type { ConversationTurn } from '../../shared/conversationTypes'
 import type { BackupApplyResult, BackupExportResult, BackupInspectResult, BackupSettings } from '../../shared/backupTypes'
+import type { CrashReport } from '../../shared/crashReportTypes'
+import type { CrashSendResult } from '../../shared/crashReportTypes'
 
 /**
  * The renderer's entire view of the outside world.
@@ -249,5 +251,25 @@ contextBridge.exposeInMainWorld('senti', {
     const handler = () => cb()
     ipcRenderer.on('senti:reminder-due', handler)
     return () => ipcRenderer.removeListener('senti:reminder-due', handler)
+  },
+
+  /**
+   * Crash reports. Main keeps the local list whether or not sending is on.
+   * The window may hand over an error the React tree caught (scrubbed in
+   * main), and it may NAME a stored report to send — main re-reads that
+   * stored copy and asks the person at the PC with a dialog the page cannot
+   * answer. There is no call here that sends anything on its own.
+   */
+  crashReportList: () => ipcRenderer.invoke('senti:crash-list') as Promise<CrashReport[]>,
+  crashReportRecord: (error: unknown, frames?: string[]) =>
+    ipcRenderer.invoke('senti:crash-record', 'renderer-error', error, frames) as Promise<CrashReport | null>,
+  crashReportDelete: (id: string) => ipcRenderer.invoke('senti:crash-delete', id) as Promise<boolean>,
+  crashReportClear: () => ipcRenderer.invoke('senti:crash-clear') as Promise<boolean>,
+  crashReportSend: (id: string) => ipcRenderer.invoke('senti:crash-send', id) as Promise<CrashSendResult>,
+  /** A report was recorded in main (a main-process crash or the window's own death). */
+  onCrashReportRecorded: (cb: (report: CrashReport) => void) => {
+    const handler = (_e: unknown, report: unknown) => cb(report as CrashReport)
+    ipcRenderer.on('senti:crash-recorded', handler)
+    return () => ipcRenderer.removeListener('senti:crash-recorded', handler)
   },
 })

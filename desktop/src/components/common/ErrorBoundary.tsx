@@ -1,4 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react'
+import { useCrashReportStore } from '../../state/crashReportStore'
 
 interface Props {
   children: ReactNode
@@ -22,6 +23,18 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error(`[ErrorBoundary:${this.props.name || 'root'}]`, error.message, error.stack, info.componentStack)
+    // Kept locally (scrubbed in main) whether or not sending is switched on.
+    // The person decides later, in Settings, whether any of it leaves this PC.
+    try {
+      const frames = (info.componentStack ?? '')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(0, 10)
+      void useCrashReportStore.getState().record(error, frames)
+    } catch {
+      // Reporting a crash must never become the next crash.
+    }
   }
 
   render() {
